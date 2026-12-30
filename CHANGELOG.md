@@ -1,6 +1,8 @@
 # Changelog
 
-## Not released yet
+## 0.1.0-preview.3 (2026-12-31)
+
+Several sizes at once, a limit on the size of the file, a point to keep in view, and much less memory.
 
 - `Photo.ProcessMany`: several sizes and formats from one read of the photo. Four typical sizes of a 12-megapixel JPEG take a quarter less time than four calls, of a progressive one 40% less.
 - A JPEG is read, shrunk and saved row by row and is never in memory whole. At 64 megapixels a full-size JPEG takes 124 MB instead of 454, a full-size WebP 419 instead of 658, a thumbnail of a progressive photo 78 instead of 266.
@@ -8,6 +10,7 @@
 - `PhotoFit.Pad`: the whole photo in a frame of exactly the requested size.
 - `Focus`: what `PhotoFit.Cover` keeps in view, instead of always the middle.
 - `PhotoResult.Done.Quality`: the quality the file was saved with.
+- Lossless WebP of screens, drawings and scans takes a half to a sixth of the time, a 1280×800 screen 39 ms instead of 145 on the M2. Most files are the same size or smaller; a drawing with a dozen colours can be 4% larger.
 - `Background` now fills transparent areas in WebP and PNG as well, when it is set. By default they stay transparent, and white in a JPEG, as before.
 
 ## 0.1.0-preview.2 (2026-12-30)
