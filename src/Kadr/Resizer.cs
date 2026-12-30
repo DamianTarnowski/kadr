@@ -22,12 +22,12 @@ internal static class Resizer
         if (part.Width == width && part.Height == height && part.Left == Math.Floor(part.Left) && part.Top == Math.Floor(part.Top)) return Copy(source, part, width, height);
         var across = new Weights(part.Left, part.Width, width, source.Width, right);
         var down = new Weights(part.Top, part.Height, height, source.Height, bottom);
-        if (across.Tame && down.Tame && source.Width >= 8 && Opaque(source.Rgba)) return Solid(source, across, down, width, height, ct);
+        if (across.Tame && down.Tame && source.Width >= 8 && Solid(source, across, down, width, height, ct) is { } solid) return solid;
         // Rows are kept only as long as the filter needs them.
         var kept = new Vector4[down.Most][];
         var keptRow = new int[down.Most];
         for (var i = 0; i < kept.Length; i++) (kept[i], keptRow[i]) = (new Vector4[width], -1);
-        var line = new Vector4[source.Width];
+        var line = new Vector4[across.Highest + 1 - across.Lowest];
         var sum = new Vector4[width];
         var result = new byte[width * height * 4];
         for (var y = 0; y < height; y++)
@@ -40,7 +40,7 @@ internal static class Resizer
                 var slot = (first + i) % kept.Length;
                 if (keptRow[slot] != first + i)
                 {
-                    Across(source.Rgba.AsSpan((first + i) * source.Width * 4, source.Width * 4), line, across, kept[slot]);
+                    Across(source.Rgba.AsSpan(((first + i) * source.Width + across.Lowest) * 4, line.Length * 4), line, across, kept[slot]);
                     keptRow[slot] = first + i;
                 }
                 Add(kept[slot], weights[i], sum);
@@ -54,38 +54,35 @@ internal static class Resizer
 
     /// <summary>
     /// The same for a picture without transparency: first the columns, which leaves fewer rows for the second pass. Between the passes a value is kept less 128
-    /// and with <see cref="Fraction"/> more bits, so that it fits 16. That and weights of 15 bits stay well within one level of the exact sum.
+    /// and with <see cref="Fraction"/> more bits, so that it fits 16. That and weights of 15 bits stay well within one level of the exact sum. Null when something turns out to be transparent.
     /// </summary>
-    private static Pixels Solid(Pixels source, Weights across, Weights down, int width, int height, CancellationToken ct)
+    private static Pixels? Solid(Pixels source, Weights across, Weights down, int width, int height, CancellationToken ct)
     {
         var from = Math.Min(across.Lowest, source.Width - 8);
         var columns = Math.Max(across.Highest + 1 - from, 8);
         var line = new short[(columns + 3) * 4]; // the pairs and fours of the second pass may reach over the end, with weights of zero
         var result = GC.AllocateUninitializedArray<byte>(width * height * 4);
-        for (var y = 0; y < height; y++)
+        for (int y = 0, seen = down.Lowest; y < height; y++)
         {
             ct.ThrowIfCancellationRequested();
             var (first, pairs) = down.Pairs(y);
+            // Just before they are used, so that they come from memory only once.
+            for (var last = Math.Min(first + pairs.Length * 2 - 1, down.Highest); seen <= last; seen++)
+                if (!Opaque(source.Rgba.AsSpan((seen * source.Width + from) * 4, columns * 4))) return null;
             Downwards(source.Rgba.AsSpan(first * source.Width * 4), source.Width * 4, from * 4, pairs, down.Bits, line.AsSpan(0, columns * 4));
             Sideways(line, from, across, MemoryMarshal.Cast<byte, uint>(result.AsSpan(y * width * 4, width * 4)));
         }
         return new(width, height, result);
     }
 
-    private static bool Opaque(ReadOnlySpan<byte> rgba)
+    private static bool Opaque(ReadOnlySpan<byte> row)
     {
-        var pixels = MemoryMarshal.Cast<byte, uint>(rgba);
-        while (!pixels.IsEmpty)
-        {
-            var some = pixels[..Math.Min(pixels.Length, 4096)];
-            var (all, together) = (uint.MaxValue, Vector<uint>.AllBitsSet);
-            var i = 0;
-            for (; i + Vector<uint>.Count <= some.Length; i += Vector<uint>.Count) together &= new Vector<uint>(some[i..]);
-            for (; i < some.Length; i++) all &= some[i];
-            for (i = 0; i < Vector<uint>.Count; i++) all &= together[i];
-            if (all < 0xFF000000) return false;
-            pixels = pixels[some.Length..];
-        }
+        var pixels = MemoryMarshal.Cast<byte, uint>(row);
+        var together = Vector<uint>.AllBitsSet;
+        var i = 0;
+        for (; i + Vector<uint>.Count <= pixels.Length; i += Vector<uint>.Count) together &= new Vector<uint>(pixels[i..]);
+        if (!Vector.GreaterThanOrEqualAll(together, new Vector<uint>(0xFF000000))) return false;
+        for (; i < pixels.Length; i++) if (pixels[i] < 0xFF000000) return false;
         return true;
     }
 
@@ -164,42 +161,28 @@ internal static class Resizer
 
     private static void Add(ReadOnlySpan<Vector4> row, float weight, Span<Vector4> sum)
     {
-        var from = MemoryMarshal.Cast<Vector4, float>(row);
-        var to = MemoryMarshal.Cast<Vector4, float>(sum);
-        var i = 0;
-        for (; i + Vector<float>.Count <= to.Length && i + Vector<float>.Count <= from.Length; i += Vector<float>.Count)
-            (new Vector<float>(to[i..]) + new Vector<float>(from[i..]) * weight).CopyTo(to[i..]);
-        for (; i < to.Length; i++) to[i] += from[i] * weight;
+        var from = MemoryMarshal.Cast<Vector4, Vector<float>>(row);
+        var to = MemoryMarshal.Cast<Vector4, Vector<float>>(sum);
+        for (var i = 0; i < to.Length && i < from.Length; i++) to[i] += from[i] * weight;
+        for (var i = to.Length * Vector<float>.Count / 4; i < sum.Length; i++) sum[i] += row[i] * weight;
     }
 
     private static void Across(ReadOnlySpan<byte> row, Span<Vector4> line, Weights across, Span<Vector4> into)
     {
         Load(row, line);
-        var values = MemoryMarshal.Cast<Vector4, float>(line);
         for (var x = 0; x < into.Length; x++)
         {
-            var (first, weights) = across.FourTimes(x);
-            var pixels = values.Slice(first * 4, weights.Length);
-            // Even and odd pixels are summed apart on every processor, so the result does not depend on how wide its registers are.
-            Vector128<float> even, odd;
-            var i = 0;
-            if (Vector256.IsHardwareAccelerated)
+            var (first, weights) = across[x];
+            var pixels = line.Slice(first - across.Lowest, weights.Length);
+            // Even and odd pixels are summed apart, so that neither sum has to wait for the other.
+            var (even, odd) = (Vector4.Zero, Vector4.Zero);
+            for (var i = 0; i + 1 < pixels.Length; i += 2)
             {
-                var both = Vector256<float>.Zero;
-                for (; i + 8 <= pixels.Length; i += 8) both += Vector256.Create(pixels.Slice(i, 8)) * Vector256.Create(weights.Slice(i, 8));
-                (even, odd) = (both.GetLower(), both.GetUpper());
+                even += pixels[i] * weights[i];
+                odd += pixels[i + 1] * weights[i + 1];
             }
-            else
-            {
-                (even, odd) = (Vector128<float>.Zero, Vector128<float>.Zero);
-                for (; i + 8 <= pixels.Length; i += 8)
-                {
-                    even += Vector128.Create(pixels.Slice(i, 4)) * Vector128.Create(weights.Slice(i, 4));
-                    odd += Vector128.Create(pixels.Slice(i + 4, 4)) * Vector128.Create(weights.Slice(i + 4, 4));
-                }
-            }
-            if (i < pixels.Length) even += Vector128.Create(pixels.Slice(i, 4)) * Vector128.Create(weights.Slice(i, 4));
-            into[x] = (even + odd).AsVector4();
+            if ((pixels.Length & 1) != 0) even += pixels[^1] * weights[^1];
+            into[x] = even + odd;
         }
     }
 
@@ -241,7 +224,7 @@ internal static class Resizer
     /// <summary>For every target position: the first source position and the weights from there on. They add up to one.</summary>
     private sealed class Weights
     {
-        private readonly float[] _values, _fourTimes;
+        private readonly float[] _values;
         private readonly int[] _pairs = [], _pairsFrom;
         private readonly (int First, int Start, int Count)[] _spans;
 
@@ -272,8 +255,6 @@ internal static class Resizer
                 tame &= size / sum < 1.7;
             }
             _values = [.. values];
-            _fourTimes = new float[_values.Length * 4];
-            for (var i = 0; i < _fourTimes.Length; i++) _fourTimes[i] = _values[i / 4];
             (Lowest, Highest) = (_spans.Min(span => span.First), _spans.Max(span => span.First + span.Count) - 1);
 
             _pairsFrom = new int[target + 1];
@@ -314,9 +295,6 @@ internal static class Resizer
         public Row<int> Pairs(int i) => new(_spans[i].First, _pairs.AsSpan(_pairsFrom[i].._pairsFrom[i + 1]));
 
         public Row<float> this[int i] => new(_spans[i].First, _values.AsSpan(_spans[i].Start, _spans[i].Count));
-
-        /// <summary>The same with every weight repeated for red, green, blue and alpha.</summary>
-        public Row<float> FourTimes(int i) => new(_spans[i].First, _fourTimes.AsSpan(_spans[i].Start * 4, _spans[i].Count * 4));
 
         /// <summary>Catmull-Rom.</summary>
         private static double Cubic(double x)
