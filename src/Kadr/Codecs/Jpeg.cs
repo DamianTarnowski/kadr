@@ -26,12 +26,15 @@ internal sealed class Jpeg
     private readonly Huffman?[] _dc = new Huffman?[4], _ac = new Huffman?[4];
     private Component[] _components = [];
     private int _width, _height, _hMax, _vMax, _mcuWide, _mcuHigh, _restart, _size, _endOfBand, _adobe = -1;
-    private bool _progressive, _jfif;
+    private bool _progressive, _jfif, _inks;
 
-    /// <summary>Scale is the smallest useful size; the result is the nearest of 1/8, 1/4, 1/2 and 1 that is not below it.</summary>
-    public static Pixels? Decode(ReadOnlySpan<byte> file, double scale = 1, long maxPixels = 64_000_000, CancellationToken ct = default)
+    /// <summary>
+    /// Scale is the smallest useful size; the result is the nearest of 1/8, 1/4, 1/2 and 1 that is not below it. With <paramref name="inks"/> a CMYK photo
+    /// comes back as the four inks it stores, 255 meaning none, for a colour profile to turn into something visible.
+    /// </summary>
+    public static Pixels? Decode(ReadOnlySpan<byte> file, double scale = 1, long maxPixels = 64_000_000, CancellationToken ct = default, bool inks = false)
     {
-        var jpeg = new Jpeg { _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8 };
+        var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8 };
         return jpeg.Read(file, maxPixels, ct) ? jpeg.Paint(ct) : null;
     }
 
@@ -287,7 +290,7 @@ internal sealed class Jpeg
                 case 1: Grey(lines[0], row); break;
                 case 3 when rgb: Interleave(lines[0], lines[1], lines[2], row); break;
                 case 3: ToRgb(lines[0], lines[1], lines[2], row); break;
-                default: Ink(lines, _adobe == 2, row); break;
+                default: Ink(lines, _adobe == 2, _inks, row); break;
             }
         }
         return new(width, height, rgba);
@@ -407,7 +410,7 @@ internal sealed class Jpeg
     }
 
     /// <summary>CMYK as Photoshop stores it, which is upside down: 255 means no ink.</summary>
-    private static void Ink(byte[][] lines, bool ycck, Span<byte> row)
+    private static void Ink(byte[][] lines, bool ycck, bool raw, Span<byte> row)
     {
         for (int x = 0, to = 0; to + 3 < row.Length; x++, to += 4)
         {
@@ -419,7 +422,8 @@ internal sealed class Jpeg
                 m = 255 - Clamp(luma + (b * CbToGreen + r * CrToGreen + Half >> 16));
                 y = 255 - Clamp(luma + (b * CbToBlue + Half >> 16));
             }
-            (row[to], row[to + 1], row[to + 2], row[to + 3]) = ((byte)((c * k + 127) / 255), (byte)((m * k + 127) / 255), (byte)((y * k + 127) / 255), 255);
+            if (raw) (row[to], row[to + 1], row[to + 2], row[to + 3]) = ((byte)c, (byte)m, (byte)y, (byte)k);
+            else (row[to], row[to + 1], row[to + 2], row[to + 3]) = ((byte)((c * k + 127) / 255), (byte)((m * k + 127) / 255), (byte)((y * k + 127) / 255), 255);
         }
     }
 

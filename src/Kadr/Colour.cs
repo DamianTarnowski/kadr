@@ -5,53 +5,70 @@ using Kadr.Codecs;
 namespace Kadr;
 
 /// <summary>
-/// Turns the colours of a photo into sRGB. Understands the profiles that cameras, phones and editors put into RGB and grey photos: three
-/// primaries with a curve each. <see cref="Unknown"/> stands for the rest, mostly tables made for printers.
+/// Turns the colours of a photo into sRGB. Here is what cameras, phones and editors put into RGB and grey photos: three primaries with a curve each.
+/// Profiles with tables, mostly made for printers, are in <see cref="ColourTable"/>.
 /// </summary>
-internal sealed class Colour
+internal abstract class Colour
 {
     /// <summary>There is a description, but not one we can follow.</summary>
-    public static Colour Unknown { get; } = new([], []);
+    public static Colour Unknown { get; } = new Primary([], []);
 
     private const int MaxProfile = 4 * 1024 * 1024;
     private const int Steps = 16_384;
 
     // XYZ under D50, where profiles meet, to linear sRGB.
-    private static readonly double[] ToSrgb = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427];
+    protected static readonly double[] ToSrgb = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427];
     private static readonly byte[] Encoded = BuildEncoded();
 
-    private readonly float[] _matrix; // photo to sRGB, both linear
-    private readonly float[][] _curves; // stored value to light
-
-    private Colour(float[] matrix, float[][] curves) => (_matrix, _curves) = (matrix, curves);
-
     /// <summary>Null when the photo already is sRGB or does not say.</summary>
-    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format) => format switch
+    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format)
     {
-        PhotoFormat.Png => OfPng(file),
-        PhotoFormat.Jpeg => OfJpeg(file),
-        PhotoFormat.WebP => WebP.Profile(file) is { IsEmpty: false } profile ? OfProfile(profile) : null,
-        _ => null,
-    };
+        var inks = false;
+        var colour = format switch
+        {
+            PhotoFormat.Png => OfPng(file),
+            PhotoFormat.Jpeg => OfJpeg(file, out inks),
+            PhotoFormat.WebP => WebP.Profile(file) is { IsEmpty: false } profile ? OfProfile(profile) : null,
+            _ => null,
+        };
+        return colour is null || colour == Unknown || colour.Ink == inks ? colour : null; // a profile for something else says nothing about this photo
+    }
 
     /// <summary>How far the stored numbers are at most from those that mean the same light in sRGB.</summary>
-    public int LevelsFromSrgb => _curves.Max(curve => curve.Index().Max(p => Math.Abs(Encode(p.Item) - p.Index)));
+    public abstract int LevelsFromSrgb { get; }
 
-    public void Apply(Pixels picture, CancellationToken ct = default)
+    /// <summary>Whether it is meant for four inks and not for red, green and blue.</summary>
+    public virtual bool Ink => false;
+
+    /// <summary>Turns every pixel into sRGB. Inks are taken as a JPEG stores them, with the black one in place of opacity.</summary>
+    public abstract void Apply(Pixels picture, CancellationToken ct = default);
+
+    private sealed class Primary(float[] matrix, float[][] curves) : Colour
     {
-        var rgba = picture.Rgba;
-        ReadOnlySpan<float> red = _curves[0], green = _curves[1], blue = _curves[2], m = _matrix;
-        for (var i = 0; i + 3 < rgba.Length; i += 4)
+        private readonly float[] _matrix = matrix; // photo to sRGB, both linear
+        private readonly float[][] _curves = curves; // stored value to light
+
+        public override int LevelsFromSrgb => _curves.Max(curve => curve.Index().Max(p => Math.Abs(Encode(p.Item) - p.Index)));
+
+        public override void Apply(Pixels picture, CancellationToken ct = default)
         {
-            if ((i & 0x3FFFF) == 0) ct.ThrowIfCancellationRequested();
-            float r = red[rgba[i]], g = green[rgba[i + 1]], b = blue[rgba[i + 2]];
-            rgba[i] = Encode(r * m[0] + g * m[1] + b * m[2]);
-            rgba[i + 1] = Encode(r * m[3] + g * m[4] + b * m[5]);
-            rgba[i + 2] = Encode(r * m[6] + g * m[7] + b * m[8]);
+            var rgba = picture.Rgba;
+            ReadOnlySpan<float> red = _curves[0], green = _curves[1], blue = _curves[2], m = _matrix;
+            for (var i = 0; i + 3 < rgba.Length; i += 4)
+            {
+                if ((i & 0x3FFFF) == 0) ct.ThrowIfCancellationRequested();
+                float r = red[rgba[i]], g = green[rgba[i + 1]], b = blue[rgba[i + 2]];
+                rgba[i] = Encode(r * m[0] + g * m[1] + b * m[2]);
+                rgba[i + 1] = Encode(r * m[3] + g * m[4] + b * m[5]);
+                rgba[i + 2] = Encode(r * m[6] + g * m[7] + b * m[8]);
+            }
         }
     }
 
-    private static byte Encode(float light) => Encoded[(int)(Math.Clamp(light, 0, 1) * Steps + 0.5f)];
+    /// <summary>The way back from the cube root in Lab.</summary>
+    protected static double LabToLight(double t) => t > 6 / 29d ? t * t * t : (t - 4 / 29d) * (108 / 841d);
+
+    protected static byte Encode(float light) => Encoded[(int)(Math.Clamp(light, 0, 1) * Steps + 0.5f)];
 
     private static byte[] BuildEncoded()
     {
@@ -64,8 +81,17 @@ internal sealed class Colour
         return table;
     }
 
-    /// <summary>The value of a curve for each byte.</summary>
-    private static float[] Sample(Func<double, double> curve) => [.. Enumerable.Range(0, 256).Select(i => (float)curve(i / 255d))];
+    /// <summary>The value of a curve at every step from 0 to 1; without a number, for each byte.</summary>
+    protected static float[] Sample(Func<double, double> curve, int steps = 255) => [.. Enumerable.Range(0, steps + 1).Select(i => (float)curve(i / (double)steps))];
+
+    /// <summary>A curve given by its values at equal distances.</summary>
+    protected static Func<double, double> Between(ReadOnlyMemory<float> values) => x =>
+    {
+        var at = Math.Clamp(x, 0, 1) * (values.Length - 1);
+        var low = Math.Min((int)at, values.Length - 2);
+        double from = values.Span[low], to = values.Span[low + 1];
+        return from + (to - from) * (at - low);
+    };
 
     private static double SrgbLight(double value) => value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
 
@@ -78,13 +104,17 @@ internal sealed class Colour
                 for (var k = 0; k < 3; k++)
                     matrix[row * 3 + column] += (float)(ToSrgb[row * 3 + k] * primaries[k * 3 + column]);
         if (Array.Exists(matrix, x => !float.IsFinite(x)) || Array.Exists(curves, t => Array.Exists(t, x => !float.IsFinite(x)))) return Unknown;
-        var result = new Colour(matrix, curves);
+        return UnlessSrgb(new Primary(matrix, curves));
+    }
+
+    private static Colour? UnlessSrgb(Colour colour)
+    {
         // Most profiles are sRGB under another name. When nothing moves by more than one step, leave the photo alone.
         var probe = new byte[17 * 17 * 17 * 4];
         for (var i = 0; i < 17 * 17 * 17; i++) (probe[i * 4], probe[i * 4 + 1], probe[i * 4 + 2]) = (Level(i % 17), Level(i / 17 % 17), Level(i / 289));
         var before = (byte[])probe.Clone();
-        result.Apply(new(17 * 17 * 17, 1, probe));
-        for (var i = 0; i < probe.Length; i++) if (Math.Abs(probe[i] - before[i]) > 1) return result;
+        colour.Apply(new(17 * 17 * 17, 1, probe));
+        for (var i = 0; i < probe.Length; i++) if (Math.Abs(probe[i] - before[i]) > 1) return colour;
         return null;
 
         static byte Level(int step) => (byte)Math.Min(step * 16, 255);
@@ -92,8 +122,9 @@ internal sealed class Colour
 
     private static Colour? Same(double[] primaries, float[] curve) => Build(primaries, curve, curve, curve);
 
-    private static Colour? OfJpeg(ReadOnlySpan<byte> file)
+    private static Colour? OfJpeg(ReadOnlySpan<byte> file, out bool inks)
     {
+        inks = false;
         var parts = new SortedDictionary<int, byte[]>();
         var (total, count) = (0, 0);
         for (var at = 2; at + 4 <= file.Length && file[at] == 0xFF;)
@@ -105,6 +136,7 @@ internal sealed class Colour
             var length = BinaryPrimitives.ReadUInt16BigEndian(file[(at + 2)..]);
             if (length < 2 || at + 2 + length > file.Length) break;
             var body = file.Slice(at + 4, length - 2);
+            if (marker is 0xC0 or 0xC1 or 0xC2 && body.Length > 5) inks = body[5] == 4;
             if (marker == 0xE2 && body.Length > 14 && body.StartsWith("ICC_PROFILE\0"u8))
             {
                 // Parts are numbered from one, and each says how many there are.
@@ -204,29 +236,36 @@ internal sealed class Colour
 
     internal static Colour? OfProfile(ReadOnlySpan<byte> profile)
     {
-        if (profile.Length < 132 || !profile.Slice(36, 4).SequenceEqual("acsp"u8) || !profile.Slice(20, 4).SequenceEqual("XYZ "u8)) return Unknown;
-        var grey = profile.Slice(16, 4).SequenceEqual("GRAY"u8);
-        if (!grey && !profile.Slice(16, 4).SequenceEqual("RGB "u8)) return Unknown;
-        if (!Tag(profile, "A2B0"u8).IsEmpty) return Unknown; // tables take precedence over primaries
+        if (profile.Length < 132 || !profile.Slice(36, 4).SequenceEqual("acsp"u8)) return Unknown;
+        var channels = profile.Slice(16, 4);
+        var (grey, inks, lab) = (channels.SequenceEqual("GRAY"u8), channels.SequenceEqual("CMYK"u8), profile.Slice(20, 4).SequenceEqual("Lab "u8));
+        if (!grey && !inks && !channels.SequenceEqual("RGB "u8) || !lab && !profile.Slice(20, 4).SequenceEqual("XYZ "u8)) return Unknown;
+        if (!grey)
+        {
+            // Tables are more exact than primaries. The first is made for photos, the second keeps colours as measured.
+            if ((ColourTable.Read(Tag(profile, "A2B0"u8), inks ? 4 : 3, lab) ?? ColourTable.Read(Tag(profile, "A2B1"u8), inks ? 4 : 3, lab)) is { } table) return inks ? table : UnlessSrgb(table);
+            if (inks) return Unknown;
+        }
         if (grey)
         {
-            if (Curve(Tag(profile, "kTRC"u8)) is not { } tone) return Unknown;
-            // Equal amounts of the sRGB primaries stay grey.
-            return Same(Primaries(0.3127, 0.3290, [0.64, 0.33, 0.30, 0.60, 0.15, 0.06]), tone);
+            if (Curve(Tag(profile, "kTRC"u8), out _) is not { } tone) return Unknown;
+            // Equal amounts of the sRGB primaries stay grey. In Lab the curve says how light it looks, not how much light there is.
+            return Same(Primaries(0.3127, 0.3290, [0.64, 0.33, 0.30, 0.60, 0.15, 0.06]), Sample(lab ? x => LabToLight((tone(x) * 100 + 16) / 116) : tone));
         }
+        if (lab) return Unknown;
         var primaries = new double[9];
         var curves = new float[3][];
         for (var c = 0; c < 3; c++)
         {
             var point = Tag(profile, c switch { 0 => "rXYZ"u8, 1 => "gXYZ"u8, _ => "bXYZ"u8 });
-            if (point.Length < 20 || !point.StartsWith("XYZ "u8) || Curve(Tag(profile, c switch { 0 => "rTRC"u8, 1 => "gTRC"u8, _ => "bTRC"u8 })) is not { } curve) return Unknown;
+            if (point.Length < 20 || !point.StartsWith("XYZ "u8) || Curve(Tag(profile, c switch { 0 => "rTRC"u8, 1 => "gTRC"u8, _ => "bTRC"u8 }), out _) is not { } curve) return Unknown;
             for (var i = 0; i < 3; i++) primaries[i * 3 + c] = Fixed(point[(8 + i * 4)..]);
-            curves[c] = curve;
+            curves[c] = Sample(curve);
         }
         return Build(primaries, curves);
     }
 
-    private static double Fixed(ReadOnlySpan<byte> from) => BinaryPrimitives.ReadInt32BigEndian(from) / 65_536d;
+    protected static double Fixed(ReadOnlySpan<byte> from) => BinaryPrimitives.ReadInt32BigEndian(from) / 65_536d;
 
     private static ReadOnlySpan<byte> Tag(ReadOnlySpan<byte> profile, ReadOnlySpan<byte> name)
     {
@@ -241,44 +280,42 @@ internal sealed class Colour
         return default;
     }
 
-    private static float[]? Curve(ReadOnlySpan<byte> tag)
+    /// <summary>A curve, and how many bytes its description takes.</summary>
+    protected static Func<double, double>? Curve(ReadOnlySpan<byte> tag, out int length)
     {
+        length = 12;
         if (tag.Length < 12) return null;
         if (tag.StartsWith("curv"u8))
         {
             var count = BinaryPrimitives.ReadUInt32BigEndian(tag[8..]);
-            if (count == 0) return Sample(x => x);
+            if (count == 0) return x => x;
             if (count > (tag.Length - 12) / 2) return null;
+            length += (int)count * 2;
             if (count == 1)
             {
                 var gamma = BinaryPrimitives.ReadUInt16BigEndian(tag[12..]) / 256d;
-                return Sample(x => Math.Pow(x, gamma));
+                return x => Math.Pow(x, gamma);
             }
-            var sampled = new float[256];
-            for (var i = 0; i < 256; i++)
-            {
-                var at = i / 255d * (count - 1);
-                var low = Math.Min((int)at, (int)count - 2);
-                var (from, to) = (BinaryPrimitives.ReadUInt16BigEndian(tag[(12 + low * 2)..]) / 65_535d, BinaryPrimitives.ReadUInt16BigEndian(tag[(14 + low * 2)..]) / 65_535d);
-                sampled[i] = (float)(from + (to - from) * (at - low));
-            }
-            return sampled;
+            var values = new float[count];
+            for (var i = 0; i < values.Length; i++) values[i] = BinaryPrimitives.ReadUInt16BigEndian(tag[(12 + i * 2)..]) / 65_535f;
+            return Between(values);
         }
         if (!tag.StartsWith("para"u8)) return null;
         var kind = BinaryPrimitives.ReadUInt16BigEndian(tag[8..]);
-        var used = kind switch { 0 => 1, 1 => 3, 2 => 4, 3 => 5, 4 => 7, _ => 99 };
-        if (tag.Length < 12 + used * 4) return null;
+        var used = kind switch { 0 => 1, 1 => 3, 2 => 4, 3 => 5, 4 => 7, _ => 0 };
+        length += used * 4;
+        if (used == 0 || tag.Length < length) return null;
         var p = new double[7];
         for (var i = 0; i < used; i++) p[i] = Fixed(tag[(12 + i * 4)..]);
         var (g, a, b, c, d, e, f) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
-        return Sample(kind switch
+        return kind switch
         {
             0 => x => Math.Pow(x, g),
             1 => x => x >= -b / a ? Power(x) : 0,
             2 => x => x >= -b / a ? Power(x) + c : c,
             3 => x => x >= d ? Power(x) : c * x,
             _ => x => x >= d ? Power(x) + e : c * x + f,
-        });
+        };
 
         // Where the curve starts, rounding can push the sum just below zero.
         double Power(double x) => Math.Pow(Math.Max(a * x + b, 0), g);

@@ -1,4 +1,4 @@
-// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --lossless | --lossy | --only TEXT]. Every figure is the best of several runs on one thread.
+// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --lossless | --lossy | --only TEXT | --file PHOTO]. Every figure is the best of several runs on one thread.
 using System.Diagnostics;
 using Kadr;
 using Kadr.Codecs;
@@ -11,10 +11,20 @@ using SkiaSharp;
 
 Configuration.Default.MaxDegreeOfParallelism = 1;
 var corpus = args[0];
+var only = args.Length > 2 && args[1] == "--only" ? args[2] : "";
 if (args.Contains("--quality")) { Quality(); return; }
 if (args.Contains("--lossless")) { Lossless(); return; }
 if (args.Contains("--lossy")) { Lossy(); return; }
-var only = args.Length > 2 && args[1] == "--only" ? args[2] : "";
+if (args.Length > 2 && args[1] == "--file")
+{
+    var photo = File.ReadAllBytes(args[2]);
+    Console.WriteLine($"{"",-42}{"Kadr",10}{"ImageSharp",12}{"Skia",10}");
+    Row("Colour profile, read", () => Colour.Of(photo, PhotoHeader.DetectFormat(photo)!.Value), null, null);
+    foreach (var side in new[] { 480, 1920 }) Row($"Thumbnail to JPEG {side}", () => Photo.Process(photo, new() { Width = side, Height = side, Quality = 80, Output = PhotoOutput.Jpeg }), () => Thumbnail(photo, side, new SixLabors.ImageSharp.Formats.Jpeg.JpegEncoder { Quality = 80 }), null);
+    Row("Whole, in sRGB, to PNG", () => Photo.Process(photo, new() { Output = PhotoOutput.Png }), null, null);
+    Row("Decode to sRGB", null, null, () => SkiaInSrgb(photo));
+    return;
+}
 var kodak = Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Take(8).Select(File.ReadAllBytes).ToArray();
 
 // Twelve megapixels, the size of a phone photo, stitched from the test photos.
@@ -199,6 +209,12 @@ static void Skia(byte[] file)
     using var codec = SKCodec.Create(new MemoryStream(file));
     codec.GetPixels(new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul), out _);
 }
+static void SkiaInSrgb(byte[] file)
+{
+    using var srgb = SKColorSpace.CreateSrgb();
+    using var codec = SKCodec.Create(new MemoryStream(file));
+    codec.GetPixels(new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul, srgb), out _);
+}
 static void Thumbnail(byte[] file, int side, SixLabors.ImageSharp.Formats.IImageEncoder encoder)
 {
     using var image = Image.Load<Rgba32>(file);
@@ -206,9 +222,10 @@ static void Thumbnail(byte[] file, int side, SixLabors.ImageSharp.Formats.IImage
     using var to = new MemoryStream();
     image.Save(to, encoder);
 }
-void Row(string name, Action kadr, Action imageSharp, Action? skia)
+void Row(string name, Action? kadr, Action? imageSharp, Action? skia)
 {
-    if (name.Contains(only)) Console.WriteLine($"{name + ", ms",-42}{Best(kadr),10:F0}{Best(imageSharp),12:F0}{(skia is null ? "" : Best(skia).ToString("F0")),10}");
+    if (name.Contains(only)) Console.WriteLine($"{name + ", ms",-42}{Time(kadr),10}{Time(imageSharp),12}{Time(skia),10}");
+    static string Time(Action? run) => run is null ? "" : Best(run).ToString("F0");
 }
 static double Best(Action run)
 {

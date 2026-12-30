@@ -1,6 +1,6 @@
 # Roadmap and measurements
 
-Goal: no native dependencies, and better than ImageSharp at the one thing Kadr does. Skia stays in the tests as the judge.
+Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. The first half is done; Skia is only in the tests, as the judge.
 
 | Part | State |
 |---|---|
@@ -10,19 +10,24 @@ Goal: no native dependencies, and better than ImageSharp at the one thing Kadr d
 | JPEG, read (baseline, progressive, CMYK, YCCK, restart markers, 1/2, 1/4 and 1/8 size) | ours |
 | GIF (first frame) and BMP, read | ours |
 | Colours: ICC with primaries and curves, `cICP`, `gAMA`, `cHRM` | ours |
-| Colours: ICC with tables, mostly print profiles | Skia |
+| Colours: ICC with tables, mostly print profiles (`mft1`, `mft2`, `mAB`; three channels and four inks) | ours |
 | JPEG, write (4:2:0, from quality 90 up 4:4:4, fitted Huffman tables) | ours |
 | WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
 | WebP, write (lossy, lossless, transparency) | ours |
 
 ## Order
 
-1. **ICC profiles with tables,** three and four channels.
-2. Skia leaves `src`. First package on NuGet.
+1. First package on NuGet.
+2. Speed where others are still ahead, and memory: buffers from a pool, large lossless WebP.
+3. Different steps for busy and smooth parts of a lossy WebP.
 
 ## Agreement with Skia
 
 570 files made from the 24 Kodak photos (see `eng/make_corpus.py`): every pixel of JPEG, WebP, BMP, GIF and photographic PNG is the same. So it is in the 131 WebP files with which libwebp itself is tested. PngSuite: at most 1 per channel, from 16-bit samples; the damaged files are refused. Display P3, Adobe RGB, Rec. 2020 and linear profiles: at most 2 per channel. The result is the same on x64 processors with and without AVX2 and on ARM64 (Apple M2, macOS), where all tests pass too.
+
+Profiles with tables are checked in three ways. Eleven made in the tests describe colours known from a formula: at most 3 per channel from the exact answer, 6 where the profile itself keeps only whole steps. Two of real printers, on a chart and a photo, against Little CMS 2.17: at most 5, 0.13 on average, apart from a few nearly black mixtures that no printer would use, where the two blend differently. Against Skia at most 3, except for 16-bit Lab of the older kind and tables leading to XYZ: there Skia gives other colours than Little CMS and we do, for example 253, 254, 255 for white paper.
+
+Colours of a print profile are shown as measured, as browsers do. Black ink on paper is not quite black, and it stays so; programs with "black point compensation" would darken it.
 
 ## Speed
 
@@ -37,18 +42,19 @@ Milliseconds on one thread, best of several runs. ImageSharp is 3.1.12, the last
 | WebP 12 Mpx, read | 210 / 278 / 171 | 468 / 697 / 440 | 188 / 314 / 121 |
 | Lossless WebP, 4 photos of 0.4 Mpx, read | 26 / 44 / 24 | 94 / 133 / 47 | 34 / 48 / 29 |
 | PNG 0.4 Mpx, write | 25 / 109 / 40 | 106 / 193 / 81 | 19 / 79 / 34 |
-| JPEG 12 Mpx to WebP 480 px | 66 / 132 / – | 166 / 525 / – | 59 / 267 / – |
-| JPEG 12 Mpx to WebP 1920 px | 361 / 874 / – | 1038 / 2241 / – | 327 / 1707 / – |
+| JPEG 12 Mpx to WebP 480 px | 142 / 403 / – (busy) | 442 / 870 / – | 67 / 267 / – |
+| JPEG 12 Mpx to WebP 1920 px | 864 / 1706 / – (busy) | 1252 / 3098 / – | 429 / 1715 / – |
+| CMYK JPEG 12 Mpx with a print profile, read to sRGB | | see below | 613 / – / 769 |
 | JPEG 0.4 Mpx, write | see below | 10 / 7 / 12 | 3 / 6 / 2 |
 | JPEG 12 Mpx to JPEG 1920 px | about even | 491 / 513 / – | 150 / 227 / – |
 
-The PNG written by all three: 738 / 768 / 762 KB on Windows. The two rows that end in WebP were measured while Kadr still wrote it through Skia, and are to be repeated.
+The PNG written by all three: 738 / 768 / 762 KB on Windows. For CMYK our time includes writing a PNG, which Skia did not do. On the busy Xeon it was 2822 against 2798. ImageSharp ignores the profile there.
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
 Where there is work left: on ARM Skia reads everything faster, progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG and reads lossless WebP faster on an old one, it reads lossy WebP a little faster on both, and resizing takes most of the time of a large JPEG-to-JPEG photo.
 
-Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11.
+Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11 and 390,000 damaged colour profiles with tables on both.
 
 ## Lossy WebP files we write
 
@@ -105,5 +111,5 @@ At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing 
 - Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
 - A photo in Display P3, whose numbers grow with light as in sRGB, is converted after the resize, on far fewer pixels. That differs from converting first by 1.4 levels of 255 on average between neighbouring pixels of strong contrast, and neither way is always the closer one to a mix of real light. Profiles with another scale are converted first.
 - Pixel buffers from a pool. Today every photo is a new array.
-- Before the first package: move the Linux native assets of SkiaSharp out of the dependencies if Skia is still there.
+- HDR pictures (`cICP` with PQ or HLG) are read as if they were sRGB, as in Skia, and look flat.
 - HEIC photos are refused as an unknown format.

@@ -12,5 +12,6 @@
     <ProjectReference Include="../../src/Kadr/Kadr.csproj" />
     <PackageReference Include="SixLabors.ImageSharp" />
     <PackageReference Include="SkiaSharp" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
   </ItemGroup>
 </Project>

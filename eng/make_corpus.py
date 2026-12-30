@@ -1,4 +1,6 @@
-"""Builds the comparison corpus from a folder of lossless photos (for example the Kodak set). Usage: make_corpus.py SOURCE TARGET. Needs Pillow."""
+"""Builds the comparison corpus from a folder of lossless photos (for example the Kodak set). Usage: make_corpus.py SOURCE TARGET. Needs Pillow.
+CMYK profiles put into TARGET/icc beforehand get a chart and a photo each, with the answers of Little CMS."""
+import io
 import pathlib
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -61,3 +63,17 @@ def make(number, path):
 
 with ThreadPoolExecutor(4) as pool:
     list(pool.map(make, *zip(*enumerate(sorted(source.glob("*.png"))))))
+
+# Seven steps of every ink, then a photo separated for the printer. NOOPTIMIZE: every pixel through the table itself.
+photo = Image.open(sorted(source.glob("*.png"))[-1]).convert("RGB")
+for path in (target / "icc").glob("*.ic[cm]"):
+    data = path.read_bytes()
+    profile, screen = ImageCms.ImageCmsProfile(io.BytesIO(data)), ImageCms.createProfile("sRGB")
+    chart = Image.new("CMYK", (49, 49))
+    chart.putdata([tuple(round(i // 7**ink % 7 * 255 / 6) for ink in range(4)) for i in range(7**4)])
+    separated = ImageCms.profileToProfile(photo, screen, profile, renderingIntent=0, outputMode="CMYK")
+    for name, picture in ("chart", chart.resize((392, 392), Image.Resampling.NEAREST)), ("photo", separated):
+        file = path.with_name(f"{path.stem}-{name}.jpg")
+        picture.save(file, quality=95, icc_profile=data)
+        seen = ImageCms.buildTransform(profile, screen, "CMYK", "RGB", renderingIntent=0, flags=0x0100)
+        ImageCms.applyTransform(Image.open(file), seen).save(file.with_suffix(".png"))

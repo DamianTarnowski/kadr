@@ -24,13 +24,11 @@ internal static class Engine
         var colour = Colour.Of(data, header.Format);
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
-        // Skia still applies the colour tables we do not understand; its answer is already sRGB.
-        // Should Skia refuse such a file, ours is tried without the profile: slightly wrong colours are better than calling the photo damaged.
-        var picture = colour == Colour.Unknown ? SkiaCodecs.Decode(data, header, scale) : null;
-        if (picture is not null || colour == Colour.Unknown) colour = null;
-        picture ??= header.Format switch
+        // Slightly wrong colours are better than calling the photo damaged.
+        if (colour == Colour.Unknown) colour = null;
+        var picture = header.Format switch
         {
-            PhotoFormat.Jpeg => Jpeg.Decode(data, scale, header.Pixels, ct),
+            PhotoFormat.Jpeg => Jpeg.Decode(data, scale, header.Pixels, ct, inks: colour is { Ink: true }),
             PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
             PhotoFormat.WebP => WebP.Decode(data, header.Pixels, ct),
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
@@ -74,7 +72,7 @@ internal static class Engine
     /// </summary>
     private static double Shrunk(PhotoHeader header, Pixels picture)
     {
-        foreach (var eighths in (ReadOnlySpan<int>)[8, 4, 2, 1, 7, 6, 5, 3]) // ours come first, the others are Skia's
+        foreach (var eighths in (ReadOnlySpan<int>)[8, 4, 2, 1])
             if ((header.Width * eighths + 7) / 8 == picture.Width && (header.Height * eighths + 7) / 8 == picture.Height) return eighths / 8d;
         return (double)picture.Width / header.Width;
     }
