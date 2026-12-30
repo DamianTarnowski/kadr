@@ -84,30 +84,28 @@ internal static class Engine
     /// that file comes back, over the limit. Every try means saving the picture again, so the size is foreseen from those before: it falls evenly with the
     /// step between the values that are kept, both on a scale of ratios.
     /// </summary>
-    private static (byte[]? File, int Quality) Fitting(Func<int, byte[]?> save, Func<int, int> steps, PhotoRequest request)
+    internal static (byte[]? File, int Quality) Fitting(Func<int, byte[]?> save, Func<int, int> steps, PhotoRequest request)
     {
         const double Near = 0.98; // one step of quality changes the size by 1 to 4%, so what is this close to the limit stays
         const int Foreseen = 5; // tries; then the rest is halved, for a picture that behaves unlike others
-        var (quality, file) = (request.Quality, save(request.Quality));
-        if (request.MaxOutputBytes is not { } most || file is null || file.Length <= most) return (file, quality);
-        var (fits, over) = (Math.Min(request.MinQuality, quality) - 1, quality);
-        (byte[]? File, int Quality) best = (file, quality);
-        var (step, size, slope) = (Step(quality), Math.Log(file.Length), -0.6);
+        (byte[]? File, int Quality) best = (save(request.Quality), request.Quality);
+        if (request.MaxOutputBytes is not { } most || best.File?.Length <= most) return best;
+        var (fits, over) = (Math.Max(1, request.MinQuality ?? request.Quality / 2) - 1, request.Quality);
+        var (step, size, slope) = (Step(over), Math.Log(best.File?.Length ?? 0), -0.6);
         for (var tries = 1; over - fits > 1; tries++)
         {
-            var wanted = step + (Math.Log(most * (1 + Near) / 2) - size) / slope;
-            quality = over - 1;
-            if (tries > Foreseen) quality = (fits + over) / 2;
-            else while (quality > fits + 1 && Step(quality) < wanted) quality--;
-            file = save(quality);
-            if (file is null) return (null, quality);
-            var (step2, size2) = (Step(quality), Math.Log(file.Length));
-            if (step2 != step && (size2 - size) / (step2 - step) is < -0.1 and > -3 and var measured) slope = measured;
-            (step, size) = (step2, size2);
-            if (file.Length > most)
+            var quality = over - 1;
+            // A quality at which the format could not hold the picture says nothing about sizes. A lower one may do.
+            if (tries > Foreseen || !double.IsFinite(size)) quality = (fits + over) / 2;
+            else for (var wanted = step + (Math.Log(most * (1 + Near) / 2) - size) / slope; quality > fits + 1 && Step(quality) < wanted;) quality--;
+            var file = save(quality);
+            var (lastStep, lastSize) = (step, size);
+            (step, size) = (Step(quality), Math.Log(file?.Length ?? 0));
+            if (step != lastStep && (size - lastSize) / (step - lastStep) is < -0.1 and > -3 and var measured) slope = measured;
+            if (file is null || file.Length > most)
             {
                 over = quality;
-                if (best.File!.Length > most) best = (file, quality);
+                if (best.File is null || best.File.Length > most) best = (file, quality);
                 continue;
             }
             best = (file, fits = quality);

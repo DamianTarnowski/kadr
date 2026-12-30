@@ -17,7 +17,7 @@ public static class Photo
         cancellationToken.ThrowIfCancellationRequested();
         limits ??= PhotoLimits.Default;
         limits.Validate();
-        return Check(data, limits, out var header) ?? Engine.Process(data, header, request, cancellationToken);
+        return Check(data, limits, out var header) ?? CheckFrame(request, limits) ?? Engine.Process(data, header, request, cancellationToken);
     }
 
     /// <summary>
@@ -66,20 +66,24 @@ public static class Photo
         if (PhotoHeader.DetectFormat(data) is not { } format) return new(PhotoRejection.UnknownFormat, "Not a JPEG, PNG, WebP, GIF or BMP file.");
         if (!limits.Formats.Contains(format)) return new(PhotoRejection.FormatNotAllowed, $"{format} files are not accepted here.");
         if (!PhotoHeader.TryRead(data, out header)) return new(PhotoRejection.Damaged, $"The {format} header is damaged.");
-        return CheckSize(header, limits);
+        return CheckSize(header.Width, header.Height, limits);
     }
 
     /// <summary>Turns a hopeless file away after its first bytes, so the rest is never read. A header that is not complete yet passes.</summary>
     private static PhotoResult.Rejected? CheckStart(ReadOnlySpan<byte> start, PhotoLimits limits)
     {
-        if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header, limits);
+        if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header.Width, header.Height, limits);
         return Check(start, limits, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
     }
 
-    private static PhotoResult.Rejected? CheckSize(PhotoHeader header, PhotoLimits limits) =>
-        header.Width > limits.MaxSide || header.Height > limits.MaxSide || header.Pixels > limits.MaxPixels
-            ? new(PhotoRejection.TooLarge, $"{header.Width}×{header.Height} is over the limit of {limits.MaxPixels} pixels and {limits.MaxSide} a side.")
+    private static PhotoResult.Rejected? CheckSize(int width, int height, PhotoLimits limits) =>
+        width > limits.MaxSide || height > limits.MaxSide || (long)width * height > limits.MaxPixels
+            ? new(PhotoRejection.TooLarge, $"{width}×{height} is over the limit of {limits.MaxPixels} pixels and {limits.MaxSide} a side.")
             : null;
+
+    /// <summary>Only a frame can make the result larger than the photo, so only there the size asked for matters. It may come from outside, as the photo does.</summary>
+    private static PhotoResult.Rejected? CheckFrame(PhotoRequest request, PhotoLimits limits) =>
+        request.Fit == PhotoFit.Pad ? CheckSize(request.Width!.Value, request.Height!.Value, limits) : null;
 
     private static PhotoResult.Rejected TooManyBytes(PhotoLimits limits) => new(PhotoRejection.TooManyBytes, $"The file is over {limits.MaxBytes} bytes.");
 }

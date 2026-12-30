@@ -66,7 +66,10 @@ public enum PhotoFit
     /// <summary>The requested proportions, with the rest cut off. The middle of the photo is kept, or what <see cref="PhotoRequest.Focus"/> points at.</summary>
     Cover,
 
-    /// <summary>The whole photo in the middle of a frame that has exactly the requested size, so that photos of different shapes line up. See <see cref="PhotoRequest.Background"/>.</summary>
+    /// <summary>
+    /// The whole photo in the middle of a frame that has exactly the requested size, so that photos of different shapes line up. Its colour is
+    /// <see cref="PhotoRequest.Background"/>. The frame may be larger than the photo, but not than <see cref="PhotoLimits"/> lets a photo be.
+    /// </summary>
     Pad,
 }
 
@@ -117,8 +120,8 @@ public sealed record PhotoRequest
     /// </summary>
     public int? MaxOutputBytes { get; init; }
 
-    /// <summary>The lowest quality that <see cref="MaxOutputBytes"/> may lead to. Not used when <see cref="Quality"/> is lower.</summary>
-    public int MinQuality { get; init; } = 40;
+    /// <summary>The lowest quality that <see cref="MaxOutputBytes"/> may lead to; null is half of <see cref="Quality"/>.</summary>
+    public int? MinQuality { get; init; }
 
     /// <summary>Colour under the transparent areas of the photo and around it in <see cref="PhotoFit.Pad"/>. Null leaves both transparent, and white in a JPEG.</summary>
     public PhotoColor? Background { get; init; }
@@ -131,13 +134,10 @@ public sealed record PhotoRequest
         if (!Enum.IsDefined(Output)) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
         ArgumentOutOfRangeException.ThrowIfLessThan(Quality, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Quality, 100);
-        ArgumentOutOfRangeException.ThrowIfLessThan(MinQuality, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(MinQuality, 100);
+        if (MinQuality is { } lowest && (lowest < 1 || lowest > Quality)) throw new ArgumentOutOfRangeException(nameof(MinQuality), lowest, "MinQuality must lie between 1 and Quality.");
         if (MaxOutputBytes is { } most) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(most, nameof(MaxOutputBytes));
         if (Fit != PhotoFit.Inside && (Width is null || Height is null))
             throw new ArgumentException($"{Fit} needs both Width and Height.");
-        if (Fit == PhotoFit.Pad && (long)Width!.Value * Height!.Value > Array.MaxLength / 4)
-            throw new ArgumentException("Pad was asked for a frame larger than a picture can be.");
         if (Crop is { } crop && (crop.X < 0 || crop.Y < 0 || crop.Width <= 0 || crop.Height <= 0))
             throw new ArgumentException("Crop must have a positive size and start inside the photo.");
         if (Focus is { } focus && !(focus is { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))

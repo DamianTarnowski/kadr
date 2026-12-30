@@ -238,10 +238,9 @@ public sealed class PhotoTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Quality = 101 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Cover, Width = 10 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Pad, Height = 10 }));
-        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Pad, Width = 1 << 20, Height = 1 << 20 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { MaxOutputBytes = 0 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { MinQuality = 0 }));
-        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { MinQuality = 101 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Quality = 50, MinQuality = 51 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Crop = new(0, 0, 0, 5) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Focus = new(0.5, 1.01) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Focus = new(double.NaN, 0.5) }));
@@ -368,19 +367,41 @@ public sealed class PhotoTests
         {
             var most = Done(Photo.Process(file, request with { Quality = goal })).Bytes.Length;
             if (most >= free.Bytes.Length) continue;
-            var done = Done(Photo.Process(file, request with { MaxOutputBytes = most }));
+            var done = Done(Photo.Process(file, request with { MaxOutputBytes = most, MinQuality = 40 }));
             Assert.InRange(done.Bytes.Length, most * 0.9, most);
             Assert.InRange(done.Quality!.Value, Math.Max(40, goal - 3), quality - 1);
             Assert.Equal(Done(Photo.Process(file, request with { Quality = done.Quality.Value })).Bytes, done.Bytes);
         }
         var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, request with { MaxOutputBytes = 50 }));
         Assert.Equal(PhotoRejection.OutputTooLarge, no.Reason);
-        Assert.Contains("quality 40", no.Message);
-        // Below the lowest quality nothing else is tried.
-        var low = request with { Quality = 20 };
+        Assert.Contains($"quality {quality / 2}", no.Message);
+        // Below the lowest quality nothing is tried.
+        var low = request with { Quality = 20, MinQuality = 20 };
         var small = Done(Photo.Process(file, low)).Bytes.Length;
         Assert.Equal(20, Done(Photo.Process(file, low with { MaxOutputBytes = small })).Quality);
         Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(file, low with { MaxOutputBytes = small - 1 })));
+    }
+
+    /// <summary>Sizes of files that do not exist: the best quality is found with any of them, and a quality at which the format cannot hold the picture is only one more that is too high.</summary>
+    [Fact]
+    public void The_quality_that_fits_is_found_for_any_sizes()
+    {
+        var random = new Random(3);
+        for (var round = 0; round < 3_000; round++)
+        {
+            var sizes = new int[101];
+            for (var i = 1; i <= 100; i++) sizes[i] = sizes[i - 1] + random.Next(1, round % 3 == 0 ? 2 : 400) * (random.Next(40) == 0 ? 50 : 1);
+            var (highest, lowest) = (random.Next(1, 101), 0);
+            lowest = random.Next(1, highest + 1);
+            var holds = round % 4 == 0 ? random.Next(1, 101) : 100; // above that there is no file
+            var most = random.Next(1, sizes[100] + 100);
+            var tries = 0;
+            var (file, quality) = Engine.Fitting(q => { tries++; return q > holds ? null : new byte[sizes[q]]; }, Codecs.JpegWriter.Percent, new() { Quality = highest, MinQuality = lowest, MaxOutputBytes = most });
+            var best = Enumerable.Range(lowest, highest - lowest + 1).Where(q => q <= holds && sizes[q] <= most).DefaultIfEmpty(0).Max();
+            Assert.InRange(tries, 1, 13);
+            if (best == 0) Assert.True(quality == lowest && (file is null || file.Length > most), $"round {round}");
+            else Assert.True(file!.Length == sizes[quality] && file.Length <= most && (quality == best || file.Length >= most * 0.98), $"round {round}: {quality} instead of {best}");
+        }
     }
 
     [Theory, InlineData(PhotoOutput.Png), InlineData(PhotoOutput.WebPLossless)]
@@ -423,6 +444,11 @@ public sealed class PhotoTests
                 }
             if (output == PhotoOutput.Jpeg) AssertNear(around, seen.GetPixel(0, 0));
         }
+        // The frame has to keep to the limits as the photo does.
+        var limits = new PhotoLimits { MaxPixels = frameWidth * frameHeight, MaxSide = 200 };
+        if (width * height <= limits.MaxPixels) Done(Photo.Process(file, request, limits));
+        foreach (var wide in new[] { request with { Width = frameWidth + 1 }, request with { Width = 201, Height = 1 }, request with { Width = int.MaxValue, Height = int.MaxValue } })
+            Assert.Equal(PhotoRejection.TooLarge, Rejected(Photo.Process(file, wide, limits)));
         // In its own shape the photo fills the frame, and then this is an ordinary resize.
         var own = Same with { Width = width / 2, Height = height / 2 };
         Assert.Equal(Done(Photo.Process(file, own)).Bytes, Done(Photo.Process(file, own with { Fit = PhotoFit.Pad })).Bytes);
