@@ -99,6 +99,26 @@ public sealed class WebPWriterTests
     }
 
     [Fact]
+    public void Transparency_is_as_small_as_the_same_picture_in_grey()
+    {
+        // Slopes with a little noise, and rows of the same letters over and over: the first wants prediction, the second copies.
+        const int Width = 700, Height = 500;
+        var random = new Random(23);
+        var letters = Enumerable.Range(0, 40 * 20).Select(_ => random.Next(256)).ToArray();
+        foreach (var (name, level) in new (string, Func<int, int>)[]
+        {
+            ("slopes", i => i % Width / 4 + i / Width / 9 + random.Next(6)), ("steep", i => (i % Width * 3 + i / Width * 5 & 511) is var v && v > 255 ? 511 - v : (i % Width * 3 + i / Width * 5) & 255),
+            ("letters", i => i / Width % 25 < 20 ? letters[i / Width % 25 * 40 + i % Width % 40] : 0), ("noise", _ => random.Next(256)),
+        })
+        {
+            var levels = Enumerable.Range(0, Width * Height).Select(level).ToArray();
+            var grey = Vp8LWriter.Encode([.. levels.Select(v => 0xFF000000 | (uint)v * 0x10101)], Width, Height, colour: true, default).Length;
+            var clear = Vp8LWriter.Encode([.. levels.Select(v => 0xFF000000 | (uint)v << 8)], Width, Height, colour: false, default).Length;
+            Assert.True(clear < grey * 1.02 + 50, $"{name}: {clear} bytes, {grey} in grey");
+        }
+    }
+
+    [Fact]
     public void Lossless_files_of_what_nearly_repeats_are_small()
     {
         // Many colours, but the same ones again and again. Prediction alone would leave all of it.
