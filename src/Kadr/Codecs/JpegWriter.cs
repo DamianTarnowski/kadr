@@ -208,7 +208,7 @@ internal static class JpegWriter
 
         public void Reserve(int more)
         {
-            if (_list.Length - _length < more) Array.Resize(ref _list, Math.Max(_list.Length * 2, _length + more));
+            if (_list.Length - _length < more) Array.Resize(ref _list, Math.Max((int)Math.Min(_list.Length * 2L, Array.MaxLength), _length + more));
         }
 
         /// <summary>Makes room in the codes for symbols that have not come up yet.</summary>
@@ -445,7 +445,7 @@ internal static class JpegWriter
         [MethodImpl(Lanes.Hot)]
         public void Bytes(ReadOnlySpan<byte> bytes)
         {
-            if (_file.Length - _length < bytes.Length) Array.Resize(ref _file, Math.Max(_file.Length * 2, _length + bytes.Length));
+            if (_file.Length - _length < bytes.Length) Array.Resize(ref _file, Math.Max((int)Math.Min(_file.Length * 2L, Array.MaxLength), _length + bytes.Length));
             bytes.CopyTo(_file.AsSpan(_length));
             _length += bytes.Length;
         }
@@ -458,7 +458,7 @@ internal static class JpegWriter
 
         public Span<byte> Room(int bytes)
         {
-            if (_file.Length - _length < bytes) Array.Resize(ref _file, Math.Max(_file.Length * 2, _length + bytes));
+            if (_file.Length - _length < bytes) Array.Resize(ref _file, Math.Max((int)Math.Min(_file.Length * 2L, Array.MaxLength), _length + bytes));
             return _file.AsSpan(_length, bytes);
         }
 

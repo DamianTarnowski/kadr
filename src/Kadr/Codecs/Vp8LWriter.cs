@@ -65,7 +65,7 @@ internal static class Vp8LWriter
         var best = photo ? Predicted(pixels, width, height, colour, ct) : palette is null ? Plain(pixels, width, false, ct) : Numbered(pixels, width, height, palette, ct);
         // Drawings and screens are often smallest as they are, or with prediction alone in spite of few colours.
         if (!photo && palette is null && colour) Try(Plain([.. pixels], width, true, ct, best.Plan));
-        if (!photo && palette is not { Length: <= 16 } && repeats < 0.75) Try(Predicted([.. pixels], width, height, colour, ct));
+        if (!photo && palette is not { Length: <= 16 } && repeats < 0.75) Try(Predicted(best.Plan.Pixels == pixels ? [.. pixels] : pixels, width, height, colour, ct));
         Picture(best.File, best.Plan, ct);
         return best.File.ToArray(room);
 
@@ -111,7 +111,7 @@ internal static class Vp8LWriter
         }
         file.Write(0, 1);
         // Equal colours stay equal without their green.
-        return (file, new(pixels, width, before?.Copies ?? Found.In(pixels, width, ct)));
+        return (file, new(pixels, width, before?.Copies ?? Found.In(pixels, width, ct), ct));
     }
 
     private static (Bits File, Plan Plan) Numbered(ReadOnlySpan<uint> pixels, int width, int height, uint[] palette, CancellationToken ct)
@@ -137,7 +137,7 @@ internal static class Vp8LWriter
         for (var i = 0; i < steps.Length; i++) steps[i] = i == 0 ? palette[0] : Subtract(palette[i], palette[i - 1]);
         Picture(file, new(steps, steps.Length, ct), ct);
         file.Write(0, 1);
-        return (file, new(rows, packed, Found.In(rows, packed, ct)));
+        return (file, new(rows, packed, Found.In(rows, packed, ct), ct));
     }
 
     /// <summary>Red and blue as their difference from green.</summary>
@@ -170,7 +170,7 @@ internal static class Vp8LWriter
         }
         file.Write(0, 1);
         // In a small picture nothing is far away, and looking everywhere takes no time.
-        return (file, new(pixels, width, pixels.Length < 1 << 16 ? Found.In(pixels, width, ct) : Found.InRest(pixels, width, ct)));
+        return (file, new(pixels, width, pixels.Length < 1 << 16 ? Found.In(pixels, width, ct) : Found.InRest(pixels, width, ct), ct));
     }
 
     /// <summary>Leaves of every pixel what its neighbours do not foretell. Returns how that was done in every block.</summary>
@@ -415,11 +415,11 @@ internal static class Vp8LWriter
         }
 
         /// <summary>The main picture.</summary>
-        public Plan(uint[] pixels, int width, Found copies)
+        public Plan(uint[] pixels, int width, Found copies, CancellationToken ct)
         {
             (Pixels, Width, Main, Copies) = (pixels, width, true, copies);
             Tokens = Longest(copies, pixels.Length);
-            Prices = Recents(Tokens, pixels, width);
+            Prices = Recents(Tokens, pixels, width, ct);
         }
 
         public uint[] Pixels { get; }
@@ -480,8 +480,9 @@ internal static class Vp8LWriter
 
     /// <summary>Tries every size of the memory for recent colours, and gives the prices with the best. Only what is named instead of written out is counted anew.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static Counts Recents(List<Token> tokens, ReadOnlySpan<uint> pixels, int width)
+    private static Counts Recents(List<Token> tokens, ReadOnlySpan<uint> pixels, int width, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         ReadOnlySpan<int> sizes = [2, 5, 8, 10];
         var plain = new Symbols(tokens, pixels, width, 0).Count(out var extra);
         var best = new Counts(plain, extra, 0);
@@ -494,6 +495,7 @@ internal static class Vp8LWriter
         }
         for (var i = 0; i < sizes.Length; i++)
         {
+            ct.ThrowIfCancellationRequested();
             var (cache, count, greens, bits, at) = (caches[i], counts[i], Symbols.Greens(sizes[i]), sizes[i], 0);
             foreach (var (length, back) in tokens)
             {
@@ -1360,7 +1362,7 @@ internal static class Vp8LWriter
             _window |= (ulong)value << _count;
             _count += bits;
             if (_count < 32) return;
-            if (_bytes.Length - _length < 4) Array.Resize(ref _bytes, _bytes.Length * 2);
+            if (_bytes.Length - _length < 4) Array.Resize(ref _bytes, (int)Math.Min(_bytes.Length * 2L, Array.MaxLength));
             BinaryPrimitives.WriteUInt32LittleEndian(_bytes.AsSpan(_length), (uint)_window);
             _length += 4;
             _window >>= 32;

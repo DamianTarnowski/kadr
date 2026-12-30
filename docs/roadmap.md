@@ -144,4 +144,4 @@ The next gain would be choosing coefficients by what they cost in bits (trellis 
 - Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
 - A photo in Display P3, whose numbers grow with light as in sRGB, is converted after the resize, on far fewer pixels. That differs from converting first by 1.4 levels of 255 on average between neighbouring pixels of strong contrast, and neither way is always the closer one to a mix of real light. Profiles with another scale are converted first.
 - HDR pictures (`cICP` with PQ or HLG) are read as if they were sRGB, as in Skia, and look flat. So is every photo whose colour description is damaged or of a kind we do not know.
-- HEIC photos are refused as an unknown format.
+- HEIC stays out for as long as its codec, HEVC, needs a patent licence.

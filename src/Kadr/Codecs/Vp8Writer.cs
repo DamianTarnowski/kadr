@@ -1249,7 +1249,7 @@ internal sealed class Vp8Writer
         [MethodImpl(Lanes.Hot)]
         private void Flush()
         {
-            if (_bytes.Length - _length < 4) Array.Resize(ref _bytes, _bytes.Length * 2);
+            if (_bytes.Length - _length < 4) Array.Resize(ref _bytes, (int)Math.Min(_bytes.Length * 2L, Array.MaxLength));
             _waiting -= 32;
             var ready = _low >> _waiting + 8;
             _low &= (1ul << _waiting + 8) - 1;

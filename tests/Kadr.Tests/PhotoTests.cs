@@ -183,6 +183,14 @@ public sealed class PhotoTests
         }
     }
 
+    /// <summary>Phones keep an HDR photo as an ordinary JPEG, followed by a second one that says where it is brighter.</summary>
+    [Fact]
+    public void A_second_jpeg_after_the_first_changes_nothing()
+    {
+        var file = Samples.File(PhotoFormat.Jpeg, 203, 151);
+        Assert.Equal(Done(Photo.Process(file, Same)).Bytes, Done(Photo.Process([.. file, .. Samples.File(PhotoFormat.Jpeg, 640, 480)], Same)).Bytes);
+    }
+
     [Theory, MemberData(nameof(AllFormats))]
     public void Broken_files_give_a_result_and_never_throw(PhotoFormat format)
     {
