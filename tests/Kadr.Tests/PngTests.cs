@@ -1,0 +1,91 @@
+using Kadr.Codecs;
+using SkiaSharp;
+using Xunit;
+
+namespace Kadr.Tests;
+
+/// <summary>Our PNG against Skia as the judge. Set KADR_PNGSUITE to the unpacked PngSuite folder to run the public test pictures as well.</summary>
+public sealed class PngTests
+{
+    private static readonly string? Suite = Environment.GetEnvironmentVariable("KADR_PNGSUITE");
+
+    [Fact]
+    public void What_we_write_reads_back_exactly_in_both_decoders()
+    {
+        var random = new Random(7);
+        foreach (var colours in new[] { 1, 2, 3, 4, 5, 16, 17, 256, 257, 100_000 })
+            foreach (var opaque in new[] { true, false })
+                foreach (var (width, height) in new[] { (1, 1), (7, 5), (33, 20), (300, 40) })
+                {
+                    var set = Enumerable.Range(0, colours).Select(_ => (uint)random.NextInt64(1L << 32) | (opaque ? 0xFF000000 : 0)).ToArray();
+                    var rgba = new byte[width * height * 4];
+                    for (var i = 0; i < rgba.Length; i += 4) BitConverter.TryWriteBytes(rgba.AsSpan(i), set[random.Next(colours)]);
+                    var file = Png.Encode(new(width, height, rgba));
+                    Assert.Equal(rgba, Png.Decode(file)!.Rgba);
+                    Assert.Equal(rgba, BySkia(file));
+                }
+    }
+
+    [Fact]
+    public void Broken_files_give_null_and_never_throw()
+    {
+        using var bitmap = Samples.Quarters(40, 30, alpha: 120);
+        var file = Samples.Encode(bitmap, SKEncodedImageFormat.Png);
+        var random = new Random(11);
+        for (var round = 0; round < 20_000; round++)
+        {
+            var broken = (byte[])file.Clone();
+            for (var i = random.Next(1, 6); i > 0; i--) broken[random.Next(broken.Length)] = (byte)random.Next(256);
+            if (round % 2 == 0) FixChecksums(broken); // otherwise the checksum would stop nearly everything at the door
+            _ = Png.Decode(broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length), 100_000);
+        }
+    }
+
+    [Fact]
+    public void Public_test_pictures_match_skia()
+    {
+        if (Suite is null) Assert.Skip("KADR_PNGSUITE is not set.");
+        var problems = new List<string>();
+        var good = 0;
+        foreach (var path in Directory.GetFiles(Suite, "*.png").Order())
+        {
+            var name = Path.GetFileNameWithoutExtension(path);
+            var file = File.ReadAllBytes(path);
+            var ours = Png.Decode(file);
+            if (name.StartsWith('x')) { if (ours is not null) problems.Add($"{name}: damaged on purpose, but accepted"); continue; }
+            if (ours is null) { problems.Add($"{name}: refused"); continue; }
+            var skia = BySkia(file);
+            var worst = skia.Length != ours.Rgba.Length ? 999 : Enumerable.Range(0, skia.Length / 4)
+                .Where(i => skia[i * 4 + 3] != 0 || ours.Rgba[i * 4 + 3] != 0) // colour under full transparency does not matter
+                .SelectMany(i => Enumerable.Range(i * 4, 4)).Select(i => Math.Abs(skia[i] - ours.Rgba[i])).DefaultIfEmpty().Max();
+            if (worst > 1) problems.Add($"{name}: differs by {worst}"); else good++; // 16-bit samples may round the other way
+        }
+        Assert.True(problems.Count == 0, $"{good} good; {string.Join("; ", problems)}");
+        Assert.True(good > 150, $"only {good} pictures");
+    }
+
+    private static byte[] BySkia(byte[] file)
+    {
+        using var codec = SKCodec.Create(new MemoryStream(file));
+        var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul); // no colour space: raw values
+        Assert.Equal(SKCodecResult.Success, codec.GetPixels(info, out var pixels));
+        return pixels;
+    }
+
+    private static void FixChecksums(Span<byte> file)
+    {
+        for (var at = 8; at + 12 <= file.Length;)
+        {
+            var length = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
+            if (length > file.Length - at - 12) return;
+            var crc = ~0u;
+            foreach (var value in file.Slice(at + 4, (int)length + 4))
+            {
+                crc ^= value;
+                for (var bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? 0xEDB88320 ^ crc >> 1 : crc >> 1;
+            }
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(file[(at + 8 + (int)length)..], ~crc);
+            at += 12 + (int)length;
+        }
+    }
+}
