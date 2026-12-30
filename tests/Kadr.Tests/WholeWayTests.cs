@@ -1,0 +1,120 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using Kadr.Codecs;
+using SkiaSharp;
+using Xunit;
+
+namespace Kadr.Tests;
+
+/// <summary>Through <see cref="Photo.Process"/> from end to end, as an application calls it.</summary>
+public sealed class WholeWayTests
+{
+    [Theory, InlineData("PQ"), InlineData("HLG"), InlineData("video"), InlineData("packing"), InlineData("profile"), InlineData("curve")]
+    public async Task A_colour_description_we_cannot_follow_changes_nothing(string what)
+    {
+        var plain = Samples.File(PhotoFormat.Png);
+        var file = With(plain, what switch
+        {
+            "PQ" => Chunk("cICP", [9, 16, 0, 1]),
+            "HLG" => Chunk("cICP", [9, 18, 0, 1]),
+            "video" => Chunk("cICP", [1, 1, 1, 0]),
+            "packing" => Chunk("iCCP", "name\0\0garbage"u8.ToArray()),
+            "profile" => Chunk("iCCP", [.. "name\0\0"u8, .. Pack(new byte[200])]),
+            _ => Chunk("iCCP", [.. "name\0\0"u8, .. Pack(GreyWithOddCurve())]),
+        });
+        Assert.Same(Colour.Unknown, Colour.Of(file, PhotoFormat.Png));
+        foreach (var output in Enum.GetValues<PhotoOutput>())
+        {
+            var request = new PhotoRequest { Width = 20, Output = output };
+            var expected = Done(Photo.Process(plain, request, ct: TestContext.Current.CancellationToken));
+            Assert.Equal(expected, Done(Photo.Process(file, request, ct: TestContext.Current.CancellationToken)));
+            using var stream = new MemoryStream(file);
+            Assert.Equal(expected, Done(await Photo.ProcessAsync(stream, request, ct: TestContext.Current.CancellationToken)));
+        }
+    }
+
+    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP)]
+    public void Garbage_in_place_of_a_profile_changes_nothing(PhotoFormat format)
+    {
+        var plain = Samples.File(format);
+        var garbage = RandomNumberGenerator.GetBytes(300);
+        byte[] file;
+        if (format == PhotoFormat.Jpeg) file = [0xFF, 0xD8, 0xFF, 0xE2, (byte)(316 >> 8), 316 & 0xFF, .. "ICC_PROFILE\0"u8, 1, 1, .. garbage, .. plain.AsSpan(2)];
+        else
+        {
+            byte[] body = [.. "VP8X"u8, 10, 0, 0, 0, 0x20, 0, 0, 0, 63, 0, 0, 47, 0, 0, .. "ICCP"u8, 300 & 0xFF, 300 >> 8, 0, 0, .. garbage, .. plain.AsSpan(12)];
+            file = [.. "RIFF"u8, 0, 0, 0, 0, .. "WEBP"u8, .. body];
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(4), file.Length - 8);
+        }
+        Assert.Same(Colour.Unknown, Colour.Of(file, format));
+        var request = new PhotoRequest { Width = 20 };
+        Assert.Equal(Done(Photo.Process(plain, request, ct: TestContext.Current.CancellationToken)), Done(Photo.Process(file, request, ct: TestContext.Current.CancellationToken)));
+    }
+
+    /// <summary>Damage anywhere, above all in what describes the photo, and every kind of request. KADR_FUZZ is the number of seconds for a long run.</summary>
+    [Fact]
+    public void Broken_photos_give_a_result_and_never_throw()
+    {
+        var seconds = int.TryParse(Environment.GetEnvironmentVariable("KADR_FUZZ")?.Split(' ')[0], out var wanted) ? wanted : 0;
+        var (seed, clock) = (seconds > 0 ? Random.Shared.Next() : 41, System.Diagnostics.Stopwatch.StartNew());
+        var random = new Random(seed);
+        using var space = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.TwoDotTwo, SKColorSpaceXyz.DisplayP3);
+        using var wide = new SKBitmap(new SKImageInfo(48, 36, SKColorType.Rgba8888, SKAlphaType.Opaque, space));
+        wide.Erase(new SKColor(200, 90, 40));
+        List<byte[]> files = [Samples.WebP(48, 36, 90, 60), Samples.WebP(48, 36, 90, null), Samples.Gif(40, 30), Samples.File(PhotoFormat.Bmp), Samples.Progressive(),
+            Samples.Encode(wide, SKEncodedImageFormat.Png), Samples.Encode(wide, SKEncodedImageFormat.Jpeg), Samples.Encode(wide, SKEncodedImageFormat.Webp),
+            Samples.WithExif(Samples.File(PhotoFormat.Jpeg), 6), With(Samples.File(PhotoFormat.Png), Chunk("cICP", [12, 13, 0, 1])), With(Samples.File(PhotoFormat.Png), Chunk("gAMA", [0, 0, 0x80, 0])),
+            .. ColourTableTests.Photos()];
+        var outputs = Enum.GetValues<PhotoOutput>();
+        var limits = new PhotoLimits { MaxPixels = 200_000 };
+        var (round, done) = (0, 0);
+        for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
+        {
+            var broken = (byte[])files[round % files.Count].Clone();
+            for (var i = random.Next(1, 6); i > 0; i--) broken[random.Next(random.Next(3) > 0 ? Math.Min(400, broken.Length) : broken.Length)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
+            if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
+            var request = new PhotoRequest
+            {
+                Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
+                Fit = random.Next(2) == 0 ? PhotoFit.Inside : PhotoFit.Cover, Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
+            };
+            try
+            {
+                if (Photo.Process(broken.AsSpan(0, random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length), request, limits, TestContext.Current.CancellationToken) is PhotoResult.Done) done++;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                Assert.Fail($"Seed {seed}, round {round}, {request}: {e}{Environment.NewLine}{Convert.ToBase64String(broken.AsSpan(0, Math.Min(broken.Length, 3000)))}");
+            }
+        }
+        Assert.InRange(done, round / 10, round);
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
+    }
+
+    private static byte[] Done(PhotoResult result) => Assert.IsType<PhotoResult.Done>(result).Bytes;
+
+    private static byte[] With(byte[] png, byte[] chunk)
+    {
+        byte[] file = [.. png.AsSpan(0, 33), .. chunk, .. png.AsSpan(33)];
+        PngTests.FixChecksums(file);
+        return file;
+    }
+
+    private static byte[] Chunk(string name, byte[] body)
+    {
+        var length = new byte[4];
+        BinaryPrimitives.WriteInt32BigEndian(length, body.Length);
+        return [.. length, .. Encoding.ASCII.GetBytes(name), .. body, 0, 0, 0, 0];
+    }
+
+    private static byte[] Pack(byte[] data)
+    {
+        using var to = new MemoryStream();
+        using (var zlib = new ZLibStream(to, CompressionLevel.Fastest)) zlib.Write(data);
+        return to.ToArray();
+    }
+
+    private static byte[] GreyWithOddCurve() => ColourTableTests.Whole("GRAY", "XYZ ", "kTRC", [.. "para"u8, 0, 0, 0, 0, 0, 9, 0, 0, .. new byte[600]]);
+}

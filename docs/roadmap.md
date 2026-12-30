@@ -25,9 +25,9 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 
 570 files made from the 24 Kodak photos (see `eng/make_corpus.py`): every pixel of JPEG, WebP, BMP, GIF and photographic PNG is the same. So it is in the 131 WebP files with which libwebp itself is tested. PngSuite: at most 1 per channel, from 16-bit samples; the damaged files are refused. Display P3, Adobe RGB, Rec. 2020 and linear profiles: at most 2 per channel. The result is the same on x64 processors with and without AVX2 and on ARM64 (Apple M2, macOS), where all tests pass too.
 
-Profiles with tables are checked in three ways. Eleven made in the tests describe colours known from a formula: at most 3 per channel from the exact answer, 6 where the profile itself keeps only whole steps. Two of real printers, on a chart and a photo, against Little CMS 2.17: at most 5, 0.13 on average, apart from a few nearly black mixtures that no printer would use, where the two blend differently. Against Skia at most 3, except for 16-bit Lab of the older kind and tables leading to XYZ: there Skia gives other colours than Little CMS and we do, for example 253, 254, 255 for white paper.
+Profiles with tables are checked in three ways. Eleven made in the tests describe colours known from a formula: at most 3 per channel from the exact answer, 6 where the profile itself keeps only whole steps. Three of real printers, on a chart and a photo, against Little CMS 2.17 going to sRGB as a version 2 profile: at most 5, 0.15 on average, apart from a few nearly black mixtures that no printer would use, where the two blend differently. Against Skia at most 3, except for 16-bit Lab of the older kind and tables leading to XYZ: there Skia gives other colours than Little CMS and we do, for example 253, 254, 255 for white paper.
 
-Colours of a print profile are shown as measured, as browsers do. Black ink on paper is not quite black, and it stays so; programs with "black point compensation" would darken it.
+Colours of a print profile are shown as measured, as browsers do. Black ink on paper is not quite black, and it stays so; programs with "black point compensation" would darken it. Little CMS does so on its own when the sRGB it goes to is a version 4 profile, like the one it makes itself.
 
 ## Speed
 
@@ -68,6 +68,10 @@ Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them)
 | 92 | 2367 / 39.87 / 4325 | 2664 / 40.41 / 10278 | 2637 / 40.35 / 3653 |
 
 At the same dB our files are 3.5 to 4.7% smaller than those of Skia, and those of libwebp's own default setting (method 4) as well. At the same SSIM, which weighs structure more than single pixels, they are about 1% larger than the latter. Every file reads back the same in our decoder and in Skia, and transparency is kept exactly.
+
+Skia adds some work of its own to libwebp. Called directly, libwebp 1.6.0 took 1.95 s of processor time for the 24 photos at 75, Skia 2.53, Kadr 3.25 and ImageSharp 8.14 (median of three runs, the same machine).
+
+The format gives half a megabyte to the description of how blocks were guessed. A detailed picture of some forty megapixels or more, saved whole at a high quality, would need more; such a picture is written with whole blocks only, which makes the file 5 to 24% larger.
 
 What could still be better: libwebp is a little faster, and we do not yet give busy and smooth parts of a picture different steps, which is what helps its SSIM.
 
@@ -111,5 +115,5 @@ At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing 
 - Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
 - A photo in Display P3, whose numbers grow with light as in sRGB, is converted after the resize, on far fewer pixels. That differs from converting first by 1.4 levels of 255 on average between neighbouring pixels of strong contrast, and neither way is always the closer one to a mix of real light. Profiles with another scale are converted first.
 - Pixel buffers from a pool. Today every photo is a new array.
-- HDR pictures (`cICP` with PQ or HLG) are read as if they were sRGB, as in Skia, and look flat.
+- HDR pictures (`cICP` with PQ or HLG) are read as if they were sRGB, as in Skia, and look flat. So is every photo whose colour description is damaged or of a kind we do not know.
 - HEIC photos are refused as an unknown format.

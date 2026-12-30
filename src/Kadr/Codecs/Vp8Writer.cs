@@ -8,7 +8,8 @@ namespace Kadr.Codecs;
 
 /// <summary>
 /// Writes lossy WebP pictures: one key frame of VP8 (RFC 6386). Every macroblock is tried in all ways the format has, and the one with the least error for its
-/// price in bits wins. The chances of the arithmetic coder are fitted to the picture. Whole numbers only, so that every processor writes the same file.
+/// price in bits wins. The chances of the arithmetic coder are fitted to the picture. Pictures are worked on in whole numbers only, and every processor writes
+/// the same file.
 /// </summary>
 internal sealed class Vp8Writer
 {
@@ -29,6 +30,7 @@ internal sealed class Vp8Writer
     private readonly Tokens _tokens = new();
     private readonly Prices _prices = new();
     private readonly int _index;
+    private readonly bool _mayBeSmall;
 
     // Work space of one macroblock.
     private readonly byte[] _bestWhole = new byte[256], _bestChroma = new byte[128];
@@ -37,8 +39,9 @@ internal sealed class Vp8Writer
 
     private readonly record struct Macroblock(bool Small, byte Mode, byte Chroma, bool Empty);
 
-    private Vp8Writer(int width, int height, int quality)
+    private Vp8Writer(int width, int height, int quality, bool small)
     {
+        _mayBeSmall = small;
         (_wide, _high) = (width + 15 >> 4, height + 15 >> 4);
         _stride = _wide * 16 + 2 * Border;
         _red = _wide * 8 + Border / 2;
@@ -69,18 +72,26 @@ internal sealed class Vp8Writer
     // How many of the ways that look best at first are worked out in full.
     private const int SmallTries = 3, ChromaTries = 2;
 
-    /// <summary>The body of a <c>VP8 </c> chunk. Null when the picture is too large for the format.</summary>
-    public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default)
+    /// <summary>The body of a <c>VP8 </c> chunk. Null when a side, or what has to be said about the blocks, is too long for the format.</summary>
+    public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default, int mostModes = MostModes)
     {
         if (picture.Width > 16_383 || picture.Height > 16_383) return null;
-        var writer = new Vp8Writer(picture.Width, picture.Height, quality);
-        writer.Take(Hide(picture));
-        for (var row = 0; row < writer._high; row++)
+        var visible = Hide(picture);
+        // The part of the file that says how every block was guessed may take half a megabyte. A picture of tens of megapixels at a high quality can need more.
+        // Then blocks are guessed only as a whole, which takes a few bits each. The file grows by some percent, but there is one.
+        return Write(small: true) ?? Write(small: false);
+
+        byte[]? Write(bool small)
         {
-            ct.ThrowIfCancellationRequested();
-            writer.Row(row);
+            var writer = new Vp8Writer(visible.Width, visible.Height, quality, small);
+            writer.Take(visible);
+            for (var row = 0; row < writer._high; row++)
+            {
+                ct.ThrowIfCancellationRequested();
+                writer.Row(row);
+            }
+            return writer.File(visible.Width, visible.Height, mostModes);
         }
-        return writer.File(picture.Width, picture.Height);
     }
 
     /// <summary>Quality to the index of the step tables, on the same scale as libwebp.</summary>
@@ -205,7 +216,7 @@ internal sealed class Vp8Writer
         var number = row * _wide + x;
         var above = _above.AsSpan(x * Contexts, Contexts);
         var (mode, whole) = Whole(at, row > 0, x > 0, above);
-        var small = Small(at, x, above, _smallModes.AsSpan(number * 16, 16), whole);
+        var small = _mayBeSmall && Small(at, x, above, _smallModes.AsSpan(number * 16, 16), whole);
         Span<short> levels = _levels;
         if (!small)
         {
@@ -578,7 +589,7 @@ internal sealed class Vp8Writer
 
     // ---- The file ----
 
-    private byte[]? File(int width, int height)
+    private byte[]? File(int width, int height, int mostModes)
     {
         var chances = _tokens.Fit(out var updates);
         var header = new Bool(_blocks.Length * 4);
@@ -634,7 +645,7 @@ internal sealed class Vp8Writer
         }
         // libwebp, when it gets a file piece by piece, refuses a first part of which nothing is left once the header has been read. One byte more is always enough.
         var first = header.End(spare: 1);
-        if (first.Length >= MostModes) return null;
+        if (first.Length >= mostModes) return null;
         var second = _tokens.Write(chances);
 
         var file = new byte[10 + first.Length + second.Length];
@@ -661,7 +672,11 @@ internal sealed class Vp8Writer
         private const int Yes = 1 << 15, Fixed = 1 << 14;
 
         private readonly int[] _no = new int[Chances], _yes = new int[Chances];
-        private ushort[] _all = new ushort[1 << 16];
+        // In pages, so that nothing is copied when more comes in. A large photo makes over a hundred million decisions.
+        private const int Page = 1 << 16;
+        private readonly List<ushort[]> _full = [];
+        private readonly List<int> _lengths = [];
+        private ushort[] _page = new ushort[Page];
         private int _count, _blocks, _next = 64;
 
         public const int Chances = 4 * 8 * 3 * 11;
@@ -677,7 +692,12 @@ internal sealed class Vp8Writer
         /// <summary>One block of levels. Returns 1 when there is anything in it, which is the context for its neighbours.</summary>
         public byte Add(int type, int context, int first, ReadOnlySpan<short> levels)
         {
-            if (_all.Length - _count < 16 * 24) Array.Resize(ref _all, _all.Length * 2);
+            if (Page - _count < 16 * 24)
+            {
+                _full.Add(_page);
+                _lengths.Add(_count);
+                (_page, _count) = (new ushort[Page], 0);
+            }
             ReadOnlySpan<byte> bands = Vp8.Bands;
             var end = levels.LastIndexOfAnyExcept((short)0) + 1;
             var start = type * 264;
@@ -720,11 +740,11 @@ internal sealed class Vp8Writer
         private bool Token(int place, bool yes)
         {
             (yes ? _yes : _no)[place]++;
-            _all[_count++] = (ushort)(place | (yes ? Yes : 0));
+            _page[_count++] = (ushort)(place | (yes ? Yes : 0));
             return yes;
         }
 
-        private void Raw(int chance, bool yes) => _all[_count++] = (ushort)(Fixed | chance | (yes ? Yes : 0));
+        private void Raw(int chance, bool yes) => _page[_count++] = (ushort)(Fixed | chance | (yes ? Yes : 0));
 
         /// <summary>The chances that make the file smallest, together with what it costs to announce them.</summary>
         public byte[] Fit(out bool[] updates)
@@ -757,8 +777,10 @@ internal sealed class Vp8Writer
 
         public byte[] Write(ReadOnlySpan<byte> chances)
         {
-            var file = new Bool(_count / 6 + 64);
-            foreach (var token in _all.AsSpan(0, _count)) file.Bit((token & Fixed) != 0 ? token & 0xFF : chances[token & 0x7FF], (token & Yes) != 0);
+            var file = new Bool((int)((_full.Count * (long)Page + _count) / 6) + 64);
+            for (var i = 0; i <= _full.Count; i++)
+                foreach (var token in i < _full.Count ? _full[i].AsSpan(0, _lengths[i]) : _page.AsSpan(0, _count))
+                    file.Bit((token & Fixed) != 0 ? token & 0xFF : chances[token & 0x7FF], (token & Yes) != 0);
             return file.End().ToArray();
         }
     }

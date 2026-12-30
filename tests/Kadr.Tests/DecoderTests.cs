@@ -217,7 +217,7 @@ public sealed class DecoderTests
                 _ => Bmp.Decode(part, 400_000),
             };
             if (picture is not null) read++;
-            if (Colour.Of(part, format) is { } colour && colour != Colour.Unknown) colour.Apply(new(1, 1, new byte[4]));
+            Colour.Of(part, format)?.Apply(new(1, 1, new byte[4]));
         }
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{format}: {round} files, {read} still readable, seed {seed}");
     }

@@ -68,7 +68,10 @@ with ThreadPoolExecutor(4) as pool:
 photo = Image.open(sorted(source.glob("*.png"))[-1]).convert("RGB")
 for path in (target / "icc").glob("*.ic[cm]"):
     data = path.read_bytes()
-    profile, screen = ImageCms.ImageCmsProfile(io.BytesIO(data)), ImageCms.createProfile("sRGB")
+    # The sRGB of Little CMS calls itself version 4, for which it darkens black on its own. As version 2 the colours stay as measured.
+    second = bytearray(srgb)
+    second[8:10] = 2, 0x10
+    profile, screen = ImageCms.ImageCmsProfile(io.BytesIO(data)), ImageCms.ImageCmsProfile(io.BytesIO(bytes(second)))
     chart = Image.new("CMYK", (49, 49))
     chart.putdata([tuple(round(i // 7**ink % 7 * 255 / 6) for ink in range(4)) for i in range(7**4)])
     separated = ImageCms.profileToProfile(photo, screen, profile, renderingIntent=0, outputMode="CMYK")

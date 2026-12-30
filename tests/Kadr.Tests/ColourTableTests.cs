@@ -94,8 +94,8 @@ public sealed class ColourTableTests
             try
             {
                 var colour = Colour.OfProfile(profile.AsSpan(0, random.Next(10) == 0 ? random.Next(profile.Length) : profile.Length));
-                if (colour is null || colour == Colour.Unknown) continue;
-                understood++;
+                if (colour is null) continue;
+                if (colour != Colour.Unknown) understood++;
                 colour.Apply(new(3, 1, [0, 0, 0, 0, 255, 255, 255, 255, 9, 200, 130, 77]));
                 Assert.InRange(colour.LevelsFromSrgb, 0, 255);
             }
@@ -170,6 +170,10 @@ public sealed class ColourTableTests
 
     // ---- Files ----
 
+    /// <summary>One photo for every kind of profile.</summary>
+    internal static IEnumerable<byte[]> Photos() =>
+        [Rgb(Profile("mft1", "RGB ", "Lab ")), Rgb(Profile("mAB0", "RGB ", "XYZ ")), Inks(Profile("mft2", "CMYK", "Lab "), ycck: false), Inks(Profile("mAB1", "CMYK", "Lab "), ycck: true)];
+
     /// <summary>A JPEG of 4:4:4 noise and slopes with a profile.</summary>
     private static byte[] Rgb(byte[]? profile)
     {
@@ -228,7 +232,7 @@ public sealed class ColourTableTests
 
     // ---- Profiles ----
 
-    private static byte[] Whole(string channels, string target, string name, byte[] tag)
+    internal static byte[] Whole(string channels, string target, string name, byte[] tag)
     {
         var profile = new byte[156];
         foreach (var (at, text) in new[] { (12, channels == "CMYK" ? "prtr" : "scnr"), (16, channels), (20, target), (36, "acsp"), (132, name) }) System.Text.Encoding.ASCII.GetBytes(text).CopyTo(profile, at);

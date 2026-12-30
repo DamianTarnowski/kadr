@@ -27,7 +27,7 @@ internal static class WebP
     /// <summary>A lossless file. Null when a side is longer than the format can hold.</summary>
     public static byte[]? EncodeLossless(Pixels picture, CancellationToken ct = default) => Vp8LWriter.Encode(picture, ct) is { } body ? File(("VP8L", body)) : null;
 
-    /// <summary>A lossy file, with its transparency kept exactly. Null when a side is longer than the format can hold.</summary>
+    /// <summary>A lossy file, with its transparency kept exactly. Null when the format cannot hold it: a side too long, or far too many small blocks to describe.</summary>
     public static byte[]? EncodeLossy(Pixels picture, int quality, CancellationToken ct = default)
     {
         if (Vp8Writer.Encode(picture, quality, ct) is not { } body) return null;

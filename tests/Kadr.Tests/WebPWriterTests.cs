@@ -7,6 +7,26 @@ namespace Kadr.Tests;
 /// <summary>The WebP files we write, read back by our decoder and by Skia as the judge.</summary>
 public sealed class WebPWriterTests
 {
+    [Fact]
+    public void Too_many_small_blocks_for_the_format_become_whole_ones()
+    {
+        // The real limit is half a megabyte, which takes some forty megapixels to reach.
+        using var bitmap = Samples.Rough(160, 120);
+        var picture = new Pixels(160, 120, bitmap.GetPixelSpan().ToArray());
+        var usual = Vp8Writer.Encode(picture, 92, TestContext.Current.CancellationToken)!;
+        int Modes(byte[] body) => (body[0] | body[1] << 8 | body[2] << 16) >> 5;
+        var most = Modes(usual) - 1;
+        var whole = Vp8Writer.Encode(picture, 92, TestContext.Current.CancellationToken, most)!;
+        Assert.InRange(Modes(whole), 1, most);
+        Assert.Null(Vp8Writer.Encode(picture, 92, TestContext.Current.CancellationToken, 10));
+        byte[] file = [.. "RIFF"u8, .. Length(whole.Length + (whole.Length & 1) + 12), .. "WEBPVP8 "u8, .. Length(whole.Length), .. whole, .. new byte[whole.Length & 1]];
+        var back = WebP.Decode(file)!;
+        Assert.Equal(CorpusTests.BySkia(file).Rgba, back.Rgba);
+        Assert.InRange(back.Rgba.Zip(picture.Rgba, (a, b) => Math.Abs(a - b)).Average(), 0, 8);
+
+        static byte[] Length(int value) => [(byte)value, (byte)(value >> 8), (byte)(value >> 16), 0];
+    }
+
     private static readonly string? Corpus = Environment.GetEnvironmentVariable("KADR_CORPUS");
 
     [Fact]

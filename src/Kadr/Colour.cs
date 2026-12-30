@@ -10,8 +10,8 @@ namespace Kadr;
 /// </summary>
 internal abstract class Colour
 {
-    /// <summary>There is a description, but not one we can follow.</summary>
-    public static Colour Unknown { get; } = new Primary([], []);
+    /// <summary>There is a description, but not one we can follow. It changes nothing: slightly wrong colours are better than no photo.</summary>
+    public static Colour Unknown { get; } = new Unread();
 
     private const int MaxProfile = 4 * 1024 * 1024;
     private const int Steps = 16_384;
@@ -42,6 +42,13 @@ internal abstract class Colour
 
     /// <summary>Turns every pixel into sRGB. Inks are taken as a JPEG stores them, with the black one in place of opacity.</summary>
     public abstract void Apply(Pixels picture, CancellationToken ct = default);
+
+    private sealed class Unread : Colour
+    {
+        public override int LevelsFromSrgb => 0;
+
+        public override void Apply(Pixels picture, CancellationToken ct = default) { }
+    }
 
     private sealed class Primary(float[] matrix, float[][] curves) : Colour
     {

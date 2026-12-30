@@ -24,8 +24,6 @@ internal static class Engine
         var colour = Colour.Of(data, header.Format);
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
-        // Slightly wrong colours are better than calling the photo damaged.
-        if (colour == Colour.Unknown) colour = null;
         var picture = header.Format switch
         {
             PhotoFormat.Jpeg => Jpeg.Decode(data, scale, header.Pixels, ct, inks: colour is { Ink: true }),
