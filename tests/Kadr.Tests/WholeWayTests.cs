@@ -168,6 +168,7 @@ public sealed class WholeWayTests
             {
                 Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
                 Fit = random.Next(2) == 0 ? PhotoFit.Inside : PhotoFit.Cover, Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
+                Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             };
             try
             {

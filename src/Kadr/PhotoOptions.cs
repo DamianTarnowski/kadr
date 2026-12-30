@@ -63,12 +63,15 @@ public enum PhotoFit
     /// <summary>The whole photo, inside the requested size.</summary>
     Inside,
 
-    /// <summary>The requested proportions, with the middle of the photo kept and the rest cut off.</summary>
+    /// <summary>The requested proportions, with the rest cut off. The middle of the photo is kept, or what <see cref="PhotoRequest.Focus"/> points at.</summary>
     Cover,
 }
 
 /// <summary>Part of the photo to keep, in pixels of the photo as people see it (after EXIF orientation).</summary>
 public readonly record struct PhotoCrop(int X, int Y, int Width, int Height);
+
+/// <summary>A place in the photo as people see it (after EXIF orientation), from 0, 0 in the upper left corner to 1, 1 in the lower right one.</summary>
+public readonly record struct PhotoPoint(double X, double Y);
 
 /// <summary>Colour placed under transparent areas when the output has no transparency.</summary>
 public readonly record struct PhotoColor(byte Red, byte Green, byte Blue)
@@ -92,6 +95,12 @@ public sealed record PhotoRequest
     /// <summary>Part to keep, applied before resizing; null keeps everything.</summary>
     public PhotoCrop? Crop { get; init; }
 
+    /// <summary>
+    /// What <see cref="PhotoFit.Cover"/> brings as near the middle of the result as the edges allow, for example a face; null is the middle of what
+    /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. <see cref="PhotoFit.Inside"/> cuts nothing off and does not use it.
+    /// </summary>
+    public PhotoPoint? Focus { get; init; }
+
     /// <summary>Output format.</summary>
     public PhotoOutput Output { get; init; } = PhotoOutput.WebP;
 
@@ -113,5 +122,7 @@ public sealed record PhotoRequest
             throw new ArgumentException("Cover needs both Width and Height.");
         if (Crop is { } crop && (crop.X < 0 || crop.Y < 0 || crop.Width <= 0 || crop.Height <= 0))
             throw new ArgumentException("Crop must have a positive size and start inside the photo.");
+        if (Focus is { } focus && !(focus is { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))
+            throw new ArgumentOutOfRangeException(nameof(Focus), focus, "The place must lie between 0, 0 and 1, 1.");
     }
 }

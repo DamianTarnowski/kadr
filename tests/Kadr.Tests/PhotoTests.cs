@@ -236,6 +236,8 @@ public sealed class PhotoTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Quality = 101 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Cover, Width = 10 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Crop = new(0, 0, 0, 5) }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Focus = new(0.5, 1.01) }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Focus = new(double.NaN, 0.5) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Width = 9, Height = 9, Fit = (PhotoFit)7 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Output = (PhotoOutput)(-1) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { MaxPixels = 0 }));
@@ -313,6 +315,30 @@ public sealed class PhotoTests
                     Assert.True(small.Rgba.All(value => value == 255), $"{colour}, {side} pixels");
                 }
         }
+    }
+
+    /// <summary>The result is the same as with a crop put there by hand: around the place, but never over an edge.</summary>
+    [Theory]
+    [InlineData(0.5, 0.5, 100)]
+    [InlineData(0.4, 0.9, 70)]
+    [InlineData(0, 0, 0)]
+    [InlineData(0.05, 1, 0)]
+    [InlineData(0.97, 0.2, 200)]
+    [InlineData(1, 1, 200)]
+    public void Cover_keeps_the_place_in_focus(double x, double y, int left)
+    {
+        var wide = Samples.WithExif(Samples.File(PhotoFormat.Jpeg, 300, 100), 1);
+        var turned = Samples.WithExif(Samples.File(PhotoFormat.Jpeg, 100, 300), 6); // seen as 300×100
+        foreach (var file in new[] { wide, turned })
+            foreach (var side in new[] { 100, 40, 300 })
+            {
+                var cover = Same with { Width = side, Height = side, Fit = PhotoFit.Cover };
+                Assert.Equal(Done(Photo.Process(file, cover with { Crop = new(left, 0, 100, 100) })).Bytes, Done(Photo.Process(file, cover with { Focus = new(x, y) })).Bytes);
+            }
+        // The place belongs to the whole photo, and what the crop leaves out does not come back.
+        var part = Same with { Width = 50, Height = 100, Fit = PhotoFit.Cover, Crop = new(110, 0, 150, 100) };
+        Assert.Equal(Done(Photo.Process(wide, part with { Crop = new(Math.Clamp((int)(x * 300) - 25, 110, 210), 0, 50, 100) })).Bytes, Done(Photo.Process(wide, part with { Focus = new(x, y) })).Bytes);
+        Assert.Equal(Done(Photo.Process(wide, Same)).Bytes, Done(Photo.Process(wide, Same with { Focus = new(x, y) })).Bytes);
     }
 
     [Fact]

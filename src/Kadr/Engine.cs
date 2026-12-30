@@ -17,7 +17,7 @@ internal static class Engine
         var crop = request.Crop ?? new(0, 0, width, height);
         if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new PhotoResult.Rejected(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
-        var (part, targetWidth, targetHeight) = Plan(crop, request);
+        var (part, targetWidth, targetHeight) = Plan(crop, request, width, height);
         var maxSide = request.Output switch { PhotoOutput.WebP => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(targetWidth, targetHeight) > maxSide)
             return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
@@ -83,7 +83,7 @@ internal static class Engine
     }
 
     /// <summary>Which part of the photo is read and how big the result is. Never larger than the part itself.</summary>
-    private static (Area Part, int Width, int Height) Plan(PhotoCrop crop, PhotoRequest request)
+    private static (Area Part, int Width, int Height) Plan(PhotoCrop crop, PhotoRequest request, int photoWidth, int photoHeight)
     {
         if (request.Fit == PhotoFit.Inside)
         {
@@ -94,7 +94,13 @@ internal static class Engine
         var cover = Math.Max(wantedWidth / crop.Width, wantedHeight / crop.Height);
         var (width, height) = (wantedWidth / cover, wantedHeight / cover);
         var shrink = Math.Min(1d, cover);
-        return (new(crop.X + (crop.Width - width) / 2, crop.Y + (crop.Height - height) / 2, width, height), Side(width * shrink), Side(height * shrink));
+        var (left, top) = (crop.X + (crop.Width - width) / 2, crop.Y + (crop.Height - height) / 2);
+        if (request.Focus is { } focus)
+        {
+            left = Math.Max(crop.X, Math.Min(focus.X * photoWidth - width / 2, crop.X + crop.Width - width));
+            top = Math.Max(crop.Y, Math.Min(focus.Y * photoHeight - height / 2, crop.Y + crop.Height - height));
+        }
+        return (new(left, top, width, height), Side(width * shrink), Side(height * shrink));
 
         static int Side(double value) => Math.Max(1, (int)Math.Round(value));
     }

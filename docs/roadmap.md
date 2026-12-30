@@ -19,7 +19,7 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 
 1. Fewer copies: a JPEG decoded straight into the resizer, and buffers from a pool. Today every photo is a few new arrays.
 2. Speed where others are still ahead: lossless WebP of screens, and reading on ARM.
-3. Output to a stream, and a choice of what `Cover` keeps when it crops.
+3. Output to a stream.
 
 ## Agreement with Skia
 
