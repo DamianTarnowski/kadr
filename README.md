@@ -1,8 +1,14 @@
 # Kadr
 
+[![NuGet](https://img.shields.io/nuget/vpre/Kadr)](https://www.nuget.org/packages/Kadr) [![Downloads](https://img.shields.io/nuget/dt/Kadr)](https://www.nuget.org/packages/Kadr) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/DamianTarnowski/kadr/blob/main/LICENSE)
+
 **Pure C# image processing for photos uploaded by users.** .NET 10 and 11. No dependencies, no native libraries, no `unsafe` code. Works with NativeAOT.
 
 *Kadr* is Polish for "frame".
+
+```
+dotnet add package Kadr --prerelease
+```
 
 ```csharp
 var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Height = 480 });
@@ -50,4 +56,4 @@ It runs wherever .NET does, and works with trimming and NativeAOT: a whole nativ
 
 ## Status
 
-Early development. No package on NuGet yet, and the API may change.
+A preview: it works in one application so far, and the API may still change. Changes are in [CHANGELOG.md](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md); how to report a file that breaks it, in [SECURITY.md](https://github.com/DamianTarnowski/kadr/blob/main/SECURITY.md).

@@ -17,9 +17,8 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 
 ## Order
 
-1. First package on NuGet.
-2. Speed where others are still ahead, the first photos after a start, and memory: buffers from a pool, large lossless WebP.
-3. Different steps for busy and smooth parts of a lossy WebP.
+1. Speed where others are still ahead, the first photos after a start, and memory: buffers from a pool, large lossless WebP.
+2. Different steps for busy and smooth parts of a lossy WebP.
 
 ## Agreement with Skia
 
