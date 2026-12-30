@@ -7,6 +7,10 @@ namespace Kadr.Codecs;
 /// <summary>Windows bitmaps: palettes of 1, 4 and 8 bits (plain and run-length), 16, 24 and 32 bits with any masks, stored either way up.</summary>
 internal static class Bmp
 {
+    /// <summary>Which bits hold opacity, if any. The masks sit in the header or right behind the shortest one, and only pixels of 16 and 32 bits have them.</summary>
+    public static uint Alpha(ReadOnlySpan<byte> file) => file.Length >= 70 && BinaryPrimitives.ReadInt32LittleEndian(file[14..]) is >= 40 and var size && BinaryPrimitives.ReadUInt16LittleEndian(file[28..]) is 16 or 32
+        && BinaryPrimitives.ReadInt32LittleEndian(file[30..]) is var packing && (packing == 6 || packing == 3 && size >= 56) ? BinaryPrimitives.ReadUInt32LittleEndian(file[66..]) : 0;
+
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
@@ -56,10 +60,9 @@ internal static class Bmp
         uint red, green, blue, alpha = 0;
         if (packing is 3 or 6 && depth != 24)
         {
-            // The masks sit in the header or right behind the shortest one.
             if (file.Length < 66) return null;
             (red, green, blue) = (BinaryPrimitives.ReadUInt32LittleEndian(file[54..]), BinaryPrimitives.ReadUInt32LittleEndian(file[58..]), BinaryPrimitives.ReadUInt32LittleEndian(file[62..]));
-            if ((size >= 56 || packing == 6) && file.Length >= 70) alpha = BinaryPrimitives.ReadUInt32LittleEndian(file[66..]);
+            alpha = Alpha(file);
         }
         else if (packing != 0) return null;
         else (red, green, blue) = depth == 16 ? (0x7C00u, 0x3E0u, 0x1Fu) : (0xFF0000u, 0xFF00u, 0xFFu);

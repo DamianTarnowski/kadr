@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace Kadr;
 
-/// <summary>Image formats Kadr recognises. Everything else, TIFF and SVG included, is an unknown format.</summary>
+/// <summary>Image formats that Kadr reads.</summary>
 public enum PhotoFormat
 {
     /// <summary>JPEG.</summary>
@@ -44,6 +44,22 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
         if (data.Length >= 26 && data.StartsWith("BM"u8)
             && BinaryPrimitives.ReadUInt32LittleEndian(data[14..]) is 12 or 40 or 52 or 56 or 64 or 108 or 124) return PhotoFormat.Bmp;
         return null;
+    }
+
+    /// <summary>The name of a picture format that is known but not read.</summary>
+    internal static string? Other(ReadOnlySpan<byte> data)
+    {
+        if (data.StartsWith("II*\0"u8) || data.StartsWith("MM\0*"u8)) return "TIFF";
+        if (data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0x0A]) || data.StartsWith((ReadOnlySpan<byte>)[0, 0, 0, 12, 0x4A, 0x58, 0x4C, 0x20])) return "JPEG XL";
+        if (data.Length < 12 || !data[4..8].SequenceEqual("ftyp"u8)) return null;
+        // The first brand may say only that it is a picture of this family. Then one of the next tells which.
+        for (var at = 8; at + 4 <= Math.Min(data.Length, 64); at += at == 8 ? 8 : 4)
+        {
+            var brand = data.Slice(at, 4);
+            if (brand.SequenceEqual("avif"u8) || brand.SequenceEqual("avis"u8)) return "AVIF";
+            if (brand.StartsWith("hei"u8) || brand.StartsWith("hev"u8)) return "HEIC";
+        }
+        return data[8..12].SequenceEqual("mif1"u8) || data[8..12].SequenceEqual("msf1"u8) ? "HEIF" : null;
     }
 
     /// <summary>Reads the format and size. False for an unknown format and for a header that is cut short or has no size.</summary>

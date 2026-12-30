@@ -45,6 +45,35 @@ internal static class Gif
         return null;
     }
 
+    /// <summary>Whether there is more than one frame, and whether the first may leave something transparent.</summary>
+    [MethodImpl(Lanes.Hot)]
+    public static (bool Animated, bool Clear) Kind(ReadOnlySpan<byte> file)
+    {
+        var (frames, clear, at) = (0, false, 13);
+        if (file.Length < 13 || !ReadPalette(file, file[10], ref at, out _)) return default;
+        while (at < file.Length - 1)
+        {
+            switch (file[at++])
+            {
+                case 0x21:
+                    if (file[at++] == 0xF9 && file.Length - at >= 6 && file[at] == 4 && frames == 0) clear = (file[at + 1] & 1) != 0;
+                    break;
+                case 0x2C:
+                    if (++frames > 1) return (true, clear);
+                    if (file.Length - at < 10) return (false, clear);
+                    // What the frame does not cover stays transparent.
+                    clear |= !file.Slice(at, 4).SequenceEqual((ReadOnlySpan<byte>)[0, 0, 0, 0]) || !file.Slice(at + 4, 4).SequenceEqual(file.Slice(6, 4));
+                    at += 9;
+                    if (!ReadPalette(file, file[at - 1], ref at, out _)) return (false, clear);
+                    at++; // the size of the codes
+                    break;
+                default: return (false, clear);
+            }
+            if (!SkipBlocks(file, ref at)) break;
+        }
+        return (false, clear);
+    }
+
     [MethodImpl(Lanes.Hot)]
     private static bool ReadPalette(ReadOnlySpan<byte> file, byte flags, ref int at, out ReadOnlySpan<byte> palette)
     {

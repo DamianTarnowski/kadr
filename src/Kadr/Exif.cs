@@ -1,12 +1,16 @@
 using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
 
 namespace Kadr;
 
-/// <summary>Finds one thing in EXIF: which way up the photo is. Anything odd means "as stored".</summary>
-internal static class Exif
+/// <summary>Reads a few things from EXIF: which way up the photo is, when it was taken and where. Whatever is odd counts as not there.</summary>
+internal readonly ref struct Exif
 {
-    /// <summary>EXIF orientation from 1 to 8.</summary>
-    public static int Orientation(ReadOnlySpan<byte> file, PhotoFormat format)
+    private readonly ReadOnlySpan<byte> _block;
+    private readonly bool _little;
+
+    public Exif(ReadOnlySpan<byte> file, PhotoFormat format)
     {
         var block = format switch
         {
@@ -16,20 +20,79 @@ internal static class Exif
             _ => default,
         };
         if (block.StartsWith("Exif\0\0"u8)) block = block[6..];
-        if (block.Length < 8) return 1;
-        var little = block.StartsWith("II*\0"u8);
-        if (!little && !block.StartsWith("MM\0*"u8)) return 1;
-        var at = Long(block[4..]);
-        if (at > block.Length - 2) return 1;
-        var entries = block[((int)at + 2)..];
-        for (int left = Short(block[(int)at..]); left > 0 && entries.Length >= 12; left--, entries = entries[12..])
-            if (Short(entries) == 0x0112) return Short(entries[2..]) == 3 && Long(entries[4..]) == 1 && Short(entries[8..]) is >= 1 and <= 8 and var found ? found : 1;
-        return 1;
-
-        uint Long(ReadOnlySpan<byte> from) => little ? BinaryPrimitives.ReadUInt32LittleEndian(from) : BinaryPrimitives.ReadUInt32BigEndian(from);
-
-        int Short(ReadOnlySpan<byte> from) => little ? BinaryPrimitives.ReadUInt16LittleEndian(from) : BinaryPrimitives.ReadUInt16BigEndian(from);
+        _little = block.StartsWith("II*\0"u8);
+        if (block.Length >= 8 && (_little || block.StartsWith("MM\0*"u8))) _block = block;
     }
+
+    /// <summary>EXIF orientation from 1 to 8.</summary>
+    public int Orientation => Find(Main, 0x0112) is { IsEmpty: false } entry && Short(entry[2..]) == 3 && Long(entry[4..]) == 1 && Short(entry[8..]) is >= 1 and <= 8 and var found ? found : 1;
+
+    public DateTime? Taken => DateTime.TryParseExact(Text(Find(Table(0x8769), 0x9003)), "yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var when) ? when : null;
+
+    public TimeSpan? TakenOffset
+    {
+        get
+        {
+            var text = Text(Find(Table(0x8769), 0x9011));
+            if (Taken is null || text is not ['+' or '-', ..] || !TimeSpan.TryParseExact(text[1..], "hh\\:mm", CultureInfo.InvariantCulture, out var offset) || offset.TotalHours > 14) return null;
+            return text[0] == '-' ? -offset : offset;
+        }
+    }
+
+    public PhotoLocation? Location
+    {
+        get
+        {
+            var table = Table(0x8825);
+            if (Degrees(Find(table, 2)) is not { } north || Degrees(Find(table, 4)) is not { } east || north > 90 || east > 180) return null;
+            if (north == 0 && east == 0) return null; // cameras write this when they do not know
+            var (up, side) = (Text(Find(table, 1)), Text(Find(table, 3)));
+            return up is "N" or "S" && side is "E" or "W" ? new(up == "S" ? -north : north, side == "W" ? -east : east) : null;
+        }
+    }
+
+    private uint Main => _block.IsEmpty ? 0 : Long(_block[4..]);
+
+    /// <summary>Where another table begins, named by an entry of the first one.</summary>
+    private uint Table(int tag) => Find(Main, tag) is { IsEmpty: false } entry && Short(entry[2..]) == 4 && Long(entry[4..]) == 1 ? Long(entry[8..]) : 0;
+
+    /// <summary>The twelve bytes of an entry, or nothing.</summary>
+    private ReadOnlySpan<byte> Find(uint table, int tag)
+    {
+        if (table < 8 || table > _block.Length - 2) return default;
+        var entries = _block[((int)table + 2)..];
+        for (var left = Short(_block[(int)table..]); left > 0 && entries.Length >= 12; left--, entries = entries[12..]) if (Short(entries) == tag) return entries[..12];
+        return default;
+    }
+
+    /// <summary>What an entry says, when it is of this type and not longer than expected.</summary>
+    private ReadOnlySpan<byte> Value(ReadOnlySpan<byte> entry, int type, int size, int most)
+    {
+        if (entry.IsEmpty || Short(entry[2..]) != type || Long(entry[4..]) is var count && (count == 0 || count > most)) return default;
+        var length = (int)count * size;
+        if (length <= 4) return entry.Slice(8, length);
+        return Long(entry[8..]) is var at && at <= _block.Length - length ? _block.Slice((int)at, length) : default;
+    }
+
+    private string Text(ReadOnlySpan<byte> entry) => Encoding.ASCII.GetString(Value(entry, 2, 1, 32)).TrimEnd('\0', ' ');
+
+    private double? Degrees(ReadOnlySpan<byte> entry)
+    {
+        var parts = Value(entry, 5, 8, 3);
+        if (parts.Length != 24) return null;
+        var degrees = 0d;
+        for (var (i, unit) = (0, 1); i < 24; i += 8, unit *= 60)
+        {
+            var (over, under) = (Long(parts[i..]), Long(parts[(i + 4)..]));
+            if (under == 0 && over > 0 || under == 0 && i == 0) return null;
+            degrees += under == 0 ? 0 : (double)over / under / unit;
+        }
+        return degrees;
+    }
+
+    private uint Long(ReadOnlySpan<byte> from) => _little ? BinaryPrimitives.ReadUInt32LittleEndian(from) : BinaryPrimitives.ReadUInt32BigEndian(from);
+
+    private int Short(ReadOnlySpan<byte> from) => _little ? BinaryPrimitives.ReadUInt16LittleEndian(from) : BinaryPrimitives.ReadUInt16BigEndian(from);
 
     private static ReadOnlySpan<byte> InJpeg(ReadOnlySpan<byte> file)
     {

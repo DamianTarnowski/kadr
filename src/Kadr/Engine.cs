@@ -19,7 +19,7 @@ internal static class Engine
     public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
     {
         var results = new PhotoResult[requests.Length];
-        var orientation = Exif.Orientation(data, header.Format);
+        var orientation = new Exif(data, header.Format).Orientation;
         var orders = new List<Order>(requests.Length);
         for (var i = 0; i < requests.Length; i++)
             if (Plan(i, requests[i], header, orientation, limits, out var order) is { } no) results[i] = no;

@@ -9,8 +9,14 @@ public enum PhotoRejection
     /// <summary>More bytes than <see cref="PhotoLimits.MaxBytes"/>.</summary>
     TooManyBytes,
 
-    /// <summary>Not one of the formats Kadr knows.</summary>
+    /// <summary>Not a picture, or none that Kadr knows.</summary>
     UnknownFormat,
+
+    /// <summary>
+    /// A picture in a format that Kadr recognises but does not read: HEIC, AVIF, JPEG XL or TIFF. The message names it. HEIC is what iPhones take by default, so
+    /// it is worth telling people to send a JPEG.
+    /// </summary>
+    NotSupported,
 
     /// <summary>A known format that <see cref="PhotoLimits.Formats"/> leaves out.</summary>
     FormatNotAllowed,
