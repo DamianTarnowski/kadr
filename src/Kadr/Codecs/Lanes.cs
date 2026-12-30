@@ -67,6 +67,16 @@ internal static class Lanes
         return (left << 16 >> 16) * (right << 16 >> 16) + (left >> 16) * (right >> 16);
     }
 
+    /// <summary>Bytes added up in four parts. How they are divided differs; what counts is the total.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> SumBytes(Vector128<byte> values)
+    {
+        if (Sse2.IsSupported) return Sse2.SumAbsoluteDifferences(values, Vector128<byte>.Zero).AsInt32();
+        if (AdvSimd.IsSupported) return AdvSimd.AddPairwiseWidening(AdvSimd.AddPairwiseWidening(values)).AsInt32();
+        var two = (values.AsUInt32() & Vector128.Create(0x00FF00FFu)) + (values.AsUInt32() >>> 8 & Vector128.Create(0x00FF00FFu));
+        return ((two & Vector128.Create(0xFFFFu)) + (two >>> 16)).AsInt32();
+    }
+
     /// <summary>How far apart the first eight bytes of both are, in total.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Distance(Vector128<byte> a, Vector128<byte> b)

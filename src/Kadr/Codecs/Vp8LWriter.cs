@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
 
 namespace Kadr.Codecs;
@@ -16,7 +17,7 @@ internal static class Vp8LWriter
     private const int Block = 4, ColourBlock = 5; // predictions are chosen for squares of 16 pixels, colour factors for squares of 32
     private const uint Black = 0xFF000000;
 
-    /// <summary>A stretch copied from some distance back, or, with no distance, one pixel written out. Both in one number, as a large photo has millions of them.</summary>
+    /// <summary>A stretch copied from some distance back, or, with no distance, pixels written out one by one. Both in one number, as a large picture has many of them.</summary>
     private readonly struct Token(int length, int distance)
     {
         private readonly uint _both = (uint)distance << 12 | (uint)length;
@@ -44,26 +45,27 @@ internal static class Vp8LWriter
             pixels[i] = value & 0xFF00FF00 | value >> 16 & 0xFF | (value & 0xFF) << 16;
             clear |= value < Black;
         }
-        var body = Encode(pixels, width, height, colour: true, ct);
-        var file = new byte[body.Length + 5];
+        var file = Encode(pixels, width, height, colour: true, ct, room: 5);
         file[0] = 0x2F;
         BinaryPrimitives.WriteUInt32LittleEndian(file.AsSpan(1), (uint)(width - 1) | (uint)(height - 1) << 14 | (clear ? 1u << 28 : 0));
-        body.CopyTo(file, 5);
         return file;
     }
 
-    /// <summary>The stream after signature and size. Without <paramref name="colour"/> only green counts, as in the transparency of lossy files.</summary>
-    public static byte[] Encode(ReadOnlySpan<uint> pixels, int width, int height, bool colour, CancellationToken ct)
+    /// <summary>
+    /// The stream after signature and size, for which there may be <paramref name="room"/>. Without <paramref name="colour"/> only green counts, as in the
+    /// transparency of lossy files. The pixels are worked on in place and are lost.
+    /// </summary>
+    public static byte[] Encode(uint[] pixels, int width, int height, bool colour, CancellationToken ct, int room = 0)
     {
         var palette = Palette(pixels);
         var repeats = Repeats(pixels, width);
         var photo = palette is null && repeats < 0.25;
         var best = photo ? Predicted(pixels, width, height, colour, ct) : palette is null ? Plain(pixels, width, false, ct) : Numbered(pixels, width, height, palette, ct);
         // Drawings and screens are often smallest as they are, or with prediction alone in spite of few colours.
-        if (!photo && palette is null && colour) Try(Plain(pixels, width, true, ct));
-        if (!photo && palette is not { Length: <= 16 } && repeats < 0.75) Try(Predicted(pixels, width, height, colour, ct));
+        if (!photo && palette is null && colour) Try(Plain([.. pixels], width, true, ct, best.Plan));
+        if (!photo && palette is not { Length: <= 16 } && repeats < 0.75) Try(Predicted([.. pixels], width, height, colour, ct));
         Picture(best.File, best.Plan, ct);
-        return best.File.ToArray();
+        return best.File.ToArray(room);
 
         void Try((Bits File, Plan Plan) other)
         {
@@ -95,12 +97,17 @@ internal static class Vp8LWriter
         return (double)same / pixels.Length;
     }
 
-    private static (Bits File, Plan Plan) Plain(ReadOnlySpan<uint> pixels, int width, bool lessGreen, CancellationToken ct)
+    private static (Bits File, Plan Plan) Plain(uint[] pixels, int width, bool lessGreen, CancellationToken ct, Plan? before = null)
     {
         var file = new Bits();
-        if (lessGreen) file.Write(1 | 2 << 1, 3);
+        if (lessGreen)
+        {
+            LessGreen(pixels);
+            file.Write(1 | 2 << 1, 3);
+        }
         file.Write(0, 1);
-        return (file, new(lessGreen ? LessGreen(pixels) : pixels.ToArray(), width, true, ct));
+        // Equal colours stay equal without their green.
+        return (file, new(pixels, width, before?.Copies ?? Found.In(pixels, width, ct)));
     }
 
     private static (Bits File, Plan Plan) Numbered(ReadOnlySpan<uint> pixels, int width, int height, uint[] palette, CancellationToken ct)
@@ -124,145 +131,159 @@ internal static class Vp8LWriter
         file.Write((uint)palette.Length - 1, 8);
         var steps = new uint[palette.Length];
         for (var i = 0; i < steps.Length; i++) steps[i] = i == 0 ? palette[0] : Subtract(palette[i], palette[i - 1]);
-        Picture(file, new(steps, steps.Length, false, ct), ct);
+        Picture(file, new(steps, steps.Length, ct), ct);
         file.Write(0, 1);
-        return (file, new(rows, packed, true, ct));
+        return (file, new(rows, packed, Found.In(rows, packed, ct)));
     }
 
     /// <summary>Red and blue as their difference from green.</summary>
-    private static uint[] LessGreen(ReadOnlySpan<uint> pixels)
+    private static void LessGreen(Span<uint> pixels)
     {
-        var less = new uint[pixels.Length];
-        for (var i = 0; i < less.Length; i++)
+        foreach (ref var pixel in pixels)
         {
-            var green = pixels[i] >> 8 & 0xFF;
-            less[i] = Subtract(pixels[i], green << 16 | green);
+            var green = pixel >> 8 & 0xFF;
+            pixel = Subtract(pixel, green << 16 | green);
         }
-        return less;
     }
 
-    private static (Bits File, Plan Plan) Predicted(ReadOnlySpan<uint> pixels, int width, int height, bool colour, CancellationToken ct)
+    private static (Bits File, Plan Plan) Predicted(uint[] pixels, int width, int height, bool colour, CancellationToken ct)
     {
         var file = new Bits();
         if (colour)
         {
-            pixels = LessGreen(pixels);
+            LessGreen(pixels);
             file.Write(1 | 2 << 1, 3);
-        }
-        var (across, down) = (width + (1 << Block) - 1 >> Block, height + (1 << Block) - 1 >> Block);
-        var modes = new uint[across * down];
-        var rest = new uint[pixels.Length];
-        // The corner is taken as black, the first row looks to the left and the first column up.
-        rest[0] = Subtract(pixels[0], Black);
-        for (var x = 1; x < width; x++) rest[x] = Subtract(pixels[x], pixels[x - 1]);
-        for (var y = 1; y < height; y++) rest[y * width] = Subtract(pixels[y * width], pixels[(y - 1) * width]);
-        const int Tried = 4;
-        Span<long> sizes = stackalloc long[14];
-        var (trial, chosen) = (new uint[1 << 2 * Block], new uint[1 << 2 * Block]);
-        // What is left of each channel so far, and what it costs. To begin with, the cost grows with the size.
-        var (counts, prices) = (new int[1024], new float[1024]);
-        for (var i = 0; i < 1024; i++) prices[i] = 1 + 2 * MathF.Log2(1 + Math.Abs((int)(sbyte)i));
-        for (var row = 0; row < down; row++)
-        {
-            ct.ThrowIfCancellationRequested();
-            var (top, bottom) = (Math.Max(row << Block, 1), Math.Min(row + 1 << Block, height));
-            for (var column = 0; column < across; column++)
-            {
-                var (left, right) = (Math.Max(column << Block, 1), Math.Min(column + 1 << Block, width));
-                if (right <= left || bottom <= top) { modes[row * across + column] = Black | 1 << 8; continue; }
-                sizes.Fill(long.MaxValue);
-                var tries = Tried;
-                for (var mode = 1; mode <= 13 && tries == Tried; mode++)
-                {
-                    sizes[mode] = 0;
-                    for (var y = top; y < bottom; y++) sizes[mode] += Differences(pixels, y * width + left, right - left, width, mode, default);
-                    if (sizes[mode] == 0) tries = 1; // nothing can be better
-                }
-                // Of those that leave the least, the one whose remains are the cheapest to write.
-                var (best, least) = (0, float.MaxValue);
-                for (var i = 0; i < tries; i++)
-                {
-                    var mode = Smallest(sizes);
-                    sizes[mode] = long.MaxValue;
-                    var cost = 0f;
-                    for (var y = top; y < bottom; y++)
-                    {
-                        var line = trial.AsSpan((y - top) * (1 << Block), right - left);
-                        Differences(pixels, y * width + left, right - left, width, mode, line);
-                        foreach (var pixel in line) cost += prices[pixel & 0xFF] + prices[256 + (pixel >> 8 & 0xFF)] + prices[512 + (pixel >> 16 & 0xFF)] + prices[768 + (pixel >> 24)];
-                    }
-                    if (cost >= least) continue;
-                    (best, least) = (mode, cost);
-                    (trial, chosen) = (chosen, trial);
-                }
-                modes[row * across + column] = Black | (uint)best << 8;
-                for (var y = top; y < bottom; y++)
-                {
-                    var line = chosen.AsSpan((y - top) * (1 << Block), right - left);
-                    line.CopyTo(rest.AsSpan(y * width + left));
-                    foreach (var pixel in line) (counts[pixel & 0xFF], counts[256 + (pixel >> 8 & 0xFF)], counts[512 + (pixel >> 16 & 0xFF)], counts[768 + (pixel >> 24)]) = (counts[pixel & 0xFF] + 1, counts[256 + (pixel >> 8 & 0xFF)] + 1, counts[512 + (pixel >> 16 & 0xFF)] + 1, counts[768 + (pixel >> 24)] + 1);
-                }
-            }
-            for (var i = 0; i < 1024; i += 256) Counts.Price(counts.AsSpan(i, 256), prices.AsSpan(i, 256));
         }
         file.Write(1 | 0 << 1, 3);
         file.Write(Block - 2, 3);
-        Picture(file, new(modes, across, false, ct), ct);
+        Picture(file, new(Predict(pixels, width, height, ct), width + (1 << Block) - 1 >> Block, ct), ct);
         if (colour)
         {
             file.Write(1 | 1 << 1, 3);
             file.Write(ColourBlock - 2, 3);
-            Picture(file, new(Colours(rest, width, height, ct), width + (1 << ColourBlock) - 1 >> ColourBlock, false, ct), ct);
+            Picture(file, new(Colours(pixels, width, height, ct), width + (1 << ColourBlock) - 1 >> ColourBlock, ct), ct);
         }
         file.Write(0, 1);
-        return (file, new(rest, width, true, ct));
+        // In a small picture nothing is far away, and looking everywhere takes no time.
+        return (file, new(pixels, width, pixels.Length < 1 << 16 ? Found.In(pixels, width, ct) : Found.InRest(pixels, width, ct)));
     }
 
-    private static int Smallest(ReadOnlySpan<long> sizes)
+    /// <summary>Leaves of every pixel what its neighbours do not foretell. Returns how that was done in every block.</summary>
+    private static uint[] Predict(uint[] pixels, int width, int height, CancellationToken ct)
+    {
+        const int Side = 1 << Block, Tried = 4;
+        var (across, down) = (width + Side - 1 >> Block, height + Side - 1 >> Block);
+        var modes = new uint[across * down];
+        // The pixels as they were: the last row of the blocks above, those of this row of blocks, and room for a whole vector at the end.
+        var before = new uint[(Side + 1) * width + 4];
+        Span<int> sizes = stackalloc int[14];
+        var rests = new uint[15 * Side * Side]; // what every prediction leaves of a block, in rows 16 pixels apart
+        // What is left of each channel so far, and what it costs. To begin with, the cost grows with the size.
+        var (counts, prices) = (new int[1024], new float[1024]);
+        for (var i = 0; i < 1024; i++) prices[i] = 1 + 2 * (float)Log2(1 + Math.Abs((int)(sbyte)i));
+        for (var row = 0; row < down; row++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var (top, bottom) = (row * Side, Math.Min((row + 1) * Side, height));
+            before.AsSpan(Side * width, width).CopyTo(before);
+            pixels.AsSpan(top * width, (bottom - top) * width).CopyTo(before.AsSpan(width));
+            // The corner is taken as black, the first row looks to the left and the first column up.
+            if (row == 0) for (var x = 0; x < width; x++) pixels[x] = Subtract(before[width + x], x == 0 ? Black : before[width + x - 1]);
+            for (var y = Math.Max(top, 1); y < bottom; y++) pixels[y * width] = Subtract(before[(y - top + 1) * width], before[(y - top) * width]);
+            top = Math.Max(top, 1);
+            for (var column = 0; column < across; column++)
+            {
+                var (left, right) = (Math.Max(column * Side, 1), Math.Min((column + 1) * Side, width));
+                if (right <= left || bottom <= top) { modes[row * across + column] = Black | 1 << 8; continue; }
+                var (first, count) = ((top - row * Side + 1) * width + left, right - left);
+                Sizes(before, first, count, bottom - top, width, sizes, rests);
+                // Of those that leave the least, the one whose remains are the cheapest to write.
+                var (best, least) = (0, float.MaxValue);
+                for (var i = 0; i < Tried; i++)
+                {
+                    var mode = Smallest(sizes);
+                    var nothing = sizes[mode] == 0; // nothing can be better
+                    sizes[mode] = int.MaxValue;
+                    var trial = rests.AsSpan(mode * Side * Side, Side * Side);
+                    var cost = 0f;
+                    for (var y = 0; y < bottom - top; y++)
+                        foreach (var pixel in trial.Slice(y * Side, count)) cost += prices[pixel & 0xFF] + prices[256 + (pixel >> 8 & 0xFF)] + (prices[512 + (pixel >> 16 & 0xFF)] + prices[768 + (pixel >> 24)]);
+                    if (cost < least) (best, least) = (mode, cost);
+                    if (nothing) break;
+                }
+                modes[row * across + column] = Black | (uint)best << 8;
+                for (var y = top; y < bottom; y++)
+                {
+                    var line = rests.AsSpan((best * Side + y - top) * Side, count);
+                    line.CopyTo(pixels.AsSpan(y * width + left));
+                    foreach (var pixel in line)
+                    {
+                        counts[pixel & 0xFF]++;
+                        counts[256 + (pixel >> 8 & 0xFF)]++;
+                        counts[512 + (pixel >> 16 & 0xFF)]++;
+                        counts[768 + (pixel >> 24)]++;
+                    }
+                }
+            }
+            for (var i = 0; i < 1024; i += 256) Counts.Price(counts.AsSpan(i, 256), prices.AsSpan(i, 256));
+        }
+        return modes;
+    }
+
+    private static int Smallest(ReadOnlySpan<int> sizes)
     {
         var best = 0;
         for (var i = 1; i < sizes.Length; i++) if (sizes[i] < sizes[best]) best = i;
         return best;
     }
 
-    /// <summary>What is left of a row of pixels after prediction, and how much that is altogether. The pixels are kept when there is room for them.</summary>
-    private static long Differences(ReadOnlySpan<uint> pixels, int at, int count, int width, int mode, Span<uint> into)
+    /// <summary>How much each of the 13 predictions leaves of a block, all in one go, as they share the neighbours.</summary>
+    private static void Sizes(ReadOnlySpan<uint> pixels, int at, int count, int rows, int width, Span<int> sizes, Span<uint> rests)
     {
-        var sum = 0L;
-        Span<uint> few = stackalloc uint[4];
-        // Four at a time everywhere: the last ones go through a small buffer.
-        for (var i = 0; i < count; i += 4)
+        const int Whole = 1 << 2 * Block;
+        Span<Vector128<int>> sums = stackalloc Vector128<int>[14];
+        sums.Clear();
+        for (; rows > 0; rows--, at += width, rests = rests[(1 << Block)..])
         {
-            var take = Math.Min(4, count - i);
-            var guess = Guess(Four(pixels, at + i - 1), Four(pixels, at + i - width), Four(pixels, at + i - width - 1), Four(pixels, at + i - width + 1), mode);
-            var rest = Four(pixels, at + i) - guess;
-            if (take < 4)
+            var line = pixels.Slice(at - 1, count + 4);
+            var over = pixels.Slice(at - width - 1, count + 5);
+            for (var i = 0; i < count; i += 4)
             {
-                rest.AsUInt32().CopyTo(few);
-                few[take..].Clear();
-                rest = Vector128.Create<uint>(few).AsByte();
-            }
-            // Small steps up and down count the same.
-            var size = Vector128.Min(rest, Vector128<byte>.Zero - rest);
-            sum += Vector128.Sum(Vector128.WidenLower(size) + Vector128.WidenUpper(size));
-            if (into.Length >= i + take)
-            {
-                if (take == 4) rest.AsUInt32().CopyTo(into[i..]);
-                else few[..take].CopyTo(into[i..]);
+                var here = Vector128.Create(line.Slice(i + 1, 4)).AsByte();
+                var left = Vector128.Create(line.Slice(i, 4)).AsByte();
+                var corner = Vector128.Create(over.Slice(i, 4)).AsByte();
+                var above = Vector128.Create(over.Slice(i + 1, 4)).AsByte();
+                var right = Vector128.Create(over.Slice(i + 2, 4)).AsByte();
+                // Beyond the end of the block nothing counts.
+                var part = Vector128.LessThan(Vector128.Create(0, 1, 2, 3), Vector128.Create(count - i)).AsByte();
+                Add(ref sums[1], here - Guess(left, above, corner, right, 1), part, rests.Slice(1 * Whole + i, 4));
+                Add(ref sums[2], here - Guess(left, above, corner, right, 2), part, rests.Slice(2 * Whole + i, 4));
+                Add(ref sums[3], here - Guess(left, above, corner, right, 3), part, rests.Slice(3 * Whole + i, 4));
+                Add(ref sums[4], here - Guess(left, above, corner, right, 4), part, rests.Slice(4 * Whole + i, 4));
+                Add(ref sums[5], here - Guess(left, above, corner, right, 5), part, rests.Slice(5 * Whole + i, 4));
+                Add(ref sums[6], here - Guess(left, above, corner, right, 6), part, rests.Slice(6 * Whole + i, 4));
+                Add(ref sums[7], here - Guess(left, above, corner, right, 7), part, rests.Slice(7 * Whole + i, 4));
+                Add(ref sums[8], here - Guess(left, above, corner, right, 8), part, rests.Slice(8 * Whole + i, 4));
+                Add(ref sums[9], here - Guess(left, above, corner, right, 9), part, rests.Slice(9 * Whole + i, 4));
+                Add(ref sums[10], here - Guess(left, above, corner, right, 10), part, rests.Slice(10 * Whole + i, 4));
+                Add(ref sums[11], here - Guess(left, above, corner, right, 11), part, rests.Slice(11 * Whole + i, 4));
+                Add(ref sums[12], here - Guess(left, above, corner, right, 12), part, rests.Slice(12 * Whole + i, 4));
+                Add(ref sums[13], here - Guess(left, above, corner, right, 13), part, rests.Slice(13 * Whole + i, 4));
             }
         }
-        return sum;
+        sizes[0] = int.MaxValue;
+        for (var mode = 1; mode < 14; mode++) sizes[mode] = Vector128.Sum(sums[mode]);
 
-        static Vector128<byte> Four(ReadOnlySpan<uint> pixels, int at)
+        // Small steps up and down count the same.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static void Add(ref Vector128<int> sum, Vector128<byte> rest, Vector128<byte> part, Span<uint> into)
         {
-            if (at + 4 <= pixels.Length) return Vector128.Create(pixels.Slice(at, 4)).AsByte();
-            Span<uint> last = stackalloc uint[4];
-            last.Clear();
-            pixels[Math.Min(at, pixels.Length)..].CopyTo(last);
-            return Vector128.Create<uint>(last).AsByte();
+            rest.AsUInt32().CopyTo(into);
+            sum += Lanes.SumBytes(Vector128.Min(rest, Vector128<byte>.Zero - rest) & part);
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<byte> Guess(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right, int mode)
     {
         switch (mode)
@@ -375,14 +396,20 @@ internal static class Vp8LWriter
     /// <summary>A picture ready to be coded, with a first guess at its size. Only the main picture has recent colours and several sets of codes.</summary>
     private sealed class Plan
     {
-        public Plan(uint[] pixels, int width, bool main, CancellationToken ct)
+        /// <summary>A small picture: a palette or the settings of blocks.</summary>
+        public Plan(uint[] pixels, int width, CancellationToken ct)
         {
-            (Pixels, Width, Main) = (pixels, width, main);
-            Copies = Vp8LWriter.Copies(pixels, width, ct);
-            Tokens = Longest(Copies);
-            if (!main) return;
-            Size = new Counts(new(Tokens, pixels, width, 0)).Size;
-            foreach (var bits in (ReadOnlySpan<int>)[2, 5, 8, 10]) if (new Counts(new(Tokens, pixels, width, bits)).Size is var size && size < Size) (CacheBits, Size) = (bits, size);
+            (Pixels, Width, Copies) = (pixels, width, Found.In(pixels, width, ct));
+            Tokens = Longest(Copies, pixels.Length);
+            Prices = new(new Symbols(Tokens, pixels, width, 0).Count(out var extra), extra, 0);
+        }
+
+        /// <summary>The main picture.</summary>
+        public Plan(uint[] pixels, int width, Found copies)
+        {
+            (Pixels, Width, Main, Copies) = (pixels, width, true, copies);
+            Tokens = Longest(copies, pixels.Length);
+            Prices = Recents(Tokens, pixels, width);
         }
 
         public uint[] Pixels { get; }
@@ -391,31 +418,43 @@ internal static class Vp8LWriter
 
         public bool Main { get; }
 
-        public uint[] Copies { get; }
+        public Found Copies { get; }
 
+        /// <summary>The first guess.</summary>
         public List<Token> Tokens { get; }
 
-        /// <summary>The size of the memory for recent colours.</summary>
-        public int CacheBits { get; }
+        /// <summary>What everything costs in it, with the size of the memory for recent colours that suits the picture best.</summary>
+        public Counts Prices { get; }
 
-        public double Size { get; }
+        public double Size => Prices.Size;
     }
 
     /// <summary>One entropy-coded picture: the main one, a palette or the settings of blocks.</summary>
     private static void Picture(Bits file, Plan plan, CancellationToken ct)
     {
-        var (pixels, width, main, cacheBits) = (plan.Pixels, plan.Width, plan.Main, plan.CacheBits);
-        var (tokens, groups) = Divide(plan, ct);
+        var (pixels, width, main, cacheBits) = (plan.Pixels, plan.Width, plan.Main, plan.Prices.CacheBits);
+        var (tokens, prices) = (plan.Tokens, plan.Prices);
+        for (var round = 0; round < 3; round++)
+        {
+            // Now that the price of everything is roughly known, take the cheapest way through. When that changes much, the prices do too.
+            var again = Cheapest(plan.Copies, pixels, width, prices, ct);
+            var better = new Counts(new Symbols(again, pixels, width, cacheBits).Count(out var extra), extra, cacheBits);
+            if (better.Size >= prices.Size) break;
+            var much = better.Size < prices.Size * 0.99;
+            (tokens, prices) = (again, better);
+            if (!much) break;
+        }
         file.Write(cacheBits > 0 ? 1u : 0, 1);
         if (cacheBits > 0) file.Write((uint)cacheBits, 4);
         var symbols = new Symbols(tokens, pixels, width, cacheBits);
+        var groups = Groups.Find(symbols, width, pixels.Length / width, main, ct);
         if (main)
         {
             file.Write(groups.All.Length > 1 ? 1u : 0, 1);
             if (groups.All.Length > 1)
             {
                 file.Write((uint)groups.Bits - 2, 3);
-                Picture(file, new(Array.ConvertAll(groups.OfBlock, g => Black | (uint)g << 8), width + (1 << groups.Bits) - 1 >> groups.Bits, false, ct), ct);
+                Picture(file, new(Array.ConvertAll(groups.OfBlock, g => Black | (uint)g << 8), width + (1 << groups.Bits) - 1 >> groups.Bits, ct), ct);
             }
         }
         var codes = new uint[groups.All.Length][];
@@ -424,171 +463,319 @@ internal static class Vp8LWriter
             codes[i] = new uint[symbols.Size];
             for (var kind = 0; kind < 5; kind++) WriteCode(file, groups.All[i].AsSpan(symbols.Kind(kind)), codes[i].AsSpan(symbols.Kind(kind)));
         }
-        var across = width + (1 << groups.Bits) - 1 >> groups.Bits;
-        var writer = new Writer(file, codes, groups, width, across);
+        var writer = new Writer(file, codes, groups.OfBlock, new(width, groups.Bits), symbols.Size);
         symbols.Each(ref writer);
     }
 
-    private static (List<Token> Tokens, Groups Groups) Divide(Plan plan, CancellationToken ct)
+    /// <summary>Tries every size of the memory for recent colours, and gives the prices with the best. Only what is named instead of written out is counted anew.</summary>
+    private static Counts Recents(List<Token> tokens, ReadOnlySpan<uint> pixels, int width)
     {
-        var (pixels, width, main, cacheBits, tokens) = (plan.Pixels, plan.Width, plan.Main, plan.CacheBits, plan.Tokens);
-        var counts = new Counts(new(tokens, pixels, width, cacheBits));
-        for (var round = 0; round < (main ? 2 : 1); round++)
+        ReadOnlySpan<int> sizes = [2, 5, 8, 10];
+        var plain = new Symbols(tokens, pixels, width, 0).Count(out var extra);
+        var best = new Counts(plain, extra, 0);
+        var (caches, counts) = (new uint[sizes.Length][], new int[sizes.Length][]);
+        for (var i = 0; i < sizes.Length; i++)
         {
-            // Now that the price of everything is roughly known, take the cheapest way through.
-            var again = Cheapest(plan.Copies, pixels, width, counts, ct);
-            var better = new Counts(new(again, pixels, width, cacheBits));
-            if (better.Size >= counts.Size) break;
-            (tokens, counts) = (again, better);
+            (caches[i], counts[i]) = (new uint[1 << sizes[i]], new int[Symbols.Greens(sizes[i]) + 3 * Literals + Distances]);
+            plain.AsSpan(0, Literals + Lengths).CopyTo(counts[i]);
+            plain.AsSpan(Literals + Lengths).CopyTo(counts[i].AsSpan(Symbols.Greens(sizes[i])));
         }
-        return (tokens, Groups.Find(new(tokens, pixels, width, cacheBits), width, pixels.Length / width, main, ct));
+        for (var i = 0; i < sizes.Length; i++)
+        {
+            var (cache, count, greens, bits, at) = (caches[i], counts[i], Symbols.Greens(sizes[i]), sizes[i], 0);
+            foreach (var (length, back) in tokens)
+            {
+                foreach (var pixel in pixels.Slice(at, length))
+                {
+                    var slot = Symbols.Slot(pixel, bits);
+                    if (cache[slot] != pixel) cache[slot] = pixel;
+                    else if (back == 0)
+                    {
+                        // Named, not written out.
+                        count[Literals + Lengths + slot]++;
+                        count[pixel >> 8 & 0xFF]--;
+                        count[greens + (pixel >> 16 & 0xFF)]--;
+                        count[greens + Literals + (pixel & 0xFF)]--;
+                        count[greens + 2 * Literals + (pixel >> 24)]--;
+                    }
+                }
+                at += length;
+            }
+            if (new Counts(count, extra, bits) is var other && other.Size < best.Size) best = other;
+        }
+        return best;
     }
 
-    private readonly struct Writer(Bits file, uint[][] codes, Groups groups, int width, int across) : IVisitor
+    private struct Writer(Bits file, uint[][] codes, int[] ofBlock, Place place, int size) : IVisitor
     {
-        public void See(int at, ReadOnlySpan<int> symbols, uint extra, int extraBits, uint more, int moreBits)
+        private readonly int _greens = size - 3 * Literals - Distances;
+
+        public void Pixel(int at, uint pixel)
         {
-            var code = codes[codes.Length == 1 ? 0 : groups.OfBlock[(at / width >> groups.Bits) * across + (at % width >> groups.Bits)]];
-            file.Code(code[symbols[0]]);
-            file.Write(extra, extraBits);
-            foreach (var symbol in symbols[1..]) file.Code(code[symbol]);
-            file.Write(more, moreBits);
+            var code = Codes(at);
+            file.Codes(code[pixel >> 8 & 0xFF], code[_greens + (pixel >> 16 & 0xFF)]);
+            file.Codes(code[_greens + Literals + (pixel & 0xFF)], code[_greens + 2 * Literals + (pixel >> 24)]);
+        }
+
+        public void Recent(int at, int slot) => file.Code(Codes(at)[Literals + Lengths + slot]);
+
+        public void Copy(int at, int length, int distance)
+        {
+            var code = Codes(at);
+            var (symbol, extra, bits) = Split(length);
+            file.Code(code[Literals + symbol]);
+            file.Write(extra, bits);
+            (symbol, extra, bits) = Split(distance);
+            file.Code(code[_greens + 3 * Literals + symbol]);
+            file.Write(extra, bits);
+        }
+
+        private uint[] Codes(int at) => codes.Length == 1 ? codes[0] : codes[ofBlock[place.Block(at)]];
+    }
+
+    /// <summary>Tells the block of a pixel to one who goes through the picture in order.</summary>
+    private struct Place(int width, int bits)
+    {
+        private readonly int _across = width + (1 << bits) - 1 >> bits;
+        private int _block, _end;
+
+        public int Block(int at)
+        {
+            if (at < _end) return _block;
+            var (y, x) = Math.DivRem(at, width);
+            _block = (y >> bits) * _across + (x >> bits);
+            _end = at - x + Math.Min(((x >> bits) + 1) << bits, width);
+            return _block;
         }
     }
 
     /// <summary>
-    /// For every pixel the longest stretch from there on that came up before, as distance * 4096 + length. Found by a hash of two pixels and a chain of the
-    /// places where it was seen. Among equal pixels the hash is that of the colour and how long it goes on, or an even background would hide everything.
+    /// For every pixel the longest stretch from there on that came up before, as distance * 4096 + length. Kept only where it is not simply the one of the
+    /// pixel before going on, because one number for every pixel would take as much memory as the picture.
     /// </summary>
-    private static uint[] Copies(ReadOnlySpan<uint> pixels, int width, CancellationToken ct)
+    private sealed class Found(int count)
     {
-        const int HashBits = 16, MostTries = 16, GoodEnough = 128;
-        var found = new uint[pixels.Length];
-        var (seen, before) = (new int[1 << HashBits], new int[pixels.Length]);
-        Array.Fill(seen, -1);
-        var (length, back, even) = (0, 0, 0);
-        for (var at = 0; at + 1 < pixels.Length; at++)
-        {
-            if ((at & 0xFFFF) == 0) ct.ThrowIfCancellationRequested();
-            if (even > 0) even--;
-            else if (pixels[at + 1] == pixels[at])
-            {
-                even = pixels[at..].IndexOfAnyExcept(pixels[at]) - 1;
-                if (even < 0) even = pixels.Length - at - 1;
-            }
-            var hash = (int)((pixels[at] * 0x9E3779B1 ^ (even > 0 ? (uint)Math.Min(even, LongestCopy) * 0xC2B2AE35 + 1 : pixels[at + 1] * 0x85EBCA77)) >> 32 - HashBits);
-            var most = Math.Min(LongestCopy, pixels.Length - at);
-            // What was found one pixel earlier goes on here.
-            (length, back) = length > 2 ? (length - 1, back) : (0, 0);
-            var place = seen[hash];
-            if (length < GoodEnough)
-            {
-                // The pixel to the left and the one above are the cheapest to name.
-                if (at > 0) Try(pixels, at, at - 1, most, ref length, ref back);
-                if (at >= width) Try(pixels, at, at - width, most, ref length, ref back);
-                for (var tries = MostTries; place >= 0 && at - place <= FarthestCopy && tries > 0 && length < GoodEnough && length < most; place = before[place], tries--)
-                    Try(pixels, at, place, most, ref length, ref back);
-            }
-            if (length >= 2) found[at] = (uint)back << 12 | (uint)length;
-            (before[at], seen[hash]) = (seen[hash], at);
-        }
-        return found;
+        private readonly ulong[] _starts = new ulong[(count >> 6) + 1];
+        private readonly List<uint> _copies = [];
 
-        static void Try(ReadOnlySpan<uint> pixels, int at, int place, int most, ref int length, ref int back)
+        /// <summary>
+        /// Found by a hash of two pixels and a chain of the places where it was seen. Among equal pixels the hash is that of the colour and how long it goes on,
+        /// or an even background would hide everything.
+        /// </summary>
+        public static Found In(ReadOnlySpan<uint> pixels, int width, CancellationToken ct)
         {
-            if (length >= most || length > 0 && pixels[place + length] != pixels[at + length] || pixels[place] != pixels[at]) return;
+            const int HashBits = 16, MostTries = 16, Good = 128, GoodEnough = 1024, Far = 4096;
+            var found = new Found(pixels.Length);
+            // The chain needs to reach no further back than a copy does.
+            var (seen, before) = (new int[1 << HashBits], new int[Math.Min((int)BitOperations.RoundUpToPowerOf2((uint)pixels.Length), 1 << 20)]);
+            var last = before.Length - 1;
+            Array.Fill(seen, -1);
+            var (length, back, even, known) = (0, 0, 0, 0u);
+            for (var at = 0; at + 1 < pixels.Length; at++)
+            {
+                if ((at & 0xFFFF) == 0) ct.ThrowIfCancellationRequested();
+                if (even > 0) even--;
+                else if (pixels[at + 1] == pixels[at])
+                {
+                    even = pixels[at..].IndexOfAnyExcept(pixels[at]) - 1;
+                    if (even < 0) even = pixels.Length - at - 1;
+                }
+                var hash = (int)((pixels[at] * 0x9E3779B1 ^ (even > 0 ? (uint)Math.Min(even, LongestCopy) * 0xC2B2AE35 + 1 : pixels[at + 1] * 0x85EBCA77)) >> 32 - HashBits);
+                // What was found one pixel earlier goes on here.
+                (length, back) = length > 2 ? (length - 1, back) : (0, 0);
+                if (length < GoodEnough)
+                {
+                    NextToIt(pixels, at, width, ref length, ref back);
+                    // The way to a far place takes more bits, so a copy from there has to be longer by two.
+                    var place = seen[hash];
+                    for (var tries = length < Good ? MostTries : 4; place >= 0 && at - place <= FarthestCopy && tries > 0 && length < GoodEnough; place = before[place & last], tries--)
+                        Try(pixels, at, place, at - place > Far ? 2 : 1, ref length, ref back);
+                }
+                known = found.Add(at, known, length, back);
+                (before[at & last], seen[hash]) = (seen[hash], at);
+            }
+            return found;
+        }
+
+        /// <summary>
+        /// The same for what prediction leaves of a picture. That hardly ever repeats except next to itself, and short copies from afar cost more than the pixels.
+        /// So only the last place with the same four pixels is looked at. It is kept with a part of their hash, which tells most others apart at once.
+        /// </summary>
+        public static Found InRest(ReadOnlySpan<uint> pixels, int width, CancellationToken ct)
+        {
+            const int HashBits = 16, GoodEnough = 128, Gain = 8;
+            const ulong Part = 0xFFFFFFFF00000000;
+            var found = new Found(pixels.Length);
+            var seen = new ulong[1 << HashBits];
+            var (length, back, known) = (0, 0, 0u);
+            for (var at = 0; at + 4 <= pixels.Length; at++)
+            {
+                if ((at & 0xFFFF) == 0) ct.ThrowIfCancellationRequested();
+                (length, back) = length > 2 ? (length - 1, back) : (0, 0);
+                if (length < GoodEnough) NextToIt(pixels, at, width, ref length, ref back);
+                var four = pixels.Slice(at, 4);
+                var hash = ((four[0] | (ulong)four[1] << 32) * 0x9E3779B97F4A7C15 ^ (four[2] | (ulong)four[3] << 32)) * 0xC2B2AE3D27D4EB4F;
+                ref var last = ref seen[hash >> 64 - HashBits];
+                var place = (int)(uint)last;
+                if (((last ^ hash) & Part) == 0 && place < at && at - place <= FarthestCopy && length < GoodEnough) Try(pixels, at, place, Gain, ref length, ref back);
+                last = hash & Part | (uint)at;
+                known = found.Add(at, known, length, back);
+            }
+            return found;
+        }
+
+        /// <summary>The pixel to the left and the one above are the cheapest to name.</summary>
+        private static void NextToIt(ReadOnlySpan<uint> pixels, int at, int width, ref int length, ref int back)
+        {
+            if (at > 0) Try(pixels, at, at - 1, 1, ref length, ref back);
+            if (at >= width) Try(pixels, at, at - width, 1, ref length, ref back);
+        }
+
+        /// <summary>Takes a copy from this place when it is longer than the one at hand by <paramref name="gain"/> or more.</summary>
+        private static void Try(ReadOnlySpan<uint> pixels, int at, int place, int gain, ref int length, ref int back)
+        {
+            var most = Math.Min(LongestCopy, pixels.Length - at);
+            var needed = length + gain;
+            if (needed > most || pixels[place + needed - 1] != pixels[at + needed - 1] || pixels[place] != pixels[at]) return;
             var same = pixels.Slice(place, most).CommonPrefixLength(pixels.Slice(at, most));
-            if (same > length) (length, back) = (same, at - place);
+            if (same >= needed) (length, back) = (same, at - place);
+        }
+
+        private uint Add(int at, uint known, int length, int back)
+        {
+            var copy = length >= 2 ? (uint)back << 12 | (uint)length : 0;
+            if (copy == Next(known)) return copy;
+            _starts[at >> 6] |= 1UL << at;
+            _copies.Add(copy);
+            return copy;
+        }
+
+        private static uint Next(uint copy) => (copy & 0xFFF) > 2 ? copy - 1 : 0;
+
+        /// <summary>Gives the copies of one pixel after the other, from the first on. After the last there are none.</summary>
+        public struct Reader(Found found)
+        {
+            private int _at, _next;
+            private uint _copy;
+
+            public uint Read()
+            {
+                _copy = Next(_copy);
+                if (_at >> 6 < found._starts.Length && (found._starts[_at >> 6] >> _at & 1) != 0) _copy = found._copies[_next++];
+                _at++;
+                return _copy;
+            }
+        }
+    }
+
+    /// <summary>The way through a picture as it is found. Pixels written out one after another are kept together.</summary>
+    private readonly struct Way()
+    {
+        public List<Token> Tokens { get; } = [];
+
+        public void Add(int length, int distance)
+        {
+            if (distance == 0 && Tokens.Count > 0 && Tokens[^1] is { Distance: 0, Length: < LongestCopy } last) Tokens[^1] = new(last.Length + 1, 0);
+            else Tokens.Add(new(length, distance));
         }
     }
 
     /// <summary>The first guess: every copy of three pixels or more, unless a longer one starts at the next pixel.</summary>
-    private static List<Token> Longest(uint[] copies)
+    private static List<Token> Longest(Found copies, int count)
     {
-        var tokens = new List<Token>(copies.Length / 4 + 16);
-        for (var at = 0; at < copies.Length;)
+        var way = new Way();
+        var reader = new Found.Reader(copies);
+        var copy = reader.Read();
+        for (var at = 0; at < count;)
         {
-            var length = (int)(copies[at] & 0xFFF);
-            var take = length >= 3 && (at + 1 == copies.Length || (copies[at + 1] & 0xFFF) <= length);
-            tokens.Add(take ? new(length, (int)(copies[at] >> 12)) : new(1, 0));
-            at += take ? length : 1;
+            var next = reader.Read();
+            var length = (int)(copy & 0xFFF);
+            if (length >= 3 && (next & 0xFFF) <= length)
+            {
+                way.Add(length, (int)(copy >> 12));
+                at += length;
+                for (; length > 1; length--) next = reader.Read();
+            }
+            else
+            {
+                way.Add(1, 0);
+                at++;
+            }
+            copy = next;
         }
-        return tokens;
+        return way.Tokens;
     }
 
     /// <summary>The cheapest way through the picture at the given prices, stretch by stretch. A copy is the longest one, one from the left or one from above.</summary>
-    private static List<Token> Cheapest(uint[] copies, ReadOnlySpan<uint> pixels, int width, Counts prices, CancellationToken ct)
+    private static List<Token> Cheapest(Found copies, ReadOnlySpan<uint> pixels, int width, Counts prices, CancellationToken ct)
     {
-        const int Stretch = 1 << 16;
-        var tokens = new List<Token>(copies.Length / 4 + 16);
+        var stretch = Math.Min(1 << 16, pixels.Length);
+        var way = new Way();
+        var reader = new Found.Reader(copies);
         // How far the pixels go on like those one to the left and one above, and the best step to every place, as distance * 4096 + length.
-        var (lefts, aboves, cost, step) = (new int[Stretch + 1], new int[Stretch + 1], new float[Stretch + 1], new uint[Stretch + 1]);
+        var (lefts, aboves, cost, step) = (new int[stretch + 1], new int[stretch + 1], new float[stretch + 1], new uint[stretch + 1]);
         var path = new List<uint>();
         var cache = new uint[1 << prices.CacheBits];
         var (left, above) = (prices.Distance(Near(1, width)), prices.Distance(Near(width, width)));
-        for (var start = 0; start < copies.Length; start += Stretch)
+        for (var start = 0; start < pixels.Length; start += stretch)
         {
             ct.ThrowIfCancellationRequested();
-            var count = Math.Min(Stretch, copies.Length - start);
+            var count = Math.Min(stretch, pixels.Length - start);
+            var line = pixels.Slice(start, count);
             for (var i = count - 1; i >= 0; i--)
             {
                 var at = start + i;
-                lefts[i] = at >= 1 && pixels[at] == pixels[at - 1] ? Math.Min(i + 1 < count ? lefts[i + 1] + 1 : 1, LongestCopy) : 0;
-                aboves[i] = at >= width && pixels[at] == pixels[at - width] ? Math.Min(i + 1 < count ? aboves[i + 1] + 1 : 1, LongestCopy) : 0;
+                lefts[i] = at >= 1 && line[i] == pixels[at - 1] ? Math.Min(i + 1 < count ? lefts[i + 1] + 1 : 1, LongestCopy) : 0;
+                aboves[i] = at >= width && line[i] == pixels[at - width] ? Math.Min(i + 1 < count ? aboves[i + 1] + 1 : 1, LongestCopy) : 0;
             }
             Array.Fill(cost, float.MaxValue);
             cost[0] = 0;
             var (last, price) = (0, 0f);
-            for (var i = 0; i < count; i++)
+            for (var i = 0; i < line.Length; i++)
             {
-                var one = cost[i] + prices.Pixel(pixels[start + i], cache);
+                var one = cost[i] + prices.Pixel(line[i], cache);
                 if (one < cost[i + 1]) (cost[i + 1], step[i + 1]) = (one, 1);
-                var copy = copies[start + i];
+                var copy = reader.Read();
                 var back = (int)(copy >> 12);
                 if (copy != 0)
                 {
                     // Where a copy only goes on and it was no cheaper to get here, it had better begin earlier.
-                    var no = i > 0 && cost[i] >= cost[i - 1];
+                    var late = i > 0 && cost[i] >= cost[i - 1];
                     if (back != last) price = prices.Distance(Near(back, width));
-                    Copy(cost, step, prices, i, Math.Min((int)(copy & 0xFFF), count - i), back, price, no && back == last);
-                    if (back != 1) Copy(cost, step, prices, i, lefts[i], 1, left, no && lefts[i - 1] > 0);
-                    if (back != width) Copy(cost, step, prices, i, aboves[i], width, above, no && aboves[i - 1] > 0);
+                    var length = Math.Min((int)(copy & 0xFFF), count - i);
+                    Copy(cost.AsSpan(i, length + 1), step.AsSpan(i, length + 1), prices.OfLengths, back, price, late && back == last);
+                    if (back != 1 && lefts[i] > 1) Copy(cost.AsSpan(i, lefts[i] + 1), step.AsSpan(i, lefts[i] + 1), prices.OfLengths, 1, left, late && lefts[i - 1] > 0);
+                    if (back != width && aboves[i] > 1) Copy(cost.AsSpan(i, aboves[i] + 1), step.AsSpan(i, aboves[i] + 1), prices.OfLengths, width, above, late && aboves[i - 1] > 0);
                 }
                 last = back;
             }
             path.Clear();
             for (var i = count; i > 0; i -= (int)(step[i] & 0xFFF)) path.Add(step[i]);
-            for (var i = path.Count - 1; i >= 0; i--) tokens.Add(new((int)(path[i] & 0xFFF), (int)(path[i] >> 12)));
+            for (var i = path.Count - 1; i >= 0; i--) way.Add((int)(path[i] & 0xFFF), (int)(path[i] >> 12));
         }
-        return tokens;
+        return way.Tokens;
 
-        static void Copy(float[] cost, uint[] step, Counts prices, int from, int length, int back, float distance, bool late)
+        static void Copy(Span<float> cost, Span<uint> step, ReadOnlySpan<float> lengths, int back, float distance, bool late)
         {
-            if (length < 2) return;
-            var price = cost[from] + distance;
+            var length = cost.Length - 1;
             // Lengths that are written with the same symbol cost the same, so only the longest of them counts. A late start pays only when it saves a symbol.
-            if (late)
-            {
-                if (LengthEnds.Contains((short)length)) To(length);
-                return;
-            }
-            foreach (var end in LengthEnds)
-            {
-                if (end >= length) break;
-                To(end);
-            }
-            To(length);
-
-            void To(int part)
-            {
-                var whole = price + prices.Length(part);
-                if (whole < cost[from + part]) (cost[from + part], step[from + part]) = (whole, (uint)back << 12 | (uint)part);
-            }
+            if (length < 2 || late && !IsLengthEnd[length]) return;
+            var (price, named) = (cost[0] + distance, (uint)back << 12);
+            if (!late)
+                foreach (var end in LengthEnds)
+                {
+                    if (end >= length) break;
+                    var whole = price + lengths[end];
+                    if (whole < cost[end]) (cost[end], step[end]) = (whole, named | (uint)end);
+                }
+            if (price + lengths[length] < cost[length]) (cost[length], step[length]) = (price + lengths[length], named | (uint)length);
         }
     }
 
     // The longest lengths of every symbol, from two pixels on.
-    private static ReadOnlySpan<short> LengthEnds => [2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, LongestCopy];
+    private static ReadOnlySpan<int> LengthEnds => [2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, LongestCopy];
+
+    private static readonly bool[] IsLengthEnd = [.. Enumerable.Range(0, LongestCopy + 1).Select(length => LengthEnds.Contains(length))];
 
     /// <summary>A distance the way it is stored: near places have short numbers of their own.</summary>
     private static int Near(int back, int width)
@@ -619,10 +806,33 @@ internal static class Vp8LWriter
     // Channel by channel, with nothing borrowed from one to the next.
     private static uint Subtract(uint a, uint b) => (a | 0x00FF00FF) - (b & 0xFF00FF00) & 0xFF00FF00 | (a | 0xFF00FF00) - (b & 0x00FF00FF) & 0x00FF00FF;
 
+    /// <summary>The logarithm to base 2, the same on every machine to the last bit, which the one of the system is not.</summary>
+    private static double Log2(int value) => value < SmallLogs.Length ? SmallLogs[value] : FullLog2(value);
+
+    private static readonly double[] SmallLogs = [0, .. Enumerable.Range(1, 1023).Select(FullLog2)];
+
+    private static double FullLog2(int value)
+    {
+        var whole = BitOperations.Log2((uint)value);
+        var rest = value / (double)(1L << whole);
+        if (rest > 1.4142135623730951) (rest, whole) = (rest / 2, whole + 1);
+        // The series of the inverse hyperbolic tangent. What is cut off is less than 10^-11.
+        var part = (rest - 1) / (rest + 1);
+        var square = part * part;
+        return whole + 2.8853900817779268 * part * (1 + square * (1 / 3d + square * (1 / 5d + square * (1 / 7d + square * (1 / 9d + square * (1 / 11d + square / 13))))));
+    }
+
+    /// <summary>One who goes through the picture symbol by symbol.</summary>
     private interface IVisitor
     {
-        /// <summary>One token: its symbols, the extra bits after the first and those after the last.</summary>
-        void See(int at, ReadOnlySpan<int> symbols, uint extra, int extraBits, uint more, int moreBits);
+        /// <summary>A pixel written out.</summary>
+        void Pixel(int at, uint pixel);
+
+        /// <summary>A pixel that is among the recent ones.</summary>
+        void Recent(int at, int slot);
+
+        /// <summary>A copy, with its distance the way it is stored.</summary>
+        void Copy(int at, int length, int distance);
     }
 
     /// <summary>
@@ -633,62 +843,76 @@ internal static class Vp8LWriter
         private readonly ReadOnlySpan<uint> _pixels = pixels;
         private readonly int _greens = Greens(cacheBits);
 
-        public int CacheBits => cacheBits;
-
         public int Size => _greens + 3 * Literals + Distances;
 
-        public Range Kind(int kind) => kind == 0 ? .._greens : (_greens + (kind - 1) * Literals)..(kind == 4 ? Size : _greens + kind * Literals);
+        public Range Kind(int kind) => Kind(kind, _greens);
+
+        public static Range Kind(int kind, int greens) => kind == 0 ? ..greens : (greens + (kind - 1) * Literals)..(greens + (kind == 4 ? 3 * Literals + Distances : kind * Literals));
 
         public static int Greens(int cacheBits) => Literals + Lengths + (cacheBits > 0 ? 1 << cacheBits : 0);
 
         public static int Slot(uint pixel, int bits) => (int)(pixel * 0x1E35A7BD >> 32 - bits);
 
-        public int[] Count()
+        public int[] Count(out long extra)
         {
-            var counter = new Counter(new int[Size]);
+            var counter = new Counter(new int[Size], _greens);
             Each(ref counter);
+            extra = counter.Extra;
             return counter.Counts;
         }
 
         public void Each<T>(ref T visitor) where T : struct, IVisitor
         {
             var cache = new uint[1 << cacheBits];
-            Span<int> symbols = stackalloc int[4];
             var at = 0;
             foreach (var (length, back) in tokens)
             {
+                var stretch = _pixels.Slice(at, length);
                 if (back > 0)
                 {
-                    var (first, extra, extraBits) = Split(length);
-                    var (second, more, moreBits) = Split(Near(back, width));
-                    (symbols[0], symbols[1]) = (Literals + first, _greens + 3 * Literals + second);
-                    visitor.See(at, symbols[..2], extra, extraBits, more, moreBits);
+                    visitor.Copy(at, length, Near(back, width));
+                    if (cacheBits > 0) foreach (var pixel in stretch) cache[Slot(pixel, cacheBits)] = pixel;
                 }
+                else if (cacheBits == 0) for (var i = 0; i < stretch.Length; i++) visitor.Pixel(at + i, stretch[i]);
                 else
-                {
-                    var pixel = _pixels[at];
-                    symbols[0] = (int)(pixel >> 8 & 0xFF);
-                    var known = false;
-                    if (cacheBits > 0 && cache[Slot(pixel, cacheBits)] == pixel) (symbols[0], known) = (Literals + Lengths + Slot(pixel, cacheBits), true);
-                    (symbols[1], symbols[2], symbols[3]) = (_greens + (int)(pixel >> 16 & 0xFF), _greens + Literals + (int)(pixel & 0xFF), _greens + 2 * Literals + (int)(pixel >> 24));
-                    visitor.See(at, known ? symbols[..1] : symbols, 0, 0, 0, 0);
-                }
-                if (cacheBits > 0) foreach (var pixel in _pixels.Slice(at, length)) cache[Slot(pixel, cacheBits)] = pixel;
+                    for (var i = 0; i < stretch.Length; i++)
+                    {
+                        var (pixel, slot) = (stretch[i], Slot(stretch[i], cacheBits));
+                        if (cache[slot] == pixel) visitor.Recent(at + i, slot);
+                        else
+                        {
+                            cache[slot] = pixel;
+                            visitor.Pixel(at + i, pixel);
+                        }
+                    }
                 at += length;
             }
         }
     }
 
-    private struct Counter(int[] counts) : IVisitor
+    private struct Counter(int[] counts, int greens) : IVisitor
     {
         public long Extra;
 
         public readonly int[] Counts => counts;
 
-        public void See(int at, ReadOnlySpan<int> symbols, uint extra, int extraBits, uint more, int moreBits)
+        public readonly void Pixel(int at, uint pixel)
         {
-            foreach (var symbol in symbols) counts[symbol]++;
-            Extra += extraBits + moreBits;
+            counts[pixel >> 8 & 0xFF]++;
+            counts[greens + (pixel >> 16 & 0xFF)]++;
+            counts[greens + Literals + (pixel & 0xFF)]++;
+            counts[greens + 2 * Literals + (pixel >> 24)]++;
+        }
+
+        public readonly void Recent(int at, int slot) => counts[Literals + Lengths + slot]++;
+
+        public void Copy(int at, int length, int distance)
+        {
+            var (first, _, bits) = Split(length);
+            var (second, _, more) = Split(distance);
+            counts[Literals + first]++;
+            counts[greens + 3 * Literals + second]++;
+            Extra += bits + more;
         }
     }
 
@@ -698,15 +922,13 @@ internal static class Vp8LWriter
         private readonly float[] _prices, _lengths = new float[LongestCopy + 1];
         private readonly int _greens, _distances;
 
-        public Counts(Symbols symbols)
+        public Counts(int[] counts, long extra, int cacheBits)
         {
-            CacheBits = symbols.CacheBits;
-            var counter = new Counter(new int[symbols.Size]);
-            symbols.Each(ref counter);
-            _prices = new float[symbols.Size];
-            (_greens, _distances) = (symbols.Kind(0).End.Value, symbols.Kind(4).Start.Value);
-            Size = counter.Extra;
-            for (var kind = 0; kind < 5; kind++) Size += Price(counter.Counts.AsSpan(symbols.Kind(kind)), _prices.AsSpan(symbols.Kind(kind)));
+            (CacheBits, _greens) = (cacheBits, Symbols.Greens(cacheBits));
+            _distances = _greens + 3 * Literals;
+            _prices = new float[counts.Length];
+            Size = extra;
+            for (var kind = 0; kind < 5; kind++) Size += Price(counts.AsSpan(Symbols.Kind(kind, _greens)), _prices.AsSpan(Symbols.Kind(kind, _greens)));
             for (var length = 1; length < _lengths.Length; length++)
             {
                 var (symbol, _, bits) = Split(length);
@@ -719,33 +941,38 @@ internal static class Vp8LWriter
         /// <summary>About how many bits the picture takes.</summary>
         public double Size { get; }
 
-        /// <summary>The price of every symbol of one code. Returns that of all together, with the code itself.</summary>
+        /// <summary>The price of every symbol of one code, if there is room for it. Returns that of all together, with the code itself.</summary>
         public static double Price(ReadOnlySpan<int> counts, Span<float> prices)
         {
             var total = 0L;
-            var (used, gaps, wide, next) = (0, 0, 0, 0);
+            var (used, gaps, wide, next, saved, most) = (0, 0, 0, 0, 0.0, 0);
             for (var i = 0; i < counts.Length; i++)
             {
-                if (counts[i] == 0) continue;
+                var count = counts[i];
+                if (count == 0) continue;
                 if (i > next) gaps++;
                 if (i > next + 10) wide++;
-                (total, used, next) = (total + counts[i], used + 1, i + 1);
+                (total, used, next) = (total + count, used + 1, i + 1);
+                saved += count * Log2(count);
+                if (count > counts[most]) most = i;
             }
-            var whole = Math.Log2(Math.Max(total, 1));
-            // The description of the code, fitted to a thousand real ones.
-            var size = used > 2 ? 75 + 2.4 * used + 4.9 * gaps + 8.8 * wide : 12;
-            prices.Fill((float)whole + 3);
-            for (var i = 0; i < next; i++)
+            // No symbol takes less than a bit. One that makes up more than half of all takes just that, and the others share the other half.
+            var often = used > 1 && counts[most] > total - counts[most];
+            var shared = often ? total - counts[most] : total;
+            var whole = Log2((int)Math.Max(shared, 1)) + (often ? 1 : 0);
+            var size = shared * whole - saved + (often ? counts[most] * (1 + Log2(counts[most])) : 0);
+            if (prices.Length > 0)
             {
-                if (counts[i] == 0) continue;
-                var price = whole - Math.Log2(counts[i]);
-                prices[i] = (float)price;
-                size += counts[i] * price;
+                prices.Fill((float)whole + 3);
+                for (var i = 0; i < next; i++) if (counts[i] > 0) prices[i] = (float)(whole - Log2(counts[i]));
+                if (often) prices[most] = 1;
             }
-            return size;
+            // The description of the code, fitted to a thousand real ones.
+            return (used > 2 ? 75 + 2.4 * used + 4.9 * gaps + 8.8 * wide : 12) + size;
         }
 
-        public float Length(int length) => _lengths[length];
+        /// <summary>The price of every length of a copy.</summary>
+        public ReadOnlySpan<float> OfLengths => _lengths;
 
         public float Distance(int distance)
         {
@@ -769,35 +996,20 @@ internal static class Vp8LWriter
     /// <summary>Which blocks share a set of codes, and the counts of every set.</summary>
     private sealed record Groups(int Bits, int[] OfBlock, int[][] All, double Size)
     {
-        private const int Most = 24, Rounds = 3, Room = 24 + 3 & ~3;
+        private const int Most = 24, Rounds = 6;
 
         public static Groups Find(Symbols symbols, int width, int height, bool main, CancellationToken ct)
         {
             var kinds = new Range[5];
             for (var i = 0; i < 5; i++) kinds[i] = symbols.Kind(i);
             var prices = new float[symbols.Size];
-            if (!main) return new(0, [0], [symbols.Count()], 0);
+            if (!main) return new(0, [0], [symbols.Count(out _)], 0);
             var bits = 4;
             while (((width >> bits) + 1L) * ((height >> bits) + 1) > 2600 && bits < 9) bits++;
-            var across = width + (1 << bits) - 1 >> bits;
-            var all = new List<int>[across * (height + (1 << bits) - 1 >> bits)];
-            var blocks = new Blocks(all, width, across, bits);
+            var blocks = new Blocks(symbols.Size, width, height, bits);
             symbols.Each(ref blocks);
-            var whole = new int[symbols.Size];
-            var (lists, times) = (new (int Symbol, int Count)[all.Length][], new int[symbols.Size]);
-            for (var i = 0; i < all.Length; i++)
-            {
-                var different = 0;
-                foreach (var symbol in all[i] ?? []) if (times[symbol]++ == 0) different++;
-                lists[i] = new (int, int)[different];
-                foreach (var symbol in all[i] ?? [])
-                    if (times[symbol] > 0)
-                    {
-                        lists[i][--different] = (symbol, times[symbol]);
-                        whole[symbol] += times[symbol];
-                        times[symbol] = 0;
-                    }
-            }
+            blocks.Finish();
+            var (lists, whole) = (blocks.Lists, blocks.Whole);
 
             // Blocks sorted by how much a symbol costs in them, cut into groups of the same size. Then every block moves to the group in which it is cheapest.
             var alone = Price(whole, kinds, prices);
@@ -807,8 +1019,8 @@ internal static class Vp8LWriter
             var of = new int[lists.Length];
             for (var i = 0; i < order.Length; i++) of[order[i]] = (int)((long)i * count / order.Length);
             var groups = Add(of, lists, count, whole.Length);
-            var each = new float[whole.Length * Room];
-            Span<float> cost = stackalloc float[Room];
+            var each = new float[whole.Length * Most];
+            Span<float> cost = stackalloc float[Most];
             for (var round = 0; round < Rounds; round++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -816,22 +1028,37 @@ internal static class Vp8LWriter
                 for (var group = 0; group < count; group++)
                 {
                     _ = Price(groups[group], kinds, prices);
-                    for (var symbol = 0; symbol < prices.Length; symbol++) each[symbol * Room + group] = prices[symbol];
+                    for (var symbol = 0; symbol < prices.Length; symbol++) each[symbol * Most + group] = prices[symbol];
                 }
+                var moved = 0;
                 foreach (var block in order)
                 {
-                    cost.Clear();
+                    // Six vectors by hand: kept in memory instead, they took three times as long.
+                    var (a, b, c, d, e, f) = (Vector128<float>.Zero, Vector128<float>.Zero, Vector128<float>.Zero, Vector128<float>.Zero, Vector128<float>.Zero, Vector128<float>.Zero);
                     foreach (var (symbol, often) in lists[block])
                     {
-                        var own = each.AsSpan(symbol * Room, Room);
+                        var own = each.AsSpan(symbol * Most, Most);
                         var by = Vector128.Create((float)often);
-                        for (var i = 0; i < Room; i += 4) (Vector128.Create<float>(cost.Slice(i, 4)) + Vector128.Create<float>(own.Slice(i, 4)) * by).CopyTo(cost[i..]);
+                        a += Vector128.Create(own[..4]) * by;
+                        b += Vector128.Create(own.Slice(4, 4)) * by;
+                        c += Vector128.Create(own.Slice(8, 4)) * by;
+                        d += Vector128.Create(own.Slice(12, 4)) * by;
+                        e += Vector128.Create(own.Slice(16, 4)) * by;
+                        f += Vector128.Create(own.Slice(20, 4)) * by;
                     }
+                    a.CopyTo(cost);
+                    b.CopyTo(cost[4..]);
+                    c.CopyTo(cost[8..]);
+                    d.CopyTo(cost[12..]);
+                    e.CopyTo(cost[16..]);
+                    f.CopyTo(cost[20..]);
                     var least = 0;
                     for (var group = 1; group < count; group++) if (cost[group] < cost[least]) least = group;
+                    if (of[block] != least) moved++;
                     of[block] = least;
                 }
                 groups = Add(of, lists, count, whole.Length);
+                if (moved < order.Length / 50) break;
             }
             return Join(groups, of, kinds, bits, ct);
         }
@@ -840,9 +1067,8 @@ internal static class Vp8LWriter
         private static Groups Join(int[][] groups, int[] of, Range[] kinds, int bits, CancellationToken ct)
         {
             const double Named = 40; // about what one more group adds besides its codes
-            var scratch = new float[groups[0].Length];
             var joined = new int[groups[0].Length];
-            var sizes = Array.ConvertAll(groups, g => Price(g, kinds, scratch));
+            var sizes = Array.ConvertAll(groups, g => Price(g, kinds, []));
             var alive = Enumerable.Range(0, groups.Length).Where(g => Array.Exists(groups[g], c => c > 0)).ToList();
             var gains = new double[groups.Length, groups.Length];
             for (var i = 0; i < alive.Count; i++) for (var j = i + 1; j < alive.Count; j++) gains[alive[i], alive[j]] = Gain(alive[i], alive[j]);
@@ -853,7 +1079,7 @@ internal static class Vp8LWriter
                 for (var i = 0; i < alive.Count; i++) for (var j = i + 1; j < alive.Count; j++) if (gains[alive[i], alive[j]] > most) (most, a, b) = (gains[alive[i], alive[j]], alive[i], alive[j]);
                 if (a < 0) break;
                 for (var i = 0; i < joined.Length; i++) groups[a][i] += groups[b][i];
-                sizes[a] = Price(groups[a], kinds, scratch);
+                sizes[a] = Price(groups[a], kinds, []);
                 alive.Remove(b);
                 for (var i = 0; i < of.Length; i++) if (of[i] == b) of[i] = a;
                 foreach (var other in alive) if (other != a) gains[Math.Min(a, other), Math.Max(a, other)] = Gain(a, other);
@@ -863,14 +1089,14 @@ internal static class Vp8LWriter
             double Gain(int a, int b)
             {
                 for (var i = 0; i < joined.Length; i++) joined[i] = groups[a][i] + groups[b][i];
-                return sizes[a] + sizes[b] + Named - Price(joined, kinds, scratch);
+                return sizes[a] + sizes[b] + Named - Price(joined, kinds, []);
             }
         }
 
-        private static double Price(int[] counts, Range[] kinds, float[] prices)
+        private static double Price(int[] counts, Range[] kinds, Span<float> prices)
         {
             var size = 0.0;
-            foreach (var kind in kinds) size += Counts.Price(counts.AsSpan(kind), prices.AsSpan(kind));
+            foreach (var kind in kinds) size += Counts.Price(counts.AsSpan(kind), prices.IsEmpty ? [] : prices[kind]);
             return size;
         }
 
@@ -889,11 +1115,72 @@ internal static class Vp8LWriter
             return groups;
         }
 
-        /// <summary>The symbols of every block, one after another.</summary>
-        private readonly struct Blocks(List<int>[] all, int width, int across, int bits) : IVisitor
+        /// <summary>Counts the symbols of every block, one row of blocks at a time.</summary>
+        private struct Blocks(int size, int width, int height, int bits) : IVisitor
         {
-            public void See(int at, ReadOnlySpan<int> symbols, uint extra, int extraBits, uint more, int moreBits) =>
-                (all[(at / width >> bits) * across + (at % width >> bits)] ??= new(1 << 2 * bits)).AddRange(symbols);
+            private readonly int _greens = size - 3 * Literals - Distances;
+            private readonly int[] _counts = new int[(width + (1 << bits) - 1 >> bits) * size];
+            private Place _place = new(width, bits);
+            private int _block = -1, _first, _at;
+
+            public readonly int[] Whole { get; } = new int[size];
+
+            /// <summary>The symbols that occur in every block, and how often.</summary>
+            public readonly (int Symbol, int Count)[][] Lists { get; } = [.. Enumerable.Repeat(Array.Empty<(int, int)>(), (width + (1 << bits) - 1 >> bits) * (height + (1 << bits) - 1 >> bits))];
+
+            public void Pixel(int at, uint pixel)
+            {
+                Go(at);
+                _counts[_at + (int)(pixel >> 8 & 0xFF)]++;
+                _counts[_at + _greens + (int)(pixel >> 16 & 0xFF)]++;
+                _counts[_at + _greens + Literals + (int)(pixel & 0xFF)]++;
+                _counts[_at + _greens + 2 * Literals + (int)(pixel >> 24)]++;
+            }
+
+            public void Recent(int at, int slot)
+            {
+                Go(at);
+                _counts[_at + Literals + Lengths + slot]++;
+            }
+
+            public void Copy(int at, int length, int distance)
+            {
+                Go(at);
+                _counts[_at + Literals + Split(length).Symbol]++;
+                _counts[_at + _greens + 3 * Literals + Split(distance).Symbol]++;
+            }
+
+            private void Go(int at)
+            {
+                var block = _place.Block(at);
+                if (block == _block) return;
+                var across = _counts.Length / size;
+                if (block >= _first + across)
+                {
+                    Finish();
+                    _first = block / across * across;
+                }
+                (_block, _at) = (block, (block - _first) * size);
+            }
+
+            /// <summary>Puts down what was counted in this row of blocks.</summary>
+            public readonly void Finish()
+            {
+                for (var at = 0; at < _counts.Length; at += size)
+                {
+                    var counts = _counts.AsSpan(at, size);
+                    var different = size - counts.Count(0);
+                    if (different == 0) continue;
+                    var list = Lists[_first + at / size] = new (int, int)[different];
+                    for (var symbol = size - 1; symbol >= 0; symbol--)
+                    {
+                        if (counts[symbol] == 0) continue;
+                        list[--different] = (symbol, counts[symbol]);
+                        Whole[symbol] += counts[symbol];
+                    }
+                    counts.Clear();
+                }
+            }
         }
     }
 
@@ -1027,6 +1314,9 @@ internal static class Vp8LWriter
 
         public void Code(uint code) => Write(code >> 4, (int)(code & 15));
 
+        /// <summary>Two at once, which together have 30 bits at most.</summary>
+        public void Codes(uint first, uint second) => Write(first >> 4 | second >> 4 << (int)(first & 15), (int)((first & 15) + (second & 15)));
+
         public void Write(uint value, int bits)
         {
             _window |= (ulong)value << _count;
@@ -1039,12 +1329,13 @@ internal static class Vp8LWriter
             _count -= 32;
         }
 
-        public byte[] ToArray()
+        /// <summary>The file, after some room left empty.</summary>
+        public byte[] ToArray(int room)
         {
             var rest = _count + 7 >> 3;
-            var result = new byte[_length + rest];
-            _bytes.AsSpan(0, _length).CopyTo(result);
-            for (var i = 0; i < rest; i++) result[_length + i] = (byte)(_window >> i * 8);
+            var result = new byte[room + _length + rest];
+            _bytes.AsSpan(0, _length).CopyTo(result.AsSpan(room));
+            for (var i = 0; i < rest; i++) result[room + _length + i] = (byte)(_window >> i * 8);
             return result;
         }
     }

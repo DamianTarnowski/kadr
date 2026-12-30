@@ -81,6 +81,32 @@ public sealed class WebPWriterTests
     }
 
     [Fact]
+    public void Lossless_files_hold_repeats_from_as_far_as_the_format_reaches_and_farther()
+    {
+        const int Width = 1024, Height = 2100;
+        var random = new Random(11);
+        foreach (var colours in new[] { 200, 100_000 })
+            foreach (var rows in new[] { 1000, 1030 }) // a copy reaches back a little less than 1024 rows
+            {
+                var set = Enumerable.Range(0, colours).Select(_ => (uint)random.NextInt64(1L << 32)).ToArray();
+                var tile = Enumerable.Range(0, Width * rows).Select(_ => set[random.Next(colours)]).ToArray();
+                Same(new(Width, Height, Fill(Width, Height, i => tile[i % tile.Length])), $"{colours} colours, again after {rows} rows");
+            }
+    }
+
+    [Fact]
+    public void A_lossless_photo_takes_little_memory()
+    {
+        const int Width = 1600, Height = 1200;
+        var random = new Random(5);
+        var photo = new Pixels(Width, Height, Fill(Width, Height, i => 0xFF000000 | (uint)(i % Width / 9 + random.Next(9)) << 16 | (uint)(i / Width / 6 + random.Next(9)) << 8 | (uint)(100 + random.Next(9))));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var file = WebP.EncodeLossless(photo)!;
+        var taken = GC.GetAllocatedBytesForCurrentThread() - before - 5L * file.Length; // the file itself grows by doubling and is copied twice
+        Assert.InRange(taken / (Width * Height), 4, 16); // four bytes a pixel are the working copy
+    }
+
+    [Fact]
     public void Lossless_files_hold_every_photo_of_the_corpus()
     {
         if (Corpus is null) Assert.Skip("KADR_CORPUS is not set.");
