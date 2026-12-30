@@ -131,6 +131,9 @@ internal sealed class Vp8Writer
         return Math.Clamp((int)(127 * (1 - Math.Cbrt(even))), 0, 127);
     }
 
+    /// <summary>The step between the values kept at a quality.</summary>
+    public static int Step(int quality) => Vp8Tables.AcSteps[Index(quality)];
+
     // ---- The picture as luma and chroma ----
 
     /// <summary>

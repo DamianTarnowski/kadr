@@ -18,9 +18,10 @@ internal static class Engine
         if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new PhotoResult.Rejected(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Plan(crop, request, width, height);
+        var (savedWidth, savedHeight) = request.Fit == PhotoFit.Pad ? (request.Width!.Value, request.Height!.Value) : (targetWidth, targetHeight);
         var maxSide = request.Output switch { PhotoOutput.WebP => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
-        if (Math.Max(targetWidth, targetHeight) > maxSide)
-            return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
+        if (Math.Max(savedWidth, savedHeight) > maxSide)
+            return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
 
         // Twice the target keeps the detail that the final resize needs.
         var scale = Math.Max(targetWidth / part.Width, targetHeight / part.Height) * 2;
@@ -54,20 +55,78 @@ internal static class Engine
         picture = Resizer.Resize(picture, stored.Scale(shrunk), header.Width * shrunk, header.Height * shrunk, across, down, ct, frame);
         colour?.Apply(picture, ct); // on fewer pixels than before the resize
         picture = Turn.Upright(picture, orientation);
-        if (request.Output == PhotoOutput.Jpeg) picture = Flatten(picture, request.Background);
+        if (request.Fit == PhotoFit.Pad) picture = Pad(picture, savedWidth, savedHeight);
+        if (request.Background is { } background) Flatten(picture, background);
+        else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
         else Erase(picture);
         ct.ThrowIfCancellationRequested();
 
-        var file = request.Output switch
+        var (file, quality) = Save(picture, request, ct);
+        return file is null ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} cannot be saved as {request.Output}.")
+            : file.Length > request.MaxOutputBytes ? new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{savedWidth}×{savedHeight} as {request.Output} takes {file.Length} bytes{(quality is null ? "" : $" at quality {quality}")}, over the limit of {request.MaxOutputBytes}.")
+            : new PhotoResult.Done(file, request.Output, quality, savedWidth, savedHeight, header);
+    }
+
+    private static (byte[]? File, int? Quality) Save(Pixels picture, PhotoRequest request, CancellationToken ct)
+    {
+        byte[]? alpha = null;
+        return request.Output switch
         {
-            PhotoOutput.Png => Png.Encode(picture, ct: ct),
-            PhotoOutput.Jpeg => JpegWriter.Encode(picture, request.Quality, fullChroma: request.Quality >= 90, ct),
-            PhotoOutput.WebPLossless => WebP.EncodeLossless(picture, ct),
-            _ => WebP.EncodeLossy(picture, request.Quality, ct),
+            PhotoOutput.Png => (Png.Encode(picture, ct: ct), null),
+            PhotoOutput.WebPLossless => (WebP.EncodeLossless(picture, ct), null),
+            PhotoOutput.Jpeg => Fitting(quality => JpegWriter.Encode(picture, quality, fullChroma: quality >= 90, ct), JpegWriter.Percent, request),
+            _ => Fitting(quality => WebP.EncodeLossy(picture, quality, ref alpha, ct), Vp8Writer.Step, request),
         };
-        return file is null
-            ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} cannot be saved as {request.Output}.")
-            : new PhotoResult.Done(file, request.Output, targetWidth, targetHeight, header);
+    }
+
+    /// <summary>
+    /// The file at the quality asked for, or, when that takes more bytes than allowed, at one as high as they let it be. When even the lowest does not help,
+    /// that file comes back, over the limit. Every try means saving the picture again, so the size is foreseen from those before: it falls evenly with the
+    /// step between the values that are kept, both on a scale of ratios.
+    /// </summary>
+    private static (byte[]? File, int Quality) Fitting(Func<int, byte[]?> save, Func<int, int> steps, PhotoRequest request)
+    {
+        const double Near = 0.98; // one step of quality changes the size by 1 to 4%, so what is this close to the limit stays
+        const int Foreseen = 5; // tries; then the rest is halved, for a picture that behaves unlike others
+        var (quality, file) = (request.Quality, save(request.Quality));
+        if (request.MaxOutputBytes is not { } most || file is null || file.Length <= most) return (file, quality);
+        var (fits, over) = (Math.Min(request.MinQuality, quality) - 1, quality);
+        (byte[]? File, int Quality) best = (file, quality);
+        var (step, size, slope) = (Step(quality), Math.Log(file.Length), -0.6);
+        for (var tries = 1; over - fits > 1; tries++)
+        {
+            var wanted = step + (Math.Log(most * (1 + Near) / 2) - size) / slope;
+            quality = over - 1;
+            if (tries > Foreseen) quality = (fits + over) / 2;
+            else while (quality > fits + 1 && Step(quality) < wanted) quality--;
+            file = save(quality);
+            if (file is null) return (null, quality);
+            var (step2, size2) = (Step(quality), Math.Log(file.Length));
+            if (step2 != step && (size2 - size) / (step2 - step) is < -0.1 and > -3 and var measured) slope = measured;
+            (step, size) = (step2, size2);
+            if (file.Length > most)
+            {
+                over = quality;
+                if (best.File!.Length > most) best = (file, quality);
+                continue;
+            }
+            best = (file, fits = quality);
+            if (file.Length >= most * Near) break;
+        }
+        return best;
+
+        double Step(int quality) => Math.Log(steps(quality) + 1);
+    }
+
+    /// <summary>The picture in the middle of a larger transparent one.</summary>
+    private static Pixels Pad(Pixels picture, int width, int height)
+    {
+        if (picture.Width == width && picture.Height == height) return picture;
+        var rgba = new byte[width * height * 4];
+        var (left, top) = ((width - picture.Width) / 2, (height - picture.Height) / 2);
+        for (var y = 0; y < picture.Height; y++)
+            picture.Rgba.AsSpan(y * picture.Width * 4, picture.Width * 4).CopyTo(rgba.AsSpan(((top + y) * width + left) * 4));
+        return new(width, height, rgba);
     }
 
     /// <summary>
@@ -85,7 +144,7 @@ internal static class Engine
     /// <summary>Which part of the photo is read and how big the result is. Never larger than the part itself.</summary>
     private static (Area Part, int Width, int Height) Plan(PhotoCrop crop, PhotoRequest request, int photoWidth, int photoHeight)
     {
-        if (request.Fit == PhotoFit.Inside)
+        if (request.Fit != PhotoFit.Cover)
         {
             var scale = Math.Min(1d, Math.Min((request.Width ?? crop.Width) / (double)crop.Width, (request.Height ?? crop.Height) / (double)crop.Height));
             return (new(crop.X, crop.Y, crop.Width, crop.Height), Side(crop.Width * scale), Side(crop.Height * scale));
@@ -113,7 +172,7 @@ internal static class Engine
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static Pixels Flatten(Pixels picture, PhotoColor background)
+    private static void Flatten(Pixels picture, PhotoColor background)
     {
         var rgba = picture.Rgba;
         for (var i = 0; i + 3 < rgba.Length; i += 4)
@@ -125,7 +184,6 @@ internal static class Engine
             rgba[i + 2] = Mix(rgba[i + 2], background.Blue, alpha);
             rgba[i + 3] = 255;
         }
-        return picture;
 
         static byte Mix(int over, int under, int alpha) => (byte)((over * alpha + under * (255 - alpha) + 127) / 255);
     }

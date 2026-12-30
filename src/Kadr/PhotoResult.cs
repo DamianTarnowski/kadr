@@ -23,6 +23,9 @@ public enum PhotoRejection
 
     /// <summary>The requested crop reaches outside this photo.</summary>
     CropOutside,
+
+    /// <summary>The result would take more than <see cref="PhotoRequest.MaxOutputBytes"/>.</summary>
+    OutputTooLarge,
 }
 
 /// <summary>
@@ -36,14 +39,17 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int width, int height, PhotoHeader source) =>
-            (Bytes, Output, Width, Height, Source) = (bytes, output, width, height, source);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoHeader source) =>
+            (Bytes, Output, Quality, Width, Height, Source) = (bytes, output, quality, width, height, source);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
 
         /// <summary>Its format.</summary>
         public PhotoOutput Output { get; }
+
+        /// <summary>The quality it was saved with, lower than the one asked for when <see cref="PhotoRequest.MaxOutputBytes"/> required it; null for a lossless file.</summary>
+        public int? Quality { get; }
 
         /// <summary>Width in pixels.</summary>
         public int Width { get; }

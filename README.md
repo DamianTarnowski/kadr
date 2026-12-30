@@ -17,6 +17,17 @@ if (result is PhotoResult.Done photo) await Save(photo.Bytes, photo.ContentType)
 else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}", no.Reason, no.Message);
 ```
 
+```csharp
+// The best quality that fits in 300 kB.
+new PhotoRequest { Width = 1920, MaxOutputBytes = 300_000 }
+
+// A square around a face.
+new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(0.7, 0.3) }
+
+// A product in a white frame.
+new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
+```
+
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
 - **A bad file is a result, not an exception.**

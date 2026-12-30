@@ -1,5 +1,13 @@
 # Changelog
 
+## Not released yet
+
+- `MaxOutputBytes`: a WebP or JPEG no larger than this many bytes, saved at the best quality between `MinQuality` and `Quality` that fits, or a rejection.
+- `PhotoFit.Pad`: the whole photo in a frame of exactly the requested size.
+- `Focus`: what `PhotoFit.Cover` keeps in view, instead of always the middle.
+- `PhotoResult.Done.Quality`: the quality the file was saved with.
+- `Background` now fills transparent areas in WebP and PNG as well, when it is set. By default they stay transparent, and white in a JPEG, as before.
+
 ## 0.1.0-preview.2 (2026-12-30)
 
 Faster, with less memory and smaller files. Nothing changes in the API.

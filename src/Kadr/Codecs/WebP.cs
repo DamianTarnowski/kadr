@@ -30,20 +30,38 @@ internal static class WebP
     public static byte[]? EncodeLossless(Pixels picture, CancellationToken ct = default) => Vp8LWriter.Encode(picture, ct) is { } body ? File(("VP8L", body)) : null;
 
     /// <summary>A lossy file, with its transparency kept exactly. Null when the format cannot hold it: a side too long, or far too many small blocks to describe.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static byte[]? EncodeLossy(Pixels picture, int quality, CancellationToken ct = default)
     {
+        byte[]? alpha = null;
+        return EncodeLossy(picture, quality, ref alpha, ct);
+    }
+
+    /// <summary>
+    /// The same for a picture that may be saved more than once. Its transparency does not depend on the quality, so the first file leaves it in
+    /// <paramref name="alpha"/> for the next ones: empty when there is none.
+    /// </summary>
+    [MethodImpl(Lanes.Hot)]
+    public static byte[]? EncodeLossy(Pixels picture, int quality, ref byte[]? alpha, CancellationToken ct)
+    {
         if (Vp8Writer.Encode(picture, quality, ct) is not { } body) return null;
-        var (width, height, rgba) = picture;
-        var pixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
-        if (pixels.IndexOfAnyExceptInRange(0xFF000000, uint.MaxValue) < 0) return File(("VP8 ", body));
-        var alpha = new uint[pixels.Length];
-        for (var i = 0; i < alpha.Length; i++) alpha[i] = 0xFF000000 | pixels[i] >> 24 << 8;
+        var (width, height, _) = picture;
+        alpha ??= Alpha(picture, ct);
+        if (alpha.Length == 0) return File(("VP8 ", body));
         var header = new byte[10];
         header[0] = HasAlpha;
         (header[4], header[5], header[6]) = ((byte)(width - 1), (byte)(width - 1 >> 8), 0);
         (header[7], header[8], header[9]) = ((byte)(height - 1), (byte)(height - 1 >> 8), 0);
-        return File(("VP8X", header), ("ALPH", [1, .. Vp8LWriter.Encode(alpha, width, height, colour: false, ct)]), ("VP8 ", body));
+        return File(("VP8X", header), ("ALPH", alpha), ("VP8 ", body));
+    }
+
+    [MethodImpl(Lanes.Hot)]
+    private static byte[] Alpha(Pixels picture, CancellationToken ct)
+    {
+        var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
+        if (pixels.IndexOfAnyExceptInRange(0xFF000000, uint.MaxValue) < 0) return [];
+        var alpha = new uint[pixels.Length];
+        for (var i = 0; i < alpha.Length; i++) alpha[i] = 0xFF000000 | pixels[i] >> 24 << 8;
+        return [1, .. Vp8LWriter.Encode(alpha, picture.Width, picture.Height, colour: false, ct)];
     }
 
     [MethodImpl(Lanes.Hot)]

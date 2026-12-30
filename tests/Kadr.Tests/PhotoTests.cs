@@ -160,6 +160,8 @@ public sealed class PhotoTests
         AssertNear(SKColors.White, white.GetPixel(20, 20));
         using var blue = SKBitmap.Decode(Done(Photo.Process(file, new() { Output = PhotoOutput.Jpeg, Background = new(0, 0, 200) })).Bytes);
         AssertNear(new(0, 0, 200), blue.GetPixel(20, 20));
+        using var filled = SKBitmap.Decode(Done(Photo.Process(file, new() { Output = PhotoOutput.Png, Background = new(0, 0, 200) })).Bytes);
+        Assert.Equal(new SKColor(0, 0, 200), filled.GetPixel(20, 20));
     }
 
     [Theory, MemberData(nameof(AllFormats))]
@@ -235,6 +237,11 @@ public sealed class PhotoTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Width = 0 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Quality = 101 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Cover, Width = 10 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Pad, Height = 10 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Pad, Width = 1 << 20, Height = 1 << 20 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { MaxOutputBytes = 0 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { MinQuality = 0 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { MinQuality = 101 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Crop = new(0, 0, 0, 5) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Focus = new(0.5, 1.01) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Focus = new(double.NaN, 0.5) }));
@@ -294,7 +301,8 @@ public sealed class PhotoTests
                 foreach (var fit in Enum.GetValues<PhotoFit>())
                 {
                     var small = Codecs.Png.Decode(Done(Photo.Process(file, new() { Crop = new(x, y, 40, 40), Width = side, Height = Math.Max(1, side / 2), Fit = fit, Output = PhotoOutput.Png })).Bytes)!;
-                    Assert.All(small.Rgba.Chunk(4), pixel => Assert.Equal(small.Rgba[..4], pixel));
+                    var seen = small.Rgba.Chunk(4).Where(pixel => fit != PhotoFit.Pad || pixel[3] > 0).ToArray(); // its frame is transparent
+                    Assert.All(seen, pixel => Assert.Equal(seen[0], pixel));
                 }
     }
 
@@ -339,6 +347,85 @@ public sealed class PhotoTests
         var part = Same with { Width = 50, Height = 100, Fit = PhotoFit.Cover, Crop = new(110, 0, 150, 100) };
         Assert.Equal(Done(Photo.Process(wide, part with { Crop = new(Math.Clamp((int)(x * 300) - 25, 110, 210), 0, 50, 100) })).Bytes, Done(Photo.Process(wide, part with { Focus = new(x, y) })).Bytes);
         Assert.Equal(Done(Photo.Process(wide, Same)).Bytes, Done(Photo.Process(wide, Same with { Focus = new(x, y) })).Bytes);
+    }
+
+    [Theory]
+    [InlineData(PhotoOutput.WebP, 95, false)]
+    [InlineData(PhotoOutput.WebP, 80, true)]
+    [InlineData(PhotoOutput.Jpeg, 95, false)]
+    [InlineData(PhotoOutput.Jpeg, 80, false)]
+    public void A_result_fits_in_the_bytes_allowed_at_the_best_quality_they_give(PhotoOutput output, int quality, bool clear)
+    {
+        using var picture = Samples.Rough(200, 150);
+        for (var x = 0; clear && x < 200; x++) for (var y = 0; y < 150; y++) picture.SetPixel(x, y, picture.GetPixel(x, y).WithAlpha((byte)Math.Min(255, x * 2)));
+        var file = Samples.Encode(picture, SKEncodedImageFormat.Png);
+        var request = new PhotoRequest { Output = output, Quality = quality };
+        var free = Done(Photo.Process(file, request));
+        Assert.Equal(quality, free.Quality);
+        foreach (var enough in new[] { free.Bytes.Length, int.MaxValue })
+            Assert.Equal(free.Bytes, Done(Photo.Process(file, request with { MaxOutputBytes = enough })).Bytes);
+        foreach (var goal in new[] { quality - 1, 70, 41, 40 })
+        {
+            var most = Done(Photo.Process(file, request with { Quality = goal })).Bytes.Length;
+            if (most >= free.Bytes.Length) continue;
+            var done = Done(Photo.Process(file, request with { MaxOutputBytes = most }));
+            Assert.InRange(done.Bytes.Length, most * 0.9, most);
+            Assert.InRange(done.Quality!.Value, Math.Max(40, goal - 3), quality - 1);
+            Assert.Equal(Done(Photo.Process(file, request with { Quality = done.Quality.Value })).Bytes, done.Bytes);
+        }
+        var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, request with { MaxOutputBytes = 50 }));
+        Assert.Equal(PhotoRejection.OutputTooLarge, no.Reason);
+        Assert.Contains("quality 40", no.Message);
+        // Below the lowest quality nothing else is tried.
+        var low = request with { Quality = 20 };
+        var small = Done(Photo.Process(file, low)).Bytes.Length;
+        Assert.Equal(20, Done(Photo.Process(file, low with { MaxOutputBytes = small })).Quality);
+        Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(file, low with { MaxOutputBytes = small - 1 })));
+    }
+
+    [Theory, InlineData(PhotoOutput.Png), InlineData(PhotoOutput.WebPLossless)]
+    public void A_lossless_result_fits_or_not(PhotoOutput output)
+    {
+        var file = Samples.File(PhotoFormat.Png);
+        var free = Done(Photo.Process(file, new() { Output = output }));
+        Assert.Null(free.Quality);
+        Assert.Equal(free.Bytes, Done(Photo.Process(file, new() { Output = output, MaxOutputBytes = free.Bytes.Length })).Bytes);
+        Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(file, new() { Output = output, MaxOutputBytes = free.Bytes.Length - 1 })));
+    }
+
+    [Theory]
+    [InlineData(120, 60, 50, 50, 0, 12, 50, 25)] // wide: above and below
+    [InlineData(60, 120, 50, 51, 12, 0, 26, 51)] // tall: at the sides, and a pixel that cannot be halved goes to the right
+    [InlineData(20, 10, 50, 40, 15, 15, 20, 10)] // small: all around, not enlarged
+    public void Pad_puts_the_whole_photo_in_the_middle_of_a_frame(int width, int height, int frameWidth, int frameHeight, int left, int top, int across, int down)
+    {
+        using var red = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        red.Erase(new SKColor(200, 0, 0));
+        var file = Samples.Encode(red, SKEncodedImageFormat.Png);
+        var request = Same with { Width = frameWidth, Height = frameHeight, Fit = PhotoFit.Pad };
+        foreach (var (output, background, around) in new (PhotoOutput, PhotoColor?, SKColor)[]
+        {
+            (PhotoOutput.Png, null, SKColor.Empty), (PhotoOutput.Png, new(0, 0, 200), new(0, 0, 200)), (PhotoOutput.WebP, null, SKColor.Empty),
+            (PhotoOutput.WebPLossless, PhotoColor.White, SKColors.White), (PhotoOutput.Jpeg, null, SKColors.White), (PhotoOutput.Jpeg, new(0, 0, 200), new(0, 0, 200)),
+        })
+        {
+            var done = Done(Photo.Process(file, request with { Output = output, Background = background, Quality = 95 }));
+            Assert.Equal((frameWidth, frameHeight), (done.Width, done.Height));
+            using var seen = SKBitmap.Decode(done.Bytes);
+            Assert.Equal((frameWidth, frameHeight), (seen.Width, seen.Height));
+            var exact = output is PhotoOutput.Png or PhotoOutput.WebPLossless;
+            for (var y = 0; y < frameHeight; y++)
+                for (var x = 0; x < frameWidth; x++)
+                {
+                    var inside = x >= left && x < left + across && y >= top && y < top + down;
+                    if (exact) Assert.Equal(inside ? new SKColor(200, 0, 0) : around, seen.GetPixel(x, y));
+                    else if (output == PhotoOutput.WebP) Assert.Equal(inside ? 255 : 0, seen.GetPixel(x, y).Alpha);
+                }
+            if (output == PhotoOutput.Jpeg) AssertNear(around, seen.GetPixel(0, 0));
+        }
+        // In its own shape the photo fills the frame, and then this is an ordinary resize.
+        var own = Same with { Width = width / 2, Height = height / 2 };
+        Assert.Equal(Done(Photo.Process(file, own)).Bytes, Done(Photo.Process(file, own with { Fit = PhotoFit.Pad })).Bytes);
     }
 
     [Fact]

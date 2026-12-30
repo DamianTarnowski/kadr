@@ -57,7 +57,7 @@ public enum PhotoOutput
     WebPLossless,
 }
 
-/// <summary>How the photo meets the requested size. Neither way enlarges it.</summary>
+/// <summary>How the photo meets the requested size. None of the ways enlarges it.</summary>
 public enum PhotoFit
 {
     /// <summary>The whole photo, inside the requested size.</summary>
@@ -65,6 +65,9 @@ public enum PhotoFit
 
     /// <summary>The requested proportions, with the rest cut off. The middle of the photo is kept, or what <see cref="PhotoRequest.Focus"/> points at.</summary>
     Cover,
+
+    /// <summary>The whole photo in the middle of a frame that has exactly the requested size, so that photos of different shapes line up. See <see cref="PhotoRequest.Background"/>.</summary>
+    Pad,
 }
 
 /// <summary>Part of the photo to keep, in pixels of the photo as people see it (after EXIF orientation).</summary>
@@ -73,7 +76,7 @@ public readonly record struct PhotoCrop(int X, int Y, int Width, int Height);
 /// <summary>A place in the photo as people see it (after EXIF orientation), from 0, 0 in the upper left corner to 1, 1 in the lower right one.</summary>
 public readonly record struct PhotoPoint(double X, double Y);
 
-/// <summary>Colour placed under transparent areas when the output has no transparency.</summary>
+/// <summary>A colour in sRGB.</summary>
 public readonly record struct PhotoColor(byte Red, byte Green, byte Blue)
 {
     /// <summary>White.</summary>
@@ -97,7 +100,7 @@ public sealed record PhotoRequest
 
     /// <summary>
     /// What <see cref="PhotoFit.Cover"/> brings as near the middle of the result as the edges allow, for example a face; null is the middle of what
-    /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. <see cref="PhotoFit.Inside"/> cuts nothing off and does not use it.
+    /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. <see cref="PhotoFit.Inside"/> and <see cref="PhotoFit.Pad"/> cut nothing off and do not use it.
     /// </summary>
     public PhotoPoint? Focus { get; init; }
 
@@ -107,8 +110,18 @@ public sealed record PhotoRequest
     /// <summary>Quality from 1 to 100 for WebP and JPEG, which keeps colour at full resolution from 90 up. Any value in that range gives the same lossless file.</summary>
     public int Quality { get; init; } = 80;
 
-    /// <summary>Background for JPEG, which has no transparency.</summary>
-    public PhotoColor Background { get; init; } = PhotoColor.White;
+    /// <summary>
+    /// Most bytes the result may take; null for no limit. A WebP or JPEG that is larger is saved again at a lower quality, but no lower than
+    /// <see cref="MinQuality"/>, until it fits, usually two to four times.
+    /// The size in pixels stays. When it cannot be done, and for a lossless file that is too large, the answer is <see cref="PhotoRejection.OutputTooLarge"/>.
+    /// </summary>
+    public int? MaxOutputBytes { get; init; }
+
+    /// <summary>The lowest quality that <see cref="MaxOutputBytes"/> may lead to. Not used when <see cref="Quality"/> is lower.</summary>
+    public int MinQuality { get; init; } = 40;
+
+    /// <summary>Colour under the transparent areas of the photo and around it in <see cref="PhotoFit.Pad"/>. Null leaves both transparent, and white in a JPEG.</summary>
+    public PhotoColor? Background { get; init; }
 
     internal void Validate()
     {
@@ -118,8 +131,13 @@ public sealed record PhotoRequest
         if (!Enum.IsDefined(Output)) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
         ArgumentOutOfRangeException.ThrowIfLessThan(Quality, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Quality, 100);
-        if (Fit == PhotoFit.Cover && (Width is null || Height is null))
-            throw new ArgumentException("Cover needs both Width and Height.");
+        ArgumentOutOfRangeException.ThrowIfLessThan(MinQuality, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MinQuality, 100);
+        if (MaxOutputBytes is { } most) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(most, nameof(MaxOutputBytes));
+        if (Fit != PhotoFit.Inside && (Width is null || Height is null))
+            throw new ArgumentException($"{Fit} needs both Width and Height.");
+        if (Fit == PhotoFit.Pad && (long)Width!.Value * Height!.Value > Array.MaxLength / 4)
+            throw new ArgumentException("Pad was asked for a frame larger than a picture can be.");
         if (Crop is { } crop && (crop.X < 0 || crop.Y < 0 || crop.Width <= 0 || crop.Height <= 0))
             throw new ArgumentException("Crop must have a positive size and start inside the photo.");
         if (Focus is { } focus && !(focus is { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))

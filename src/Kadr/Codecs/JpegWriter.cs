@@ -86,10 +86,13 @@ internal static class JpegWriter
         return file.ToArray();
     }
 
+    /// <summary>By how much a quality multiplies the steps of the example tables.</summary>
+    public static int Percent(int quality) => quality < 50 ? 5000 / Math.Max(quality, 1) : 200 - 2 * quality;
+
     [MethodImpl(Lanes.Hot)]
     private static byte[] Scale(ReadOnlySpan<byte> table, int quality)
     {
-        var percent = quality < 50 ? 5000 / Math.Max(quality, 1) : 200 - 2 * quality;
+        var percent = Percent(quality);
         var scaled = new byte[64];
         for (var i = 0; i < 64; i++) scaled[i] = (byte)Math.Clamp((table[i] * percent + 50) / 100, 1, 255);
         return scaled;
