@@ -5,25 +5,36 @@ namespace Kadr;
 /// <summary>What an uploaded file may be. Checked before any decoder sees it.</summary>
 public sealed record PhotoLimits
 {
+    private const int MostSide = 65_535;
+
+    // Written out, so that a format added one day is not let in by programs that never heard of it.
+    private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp];
+
     /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all five formats.</summary>
     public static PhotoLimits Default { get; } = new();
 
     /// <summary>Largest accepted file.</summary>
     public int MaxBytes { get; init; } = 30 * 1024 * 1024;
 
-    /// <summary>Longest accepted side.</summary>
+    /// <summary>Longest accepted side, at most 65,535.</summary>
     public int MaxSide { get; init; } = 16_384;
 
-    /// <summary>Most accepted pixels. Decoding takes 4 bytes a pixel, so the default allows about 256 MB for one photo. The highest possible value is about 536 million.</summary>
+    /// <summary>
+    /// Most accepted pixels, at most about 536 million. The picture takes 4 bytes a pixel, so about 256 MB at the default. A progressive JPEG or a GIF of that
+    /// size takes about twice as much to read, and saving a result as large as the original three times as much, or far more as lossless WebP. Lower the limit
+    /// where many photos are processed at once.
+    /// </summary>
     public long MaxPixels { get; init; } = 64_000_000;
 
     /// <summary>Accepted formats.</summary>
-    public IReadOnlySet<PhotoFormat> Formats { get; init; } = Enum.GetValues<PhotoFormat>().ToFrozenSet();
+    public IReadOnlySet<PhotoFormat> Formats { get; init; } = All;
 
     internal void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxBytes);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxBytes, Array.MaxLength);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSide);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxSide, MostSide);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPixels);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPixels, Array.MaxLength / 4, nameof(MaxPixels)); // one array holds the whole picture
         ArgumentNullException.ThrowIfNull(Formats);
@@ -33,7 +44,7 @@ public sealed record PhotoLimits
 /// <summary>Format of the saved photo.</summary>
 public enum PhotoOutput
 {
-    /// <summary>Lossy WebP, the smallest for photos.</summary>
+    /// <summary>Lossy WebP, the smallest for photos. At most 16,383 pixels a side, one less than <see cref="PhotoLimits.MaxSide"/> lets in by default.</summary>
     WebP,
 
     /// <summary>JPEG, without transparency.</summary>
@@ -42,7 +53,7 @@ public enum PhotoOutput
     /// <summary>PNG, lossless.</summary>
     Png,
 
-    /// <summary>Lossless WebP, usually smaller than PNG. The choice for screenshots, drawings and scanned text.</summary>
+    /// <summary>Lossless WebP, usually smaller than PNG. The choice for screenshots, drawings and scanned text. Slow for a large photo, so ask for a smaller size as well.</summary>
     WebPLossless,
 }
 
@@ -66,7 +77,7 @@ public readonly record struct PhotoColor(byte Red, byte Green, byte Blue)
     public static PhotoColor White { get; } = new(255, 255, 255);
 }
 
-/// <summary>What to make of the photo. EXIF orientation is always applied and metadata is always removed.</summary>
+/// <summary>What to make of the photo. EXIF orientation is always applied, and metadata and colours hidden under full transparency are always removed.</summary>
 public sealed record PhotoRequest
 {
     /// <summary>Largest width of the result; null keeps it free.</summary>

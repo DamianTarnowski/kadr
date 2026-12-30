@@ -8,22 +8,25 @@ public static class Photo
     private const int HeaderBytes = 64; // enough to recognise every format and to size all of them except JPEG
 
     /// <summary>Checks the file against the limits, then orients, crops, resizes and encodes it.</summary>
-    /// <exception cref="ArgumentException">The request itself makes no sense. A bad file never throws.</exception>
-    public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoRequest request, PhotoLimits? limits = null, CancellationToken ct = default)
+    /// <exception cref="ArgumentException">The request or the limits make no sense. A bad file never throws.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         request.Validate();
-        ct.ThrowIfCancellationRequested();
+        cancellationToken.ThrowIfCancellationRequested();
         limits ??= PhotoLimits.Default;
         limits.Validate();
-        return Check(data, limits, out var header) ?? Engine.Process(data, header, request, ct);
+        return Check(data, limits, out var header) ?? Engine.Process(data, header, request, cancellationToken);
     }
 
     /// <summary>
     /// Reads the stream, but never more than one byte over <see cref="PhotoLimits.MaxBytes"/>, and processes the photo. Decoding is CPU work done on the
     /// thread that finished reading; the caller decides how many photos run at once.
     /// </summary>
-    public static async Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken ct = default)
+    /// <exception cref="ArgumentException">The request or the limits make no sense. A bad file never throws, but the stream may.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public static async Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentNullException.ThrowIfNull(request);
@@ -39,7 +42,7 @@ public static class Photo
             int read;
             long look = HeaderBytes; // a JPEG may hide its size behind a long EXIF, so look again each time the data has doubled
             // One byte over the limit is enough to know, so no more is asked for.
-            while ((read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, limits.MaxBytes + 1L - buffer.Length)), ct).ConfigureAwait(false)) > 0)
+            while ((read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, limits.MaxBytes + 1L - buffer.Length)), cancellationToken).ConfigureAwait(false)) > 0)
             {
                 if (buffer.Length + read > limits.MaxBytes) return TooManyBytes(limits);
                 buffer.Write(chunk, 0, read);
@@ -52,7 +55,7 @@ public static class Photo
         {
             ArrayPool<byte>.Shared.Return(chunk);
         }
-        return Process(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), request, limits, ct);
+        return Process(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), request, limits, cancellationToken);
     }
 
     private static PhotoResult.Rejected? Check(ReadOnlySpan<byte> data, PhotoLimits limits, out PhotoHeader header)

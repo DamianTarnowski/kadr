@@ -32,8 +32,84 @@ public sealed class LimitTests
         }
         Assert.True(PhotoHeader.TryRead(file, out var header) && header.Pixels == 64_000_000);
         var before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small, ct: TestContext.Current.CancellationToken)).Reason);
+        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small, cancellationToken: TestContext.Current.CancellationToken)).Reason);
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1_000_000);
+    }
+
+    [Fact]
+    public void Code_tables_of_a_lossless_webp_have_their_own_limit()
+    {
+        // 65,536 sets of codes, each about 2,600 entries long. Together they would take 700 MB.
+        var bits = new BitWriter();
+        const int Side = 4096;
+        bits.Put(0x2F, 8); bits.Put(Side - 1, 14); bits.Put(Side - 1, 14); bits.Put(0, 4);
+        bits.Put(0, 1);                                                // no transforms
+        bits.Put(1, 1); bits.Put(11, 4);                               // the largest memory of colours
+        bits.Put(1, 1); bits.Put(4 - 2, 3);                            // a set for every block of 16×16
+        bits.Put(0, 1);
+        foreach (var green in new[] { true, false })                   // numbers of the sets, eight plain bits in green and in red
+        {
+            bits.Codes((16, 1), (18, 1));
+            for (var i = 0; i < 43; i++) { bits.Put(0, 1); bits.Put(i < 42 ? 3 : 1, 2); }
+            if (green) { bits.Put(1, 1); bits.Put(24 - 11, 7); }
+        }
+        for (var i = 0; i < 3; i++) bits.Put(1, 4);                    // blue, alpha and distance: always zero
+        for (var i = 0; i < 65_536; i++) { bits.Reversed(i & 255); bits.Reversed(i >> 8); }
+        for (var set = 0; set < 30_000; set++)
+        {
+            bits.Codes((16, 1), (11, 2), (12, 2));
+            bits.Put(0b01, 2);
+            for (var i = 0; i < 295; i++) { bits.Put(0, 1); bits.Put(i < 294 ? 3 : 0, 2); }
+            bits.Put(0b11, 2);
+            for (var i = 0; i < 93; i++) { bits.Put(0, 1); bits.Put(3, 2); }
+            bits.Put(0b11, 2);
+            for (var i = 0; i < 4; i++) bits.Put(1, 4);
+        }
+        var body = bits.Bytes.ToArray();
+        byte[] file = [.. "RIFF"u8, .. BitConverter.GetBytes(body.Length + 12), .. "WEBPVP8L"u8, .. BitConverter.GetBytes(body.Length), .. body, 0];
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small, cancellationToken: TestContext.Current.CancellationToken)).Reason);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 100_000_000, 260_000_000); // 64 MB of it is the picture
+    }
+
+    private sealed class BitWriter
+    {
+        private static readonly int[] Order = [17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+        private int _bits, _count;
+
+        public List<byte> Bytes { get; } = [];
+
+        public void Put(int value, int count)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                _bits |= (value >> i & 1) << _count;
+                if (++_count < 8) continue;
+                Bytes.Add((byte)_bits);
+                (_bits, _count) = (0, 0);
+            }
+        }
+
+        public void Reversed(int value) { for (var i = 7; i >= 0; i--) Put(value >> i, 1); }
+
+        /// <summary>The code in which lengths of the next code are written.</summary>
+        public void Codes(params (int Symbol, int Length)[] used)
+        {
+            Put(0, 1);
+            Put(15, 4);
+            foreach (var symbol in Order) Put(used.FirstOrDefault(u => u.Symbol == symbol && u.Length > 0).Length, 3);
+            Put(0, 1);
+        }
+    }
+
+    [Fact]
+    public void Limits_themselves_have_limits()
+    {
+        var file = Samples.File(PhotoFormat.Png);
+        foreach (var limits in new PhotoLimits[] { new() { MaxSide = 65_536 }, new() { MaxBytes = int.MaxValue }, new() { MaxPixels = long.MaxValue }, new() { MaxSide = 0 } })
+            Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Small, limits));
+        Assert.Equal(new PhotoLimits(), PhotoLimits.Default);
+        Assert.Equal(Enum.GetValues<PhotoFormat>().Length, PhotoLimits.Default.Formats.Count);
     }
 
     [Fact]
@@ -44,7 +120,7 @@ public sealed class LimitTests
         BinaryPrimitives.WriteUInt16BigEndian(file.AsSpan(frame + 5), 60_000);
         BinaryPrimitives.WriteUInt16BigEndian(file.AsSpan(frame + 7), 60_000);
         using var slow = new Trickle([.. file, .. new byte[5_000_000]]);
-        var result = await Photo.ProcessAsync(slow, Small, ct: TestContext.Current.CancellationToken);
+        var result = await Photo.ProcessAsync(slow, Small, cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(result).Reason);
         Assert.InRange(slow.Given, 12_000, 40_000);
     }

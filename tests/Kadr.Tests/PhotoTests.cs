@@ -213,11 +213,11 @@ public sealed class PhotoTests
         foreach (var (file, reason) in new[] { (new byte[5_000_000], PhotoRejection.UnknownFormat), (bomb, PhotoRejection.TooLarge) })
         {
             using var stream = new MemoryStream(file);
-            Assert.Equal(reason, Rejected(await Photo.ProcessAsync(stream, Same, ct: ct)));
+            Assert.Equal(reason, Rejected(await Photo.ProcessAsync(stream, Same, cancellationToken: ct)));
             Assert.True(stream.Position < 200_000); // one read
         }
         using var good = new MemoryStream(Samples.File(PhotoFormat.WebP));
-        Done(await Photo.ProcessAsync(good, Same, ct: ct));
+        Done(await Photo.ProcessAsync(good, Same, cancellationToken: ct));
     }
 
     [Fact]

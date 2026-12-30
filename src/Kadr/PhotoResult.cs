@@ -25,19 +25,35 @@ public enum PhotoRejection
     CropOutside,
 }
 
-/// <summary>A finished photo or the reason there is none. A bad file is an ordinary outcome here, not an exception.</summary>
-public abstract record PhotoResult
+/// <summary>
+/// A finished photo, <see cref="Done"/>, or the reason there is none, <see cref="Rejected"/>. There is no third kind. A bad file is an ordinary outcome
+/// here, not an exception.
+/// </summary>
+public abstract class PhotoResult
 {
     private PhotoResult() { }
 
     /// <summary>The finished photo.</summary>
-    /// <param name="Bytes">The encoded file, without metadata.</param>
-    /// <param name="Output">Its format.</param>
-    /// <param name="Width">Width in pixels.</param>
-    /// <param name="Height">Height in pixels.</param>
-    /// <param name="Source">What came in.</param>
-    public sealed record Done(byte[] Bytes, PhotoOutput Output, int Width, int Height, PhotoHeader Source) : PhotoResult
+    public sealed class Done : PhotoResult
     {
+        internal Done(byte[] bytes, PhotoOutput output, int width, int height, PhotoHeader source) =>
+            (Bytes, Output, Width, Height, Source) = (bytes, output, width, height, source);
+
+        /// <summary>The encoded file, without metadata.</summary>
+        public byte[] Bytes { get; }
+
+        /// <summary>Its format.</summary>
+        public PhotoOutput Output { get; }
+
+        /// <summary>Width in pixels.</summary>
+        public int Width { get; }
+
+        /// <summary>Height in pixels.</summary>
+        public int Height { get; }
+
+        /// <summary>What came in.</summary>
+        public PhotoHeader Source { get; }
+
         /// <summary>Content type to store and serve the file with.</summary>
         public string ContentType => Output switch
         {
@@ -45,10 +61,23 @@ public abstract record PhotoResult
             PhotoOutput.Png => "image/png",
             _ => "image/webp",
         };
+
+        /// <summary>Format and size, for the log.</summary>
+        public override string ToString() => $"{Output} {Width}×{Height}, {Bytes.Length} bytes";
     }
 
     /// <summary>The file was turned away.</summary>
-    /// <param name="Reason">Why, for the program.</param>
-    /// <param name="Message">Why, for the log.</param>
-    public sealed record Rejected(PhotoRejection Reason, string Message) : PhotoResult;
+    public sealed class Rejected : PhotoResult
+    {
+        internal Rejected(PhotoRejection reason, string message) => (Reason, Message) = (reason, message);
+
+        /// <summary>Why, for the program.</summary>
+        public PhotoRejection Reason { get; }
+
+        /// <summary>Why, for the log.</summary>
+        public string Message { get; }
+
+        /// <summary>The reason and the message, for the log.</summary>
+        public override string ToString() => $"{Reason}: {Message}";
+    }
 }

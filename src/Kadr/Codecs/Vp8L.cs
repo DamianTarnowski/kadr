@@ -11,6 +11,7 @@ internal static class Vp8L
     private const int Root = 8;          // bits looked up at once
     private const int Literals = 256, Lengths = 24, Distances = 40;
     private const uint Black = 0xFF000000;
+    private const int MostEntries = 16_000_000; // 64 MB of code tables, more than the slowest setting of libwebp can ask for
 
     private enum Step { Predict, Colour, Green, Palette }
 
@@ -111,7 +112,7 @@ internal static class Vp8L
         for (var i = 0; i < blocks.Length; i++) blocks[i] = (uint)numbers[blocks[i]];
         var groups = new Group[kept];
         // A few bits can describe a full table, so the tables may take only so much memory for every pixel.
-        if (!ReadGroups(ref bits, numbers, groups, cacheBits, 1_000_000 + pixels.Length * 4L, out var tables, ct)) return false;
+        if (!ReadGroups(ref bits, numbers, groups, cacheBits, (int)Math.Min(MostEntries, 1_000_000 + pixels.Length * 4L), out var tables, ct)) return false;
 
         var cache = cacheBits > 0 ? new uint[1 << cacheBits] : [];
         var hash = 32 - cacheBits;
@@ -187,7 +188,7 @@ internal static class Vp8L
         else for (var i = at; i < at + length; i++) pixels[i] = pixels[i - distance];
     }
 
-    private static bool ReadGroups(ref Bits bits, int[] numbers, Group[] groups, int cacheBits, long mostEntries, out uint[] tables, CancellationToken ct)
+    private static bool ReadGroups(ref Bits bits, int[] numbers, Group[] groups, int cacheBits, int mostEntries, out uint[] tables, CancellationToken ct)
     {
         // Room for the largest possible table is kept ahead of every code.
         const int Spare = (1 << Root) + (1 << Root) * (1 << 15 - Root);
@@ -203,7 +204,8 @@ internal static class Vp8L
             {
                 var own = kind switch { 0 => lengths, 4 => lengths[..Distances], _ => lengths[..Literals] };
                 if (!ReadLengths(ref bits, own)) return false;
-                if (tables.Length - end < Spare) Array.Resize(ref tables, tables.Length * 2);
+                if (end > mostEntries) return false;
+                if (tables.Length - end < Spare) Array.Resize(ref tables, Math.Min(tables.Length * 2, mostEntries + Spare));
                 var (size, mask) = Build(own, tables.AsSpan(end), Root);
                 if (size == 0) return false;
                 var code = new Code(end, mask);
@@ -218,7 +220,6 @@ internal static class Vp8L
                 end += size;
             }
             if (number < 0) { end = start; continue; }
-            if (end > mostEntries) return false;
             if (group.Red.Mask == 0 && group.Blue.Mask == 0 && group.Alpha.Mask == 0)
                 (group.OnlyGreen, group.Rest) = (true, (tables[group.Alpha.Start] >> 8) << 24 | (tables[group.Red.Start] >> 8) << 16 | tables[group.Blue.Start] >> 8);
             groups[number] = group;

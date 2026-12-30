@@ -29,10 +29,10 @@ public sealed class WholeWayTests
         foreach (var output in Enum.GetValues<PhotoOutput>())
         {
             var request = new PhotoRequest { Width = 20, Output = output };
-            var expected = Done(Photo.Process(plain, request, ct: TestContext.Current.CancellationToken));
-            Assert.Equal(expected, Done(Photo.Process(file, request, ct: TestContext.Current.CancellationToken)));
+            var expected = Done(Photo.Process(plain, request, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal(expected, Done(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken)));
             using var stream = new MemoryStream(file);
-            Assert.Equal(expected, Done(await Photo.ProcessAsync(stream, request, ct: TestContext.Current.CancellationToken)));
+            Assert.Equal(expected, Done(await Photo.ProcessAsync(stream, request, cancellationToken: TestContext.Current.CancellationToken)));
         }
     }
 
@@ -44,8 +44,46 @@ public sealed class WholeWayTests
         var data = file.AsSpan().IndexOf("IDAT"u8) + 4;
         (file[data], file[data + 1]) = (0x78, 0x20);
         PngTests.FixChecksums(file);
-        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new() { Width = 20 }, ct: TestContext.Current.CancellationToken)).Reason);
+        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new() { Width = 20 }, cancellationToken: TestContext.Current.CancellationToken)).Reason);
     }
+
+    [Theory, InlineData(100, 50), InlineData(50, 100), InlineData(100, 100), InlineData(13, 13)]
+    public void A_jpeg_hidden_in_another_is_not_shown(int width, int height)
+    {
+        // FF 00 is no marker. A reader that skips it as a segment sees one photo, a reader that looks for the next marker sees the other.
+        byte[] outer = Samples.File(PhotoFormat.Jpeg, 100, 100), inner = Samples.File(PhotoFormat.Jpeg, width, height);
+        var length = inner.Length - 2 + 2;
+        byte[] file = [0xFF, 0xD8, 0xFF, 0x00, (byte)(length >> 8), (byte)length, .. inner.AsSpan(2), .. outer.AsSpan(2)];
+        Assert.False(PhotoHeader.TryRead(file, out _));
+        foreach (var request in new PhotoRequest[] { new(), new() { Width = 8 }, new() { Crop = new(0, 99, 1, 1) } })
+            Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken)).Reason);
+    }
+
+    [Theory, InlineData(PhotoOutput.Png), InlineData(PhotoOutput.WebPLossless), InlineData(PhotoOutput.WebP)]
+    public void Colours_that_were_made_transparent_do_not_come_back(PhotoOutput output)
+    {
+        var secret = new byte[48 * 48 * 4];
+        for (var i = 0; i < secret.Length; i += 4)
+        {
+            var hidden = i / 4 % 48 < 24;
+            (secret[i], secret[i + 1], secret[i + 2], secret[i + 3]) = hidden ? ((byte)(i * 7), (byte)(i * 13), (byte)200, (byte)0) : ((byte)90, (byte)90, (byte)90, (byte)255);
+        }
+        var file = Png.Encode(new(48, 48, secret), ct: TestContext.Current.CancellationToken);
+        Assert.Equal(secret, Png.Decode(file)!.Rgba);
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, new() { Output = output }, cancellationToken: TestContext.Current.CancellationToken));
+        var back = output == PhotoOutput.Png ? Png.Decode(done.Bytes)! : WebP.Decode(done.Bytes)!;
+        for (var i = 0; i < secret.Length; i += 4)
+        {
+            Assert.Equal(secret[i + 3], back.Rgba[i + 3]);
+            if (secret[i + 3] != 0) continue;
+            if (output != PhotoOutput.WebP) Assert.Equal([0, 0, 0], back.Rgba.AsSpan(i, 3).ToArray());
+            else Assert.All(back.Rgba.AsSpan(i, 3).ToArray(), value => Assert.InRange(value, 80, 100)); // the colour of its visible neighbours
+        }
+    }
+
+    [Fact]
+    public void Nobody_else_can_make_a_third_kind_of_result() =>
+        Assert.All(typeof(PhotoResult).GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic), c => Assert.True(c.IsPrivate));
 
     [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP)]
     public void Garbage_in_place_of_a_profile_changes_nothing(PhotoFormat format)
@@ -62,7 +100,7 @@ public sealed class WholeWayTests
         }
         Assert.Same(Colour.Unknown, Colour.Of(file, format));
         var request = new PhotoRequest { Width = 20 };
-        Assert.Equal(Done(Photo.Process(plain, request, ct: TestContext.Current.CancellationToken)), Done(Photo.Process(file, request, ct: TestContext.Current.CancellationToken)));
+        Assert.Equal(Done(Photo.Process(plain, request, cancellationToken: TestContext.Current.CancellationToken)), Done(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken)));
     }
 
     /// <summary>Damage anywhere, above all in what describes the photo, and every kind of request. KADR_FUZZ is the number of seconds for a long run.</summary>

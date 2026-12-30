@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Kadr.Codecs;
 
 namespace Kadr;
@@ -33,7 +34,8 @@ internal static class Engine
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
             _ => null,
         };
-        if (picture is null) return new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
+        // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
+        if (picture is null || Shrunk(header, picture) is not { } shrunk) return new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
         ct.ThrowIfCancellationRequested();
 
         if (colour is { LevelsFromSrgb: > 2 })
@@ -43,13 +45,13 @@ internal static class Engine
             colour = null;
         }
 
-        var shrunk = Shrunk(header, picture);
         var stored = Turn.Back(part, orientation, header.Width, header.Height).Scale(shrunk);
         var (across, down) = orientation >= 5 ? (targetHeight, targetWidth) : (targetWidth, targetHeight);
         picture = Resizer.Resize(picture, stored, header.Width * shrunk, header.Height * shrunk, across, down, ct);
         colour?.Apply(picture, ct); // on fewer pixels than before the resize
         picture = Turn.Upright(picture, orientation);
         if (request.Output == PhotoOutput.Jpeg) picture = Flatten(picture, request.Background);
+        else Erase(picture);
         ct.ThrowIfCancellationRequested();
 
         var file = request.Output switch
@@ -68,11 +70,11 @@ internal static class Engine
     /// By how much a decoder has shrunk the photo. It works in eighths and rounds sides up, so 97 pixels become 13 at 1/8, and the sizes alone would put
     /// everything in a slightly wrong place.
     /// </summary>
-    private static double Shrunk(PhotoHeader header, Pixels picture)
+    private static double? Shrunk(PhotoHeader header, Pixels picture)
     {
-        foreach (var eighths in (ReadOnlySpan<int>)[8, 4, 2, 1])
+        foreach (var eighths in header.Format == PhotoFormat.Jpeg ? (ReadOnlySpan<int>)[8, 4, 2, 1] : [8])
             if ((header.Width * eighths + 7) / 8 == picture.Width && (header.Height * eighths + 7) / 8 == picture.Height) return eighths / 8d;
-        return (double)picture.Width / header.Width;
+        return null;
     }
 
     /// <summary>Which part of the photo is read and how big the result is. Never larger than the part itself.</summary>
@@ -90,6 +92,13 @@ internal static class Engine
         return (new(crop.X + (crop.Width - width) / 2, crop.Y + (crop.Height - height) / 2, width, height), Side(width * shrink), Side(height * shrink));
 
         static int Side(double value) => Math.Max(1, (int)Math.Round(value));
+    }
+
+    /// <summary>What was made transparent has usually been removed on purpose, but its colours are still in the file. They do not go into ours.</summary>
+    private static void Erase(Pixels picture)
+    {
+        var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
+        for (var i = pixels.IndexOfAnyInRange(0u, 0xFFFFFFu); i >= 0 && i < pixels.Length; i++) if (pixels[i] <= 0xFFFFFF) pixels[i] = 0;
     }
 
     private static Pixels Flatten(Pixels picture, PhotoColor background)

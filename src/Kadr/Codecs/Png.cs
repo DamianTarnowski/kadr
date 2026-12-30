@@ -423,9 +423,17 @@ internal static class Png
         return cost;
     }
 
+    /// <summary>Colours picked so that a plain hash puts all of them in one place would make every pixel a search through the whole palette.</summary>
+    private sealed class Scattered : IEqualityComparer<uint>
+    {
+        public bool Equals(uint a, uint b) => a == b;
+
+        public int GetHashCode(uint colour) => HashCode.Combine(colour); // different in every process
+    }
+
     private static Dictionary<uint, int>? FindPalette(ReadOnlySpan<byte> rgba, out bool opaque)
     {
-        Dictionary<uint, int>? colours = [];
+        var colours = new Dictionary<uint, int>(new Scattered());
         opaque = true;
         uint last = 0;
         for (var i = 0; i < rgba.Length; i += 4)

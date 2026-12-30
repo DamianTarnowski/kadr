@@ -110,7 +110,10 @@ At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
 - A GIF, BMP or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
-- A JPEG may have at most 100 scans. Work can be cancelled at every row.
+- Highest memory of the whole process for 8000×8000, the default limit: progressive JPEG to 480 px 403 MB, GIF 523 MB, progressive CMYK 533 MB; a JPEG saved as WebP in its full size 820 MB, turned as well 1063 MB, and as lossless WebP 3.6 GB and 171 s of processor time.
+- Code tables of a lossless WebP take at most 64 MB.
+- The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
+- A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them it can take about a second for the largest photo.
 
 ## Later
 
