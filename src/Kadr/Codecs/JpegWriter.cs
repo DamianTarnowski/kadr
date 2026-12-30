@@ -30,10 +30,14 @@ internal static class JpegWriter
     ];
 
     /// <summary>Alpha is ignored. Null when a side is longer than the format can hold.</summary>
+    public static byte[]? Encode(Pixels picture, int quality, bool fullChroma = false, CancellationToken ct = default, int mostWaiting = 4_000_000) =>
+        Encode(new Kept(picture), default, quality, fullChroma, ct, mostWaiting);
+
+    /// <summary>The same for a picture that comes row by row. Null as well when the file it comes from is damaged.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static byte[]? Encode(Pixels picture, int quality, bool fullChroma = false, CancellationToken ct = default, int mostWaiting = 4_000_000)
+    public static byte[]? Encode(Rows picture, ReadOnlySpan<byte> source, int quality, bool fullChroma, CancellationToken ct, int mostWaiting = 4_000_000)
     {
-        var (width, height, _) = picture;
+        var (width, height) = (picture.Width, picture.Height);
         if (width > MaxSide || height > MaxSide) return null;
         var times = fullChroma ? 1 : 2; // how many luma samples share one of chroma, in each direction
         var unit = 8 * times;
@@ -41,7 +45,7 @@ internal static class JpegWriter
         var tables = new[] { Scale(Luma, quality), Scale(Chroma, quality) };
         Component[] components = [new(tables[0], 0), new(tables[1], 1), new(tables[1], 1)];
 
-        var file = new Output(picture.Rgba.Length / 32 + 2048);
+        var file = new Output(Math.Min(width * height / 8 + 2048, 1 << 20));
         file.Bytes([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, .. "JFIF\0"u8, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
         for (var i = 0; i < 2; i++)
         {
@@ -54,6 +58,7 @@ internal static class JpegWriter
         var stride = wide * unit;
         float[][] samples = [new float[stride * unit], new float[stride * unit], new float[stride * unit]];
         float[][] halves = fullChroma ? [samples[1], samples[2]] : [new float[stride / 2 * 8], new float[stride / 2 * 8]];
+        var line = new byte[width * 4];
         var symbols = new Symbols();
         int[]? words = null;
         for (var row = 0; row < high; row++)
@@ -61,11 +66,11 @@ internal static class JpegWriter
             ct.ThrowIfCancellationRequested();
             for (var y = 0; y < unit; y++)
             {
-                var line = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan(Math.Min(row * unit + y, height - 1) * width * 4, width * 4));
-                ToYcc(line, samples[0].AsSpan(y * stride, stride), samples[1].AsSpan(y * stride, stride), samples[2].AsSpan(y * stride, stride));
+                if (row * unit + y < height && !picture.Next(source, line)) return null; // below the last row that one goes on
+                ToYcc(MemoryMarshal.Cast<byte, uint>(line.AsSpan()), samples[0].AsSpan(y * stride, stride), samples[1].AsSpan(y * stride, stride), samples[2].AsSpan(y * stride, stride));
             }
             if (!fullChroma) for (var c = 0; c < 2; c++) Halve(samples[c + 1], stride, halves[c]);
-            symbols.Reserve(wide * (times * times + 2) * 65);
+            symbols.Reserve(wide * (times * times + 2) * 65, mostWaiting);
             for (var x = 0; x < wide; x++)
             {
                 for (var i = 0; i < times * times; i++) components[0].Block(samples[0].AsSpan(i / times * 8 * stride + (x * times + i % times) * 8), stride, symbols);
@@ -209,9 +214,10 @@ internal static class JpegWriter
         /// <summary>How often each symbol is used: 256 places for every code.</summary>
         public int[] Counts { get; } = new int[4 * 256];
 
-        public void Reserve(int more)
+        /// <summary>Makes room for a row. There are never more than <paramref name="most"/> symbols before it.</summary>
+        public void Reserve(int more, int most)
         {
-            if (_list.Length - _length < more) Array.Resize(ref _list, Math.Max((int)Math.Min(_list.Length * 2L, Array.MaxLength), _length + more));
+            if (_list.Length - _length < more) Array.Resize(ref _list, Math.Max((int)Math.Min(_list.Length * 2L, (long)most + more), _length + more));
         }
 
         /// <summary>Makes room in the codes for symbols that have not come up yet.</summary>
@@ -440,16 +446,16 @@ internal static class JpegWriter
             for (var i = 0; i < perLength[bits]; i++, word++) words[sorted[at++]] = word << 8 | bits;
     }
 
-    private sealed class Output(int capacity)
+    /// <summary>The file in pieces, so that a long one is not copied each time it outgrows its place.</summary>
+    private sealed class Output(int pieceLength)
     {
-        private byte[] _file = new byte[capacity];
+        private readonly List<ArraySegment<byte>> _full = [];
+        private byte[] _piece = new byte[pieceLength];
         private int _length;
 
-        [MethodImpl(Lanes.Hot)]
         public void Bytes(ReadOnlySpan<byte> bytes)
         {
-            if (_file.Length - _length < bytes.Length) Array.Resize(ref _file, Math.Max((int)Math.Min(_file.Length * 2L, Array.MaxLength), _length + bytes.Length));
-            bytes.CopyTo(_file.AsSpan(_length));
+            bytes.CopyTo(Room(bytes.Length));
             _length += bytes.Length;
         }
 
@@ -461,8 +467,12 @@ internal static class JpegWriter
 
         public Span<byte> Room(int bytes)
         {
-            if (_file.Length - _length < bytes) Array.Resize(ref _file, Math.Max((int)Math.Min(_file.Length * 2L, Array.MaxLength), _length + bytes));
-            return _file.AsSpan(_length, bytes);
+            if (_piece.Length - _length < bytes)
+            {
+                _full.Add(new(_piece, 0, _length));
+                (_piece, _length) = (new byte[Math.Max(pieceLength, bytes)], 0);
+            }
+            return _piece.AsSpan(_length, bytes);
         }
 
         public void Took(int bytes, ulong waiting, int count)
@@ -492,6 +502,18 @@ internal static class JpegWriter
             return 2;
         }
 
-        public byte[] ToArray() => _file.AsSpan(0, _length).ToArray();
+        [MethodImpl(Lanes.Hot)]
+        public byte[] ToArray()
+        {
+            var file = GC.AllocateUninitializedArray<byte>(_full.Sum(piece => piece.Count) + _length);
+            var at = 0;
+            foreach (var piece in _full)
+            {
+                piece.AsSpan().CopyTo(file.AsSpan(at));
+                at += piece.Count;
+            }
+            _piece.AsSpan(0, _length).CopyTo(file.AsSpan(at));
+            return file;
+        }
     }
 }

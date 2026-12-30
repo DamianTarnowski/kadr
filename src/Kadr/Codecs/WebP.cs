@@ -64,6 +64,10 @@ internal static class WebP
         return [1, .. Vp8LWriter.Encode(alpha, picture.Width, picture.Height, colour: false, ct)];
     }
 
+    /// <summary>The same for a picture without transparency that comes row by row. Null as well when the file it comes from is damaged.</summary>
+    public static byte[]? EncodeLossy(Rows picture, ReadOnlySpan<byte> source, int quality, CancellationToken ct) =>
+        Vp8Writer.Encode(picture, source, quality, ct) is { } body ? File(("VP8 ", body)) : null;
+
     [MethodImpl(Lanes.Hot)]
     private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks)
     {

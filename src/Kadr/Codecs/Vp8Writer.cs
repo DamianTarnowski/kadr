@@ -17,6 +17,7 @@ internal sealed class Vp8Writer
     private const int SmallModes = 10;
     private const int Border = 16, Contexts = 9;
     private const int ErrorShift = 14;       // errors are multiplied by this power of two to meet prices, which come in 1/256 bits
+    private const int MaxSide = 16_383;
     private const int MostModes = 1 << 19;   // bytes of the first part of the file
     private const int Doubtless = 66;        // of 64: beyond this the first part is taken to be too long, as prices were true to far less than that in every trial
 
@@ -97,26 +98,41 @@ internal sealed class Vp8Writer
     [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default, int mostModes = MostModes)
     {
-        if (picture.Width > 16_383 || picture.Height > 16_383) return null;
-        var visible = Hide(picture);
+        if (picture.Width > MaxSide || picture.Height > MaxSide) return null;
+        return Encode(Hide(picture), null, picture.Width, picture.Height, quality, new(), ct, mostModes);
+    }
+
+    /// <summary>The same for a picture without transparency that comes row by row. Null as well when the file it comes from is damaged.</summary>
+    [MethodImpl(Lanes.Hot)]
+    public static byte[]? Encode(Rows picture, ReadOnlySpan<byte> source, int quality, CancellationToken ct)
+    {
+        var (width, height) = (picture.Width, picture.Height);
+        if (width > MaxSide || height > MaxSide) return null;
+        // The picture is needed at least twice. As luma and chroma it takes 1.5 bytes a pixel and not four.
+        var pages = new Stack<ushort[]>();
+        return new Vp8Writer(width, height, quality, small: false, pages).Collect(picture, source, ct) is { } planes ? Encode(null, planes, width, height, quality, pages, ct, MostModes) : null;
+    }
+
+    [MethodImpl(Lanes.Hot)]
+    private static byte[]? Encode(Pixels? visible, byte[]? planes, int width, int height, int quality, Stack<ushort[]> pages, CancellationToken ct, int mostModes)
+    {
         // The part of the file that says how every block was guessed may take half a megabyte. A picture of tens of megapixels at a high quality can need more.
         // Then blocks are guessed only as a whole, which takes a few bits each. The file grows by some percent, but there is one.
-        var pages = new Stack<ushort[]>(); // what the first attempt leaves for the second
+        // The first attempt leaves its pages for the second.
         return Write(small: true) ?? Write(small: false);
 
         byte[]? Write(bool small)
         {
-            var writer = new Vp8Writer(visible.Width, visible.Height, quality, small, pages);
-            writer.Divide(visible, ct);
+            var writer = new Vp8Writer(width, height, quality, small, pages);
+            writer.Divide(visible, planes, ct);
             var most = mostModes * 8L * 256 * Doubtless / 64;
             for (var row = 0; row < writer._high && writer._said <= most; row++)
             {
                 ct.ThrowIfCancellationRequested();
-                writer.TakeLuma(visible, row);
-                writer.TakeChroma(visible, row);
+                writer.Take(visible, planes, row);
                 writer.Row(row);
             }
-            if (writer._said <= most && writer.File(visible.Width, visible.Height, mostModes) is { } file) return file;
+            if (writer._said <= most && writer.File(width, height, mostModes) is { } file) return file;
             writer._tokens.Leave();
             return null;
         }
@@ -186,6 +202,38 @@ internal sealed class Vp8Writer
         {
             if (means[to] == 0) means[to] = mean;
         }
+    }
+
+    /// <summary>All rows of macroblocks as luma and chroma, one after another, the way they lie in the work space.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private byte[]? Collect(Rows picture, ReadOnlySpan<byte> source, CancellationToken ct)
+    {
+        var planes = GC.AllocateUninitializedArray<byte>(_high * 24 * _stride);
+        var (width, some) = (picture.Width, new byte[picture.Width * 4 * 16]);
+        for (var row = 0; row < _high; row++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var lines = Math.Min(16, picture.Height - row * 16);
+            for (var y = 0; y < lines; y++) if (!picture.Next(source, some.AsSpan(y * width * 4, width * 4))) return null;
+            TakeLuma(new(width, lines, some), 0);
+            TakeChroma(new(width, lines, some), 0);
+            _luma.AsSpan(_stride).CopyTo(planes.AsSpan(row * 24 * _stride));
+            _chroma.AsSpan(_stride).CopyTo(planes.AsSpan((row * 24 + 16) * _stride));
+        }
+        return planes;
+    }
+
+    /// <summary>One row of macroblocks, from the picture or from what has been collected of it.</summary>
+    private void Take(Pixels? picture, ReadOnlySpan<byte> planes, int row)
+    {
+        if (picture is null)
+        {
+            planes.Slice(row * 24 * _stride, 16 * _stride).CopyTo(_luma.AsSpan(_stride));
+            planes.Slice((row * 24 + 16) * _stride, 8 * _stride).CopyTo(_chroma.AsSpan(_stride));
+            return;
+        }
+        TakeLuma(picture, row);
+        TakeChroma(picture, row);
     }
 
     [MethodImpl(Lanes.Hot)]
@@ -265,7 +313,7 @@ internal sealed class Vp8Writer
     /// Macroblocks of which nothing is seen have no say in that, and get the largest step.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private void Divide(Pixels picture, CancellationToken ct)
+    private void Divide(Pixels? picture, byte[]? planes, CancellationToken ct)
     {
         const int Unseen = -1;
         var busy = new int[_blocks.Length];
@@ -276,9 +324,10 @@ internal sealed class Vp8Writer
             if (i % _wide == 0)
             {
                 ct.ThrowIfCancellationRequested();
-                TakeLuma(picture, i / _wide);
+                if (picture is not null) TakeLuma(picture, i / _wide);
+                else Take(null, planes, i / _wide);
             }
-            if (Transparent(picture, i % _wide * 16, i / _wide * 16)) { busy[i] = Unseen; continue; }
+            if (picture is not null && Transparent(picture, i % _wide * 16, i / _wide * 16)) { busy[i] = Unseen; continue; }
             busy[i] = Busy(_stride + Border + i % _wide * 16);
             (least, most) = (Math.Min(least, busy[i]), Math.Max(most, busy[i]));
             var weight = Math.Max(busy[i] - Anchor, 1);
