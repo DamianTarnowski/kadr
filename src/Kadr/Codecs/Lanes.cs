@@ -8,6 +8,13 @@ namespace Kadr.Codecs;
 /// <summary>The few vector operations codecs need that .NET has only per processor. Every one gives the same result everywhere.</summary>
 internal static class Lanes
 {
+    /// <summary>
+    /// For methods with loops over pixels. .NET would run a slow version of them first and replace it only after a while, so the first dozen photos of a
+    /// program would take three times as long. This asks for the final version at once. That one is made without knowing what the program does most, so
+    /// small methods called in a loop have to ask to be inlined.
+    /// </summary>
+    public const MethodImplOptions Hot = MethodImplOptions.AggressiveOptimization;
+
     /// <summary>Sixteen numbers as bytes, with what does not fit cut to 0 or 255.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<byte> Pack(Vector128<short> low, Vector128<short> high)

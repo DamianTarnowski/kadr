@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -18,6 +19,7 @@ internal static class Resizer
     /// within its last pixels, at <paramref name="right"/> and <paramref name="bottom"/>. All of these count from the corner of the whole picture, of which
     /// <paramref name="source"/> may be only the piece described by <paramref name="frame"/>.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     public static Pixels Resize(Pixels source, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame = default)
     {
         var (left, top) = (part.Left - frame.Left, part.Top - frame.Top);
@@ -60,6 +62,7 @@ internal static class Resizer
     /// The same for a picture without transparency: first the columns, which leaves fewer rows for the second pass. Between the passes a value is kept less 128
     /// and with <see cref="Fraction"/> more bits, so that it fits 16. That and weights of 15 bits stay well within one level of the exact sum. Null when something turns out to be transparent.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static Pixels? Solid(Pixels source, Weights across, Weights down, int width, int height, CancellationToken ct)
     {
         var from = Math.Min(across.Lowest, source.Width - 8);
@@ -79,6 +82,7 @@ internal static class Resizer
         return new(width, height, result);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static bool Opaque(ReadOnlySpan<byte> row)
     {
         var pixels = MemoryMarshal.Cast<byte, uint>(row);
@@ -91,6 +95,7 @@ internal static class Resizer
     }
 
     /// <summary>One row of the result, still as wide as the source. The rows are taken two at a time.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Downwards(ReadOnlySpan<byte> rows, int stride, int left, ReadOnlySpan<int> pairs, int bits, Span<short> into)
     {
         var (start, shift) = ((1 << bits - Fraction - 1) - (128 << bits), bits - Fraction);
@@ -138,6 +143,7 @@ internal static class Resizer
     }
 
     /// <summary>From one row of sums to finished pixels. The columns are taken two at a time, or four where the processor can.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Sideways(ReadOnlySpan<short> line, int from, Weights across, Span<uint> into)
     {
         var shift = across.Bits + Fraction;
@@ -163,6 +169,7 @@ internal static class Resizer
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Add(ReadOnlySpan<Vector4> row, float weight, Span<Vector4> sum)
     {
         var from = MemoryMarshal.Cast<Vector4, Vector<float>>(row);
@@ -171,6 +178,7 @@ internal static class Resizer
         for (var i = to.Length * Vector<float>.Count / 4; i < sum.Length; i++) sum[i] += row[i] * weight;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Across(ReadOnlySpan<byte> row, Span<Vector4> line, Weights across, Span<Vector4> into)
     {
         Load(row, line);
@@ -190,6 +198,7 @@ internal static class Resizer
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Load(ReadOnlySpan<byte> row, Span<Vector4> line)
     {
         for (int x = 0, from = 0; x < line.Length && from + 3 < row.Length; x++, from += 4)
@@ -201,6 +210,7 @@ internal static class Resizer
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Store(ReadOnlySpan<Vector4> line, Span<byte> row)
     {
         var (full, half) = (Vector128.Create(255f), Vector128.Create(0.5f));
@@ -216,6 +226,7 @@ internal static class Resizer
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static Pixels Copy(Pixels source, int left, int top, int width, int height)
     {
         if (width == source.Width && height == source.Height) return source;
@@ -298,9 +309,14 @@ internal static class Resizer
         public int Bits { get; }
 
         /// <summary>The first source position, and the weights from there on as whole numbers, two 16-bit ones in each. The last may be zero.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Row<int> Pairs(int i) => new(_spans[i].First, _pairs.AsSpan(_pairsFrom[i].._pairsFrom[i + 1]));
 
-        public Row<float> this[int i] => new(_spans[i].First, _values.AsSpan(_spans[i].Start, _spans[i].Count));
+        public Row<float> this[int i]
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => new(_spans[i].First, _values.AsSpan(_spans[i].Start, _spans[i].Count));
+        }
 
         /// <summary>Catmull-Rom.</summary>
         private static double Cubic(double x)
@@ -315,6 +331,7 @@ internal static class Resizer
         private readonly int _first = first;
         private readonly ReadOnlySpan<T> _values = values;
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Deconstruct(out int first, out ReadOnlySpan<T> values)
         {
             first = _first;

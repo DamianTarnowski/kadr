@@ -23,6 +23,7 @@ internal abstract class Colour
     private static readonly byte[] Encoded = BuildEncoded();
 
     /// <summary>Null when the photo already is sRGB or does not say.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format)
     {
         var inks = false;
@@ -59,6 +60,7 @@ internal abstract class Colour
 
         public override int LevelsFromSrgb => _curves.Max(curve => curve.Index().Max(p => Math.Abs(Encode(p.Item) - p.Index)));
 
+        [MethodImpl(Lanes.Hot)]
         public override void Apply(Pixels picture, CancellationToken ct = default)
         {
             var rgba = picture.Rgba;
@@ -88,6 +90,7 @@ internal abstract class Colour
         return encoded[steps[0]] | (uint)encoded[steps[1]] << 8 | (uint)encoded[steps[2]] << 16;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static byte[] BuildEncoded()
     {
         var table = new byte[Steps + 1];
@@ -114,6 +117,7 @@ internal abstract class Colour
     private static double SrgbLight(double value) => value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
 
     /// <summary>The primaries are XYZ of red, green and blue in columns, under D50.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static Colour? Build(double[] primaries, params float[][] curves)
     {
         var matrix = new float[9];
@@ -125,6 +129,7 @@ internal abstract class Colour
         return UnlessSrgb(new Primary(matrix, curves));
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static Colour? UnlessSrgb(Colour colour)
     {
         // Most profiles are sRGB under another name. When nothing moves by more than one step, leave the photo alone.
@@ -140,6 +145,7 @@ internal abstract class Colour
 
     private static Colour? Same(double[] primaries, float[] curve) => Build(primaries, curve, curve, curve);
 
+    [MethodImpl(Lanes.Hot)]
     private static Colour? OfJpeg(ReadOnlySpan<byte> file, out bool inks)
     {
         inks = false;
@@ -169,6 +175,7 @@ internal abstract class Colour
     }
 
     /// <summary>The newest description wins: cICP, then a profile, then sRGB, then bare gamma and primaries.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static Colour? OfPng(ReadOnlySpan<byte> file)
     {
         ReadOnlySpan<byte> codes = default, profile = default, gamma = default, primaries = default;
@@ -229,6 +236,7 @@ internal abstract class Colour
     }
 
     /// <summary>Chromaticities to XYZ columns, adapted from their own white to D50 (Bradford).</summary>
+    [MethodImpl(Lanes.Hot)]
     private static double[] Primaries(double whiteX, double whiteY, double[] points)
     {
         double[] raw = new double[9], white = [whiteX / whiteY, 1, (1 - whiteX - whiteY) / whiteY];
@@ -252,6 +260,7 @@ internal abstract class Colour
         return [a / d, (m[2] * m[7] - m[1] * m[8]) / d, (m[1] * m[5] - m[2] * m[4]) / d, b / d, (m[0] * m[8] - m[2] * m[6]) / d, (m[2] * m[3] - m[0] * m[5]) / d, c / d, (m[1] * m[6] - m[0] * m[7]) / d, (m[0] * m[4] - m[1] * m[3]) / d];
     }
 
+    [MethodImpl(Lanes.Hot)]
     internal static Colour? OfProfile(ReadOnlySpan<byte> profile)
     {
         if (profile.Length < 132 || !profile.Slice(36, 4).SequenceEqual("acsp"u8)) return Unknown;
@@ -285,6 +294,7 @@ internal abstract class Colour
 
     protected static double Fixed(ReadOnlySpan<byte> from) => BinaryPrimitives.ReadInt32BigEndian(from) / 65_536d;
 
+    [MethodImpl(Lanes.Hot)]
     private static ReadOnlySpan<byte> Tag(ReadOnlySpan<byte> profile, ReadOnlySpan<byte> name)
     {
         var count = Math.Min(BinaryPrimitives.ReadUInt32BigEndian(profile[128..]), 200);
@@ -299,6 +309,7 @@ internal abstract class Colour
     }
 
     /// <summary>A curve, and how many bytes its description takes.</summary>
+    [MethodImpl(Lanes.Hot)]
     protected static Func<double, double>? Curve(ReadOnlySpan<byte> tag, out int length)
     {
         length = 12;

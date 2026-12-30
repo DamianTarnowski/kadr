@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Kadr.Codecs;
 
@@ -8,6 +9,7 @@ internal static class Engine
 {
     private const int LossyWebPMaxSide = 16_383;
 
+    [MethodImpl(Lanes.Hot)]
     public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoHeader header, PhotoRequest request, CancellationToken ct)
     {
         var orientation = Exif.Orientation(data, header.Format);
@@ -72,6 +74,7 @@ internal static class Engine
     /// By how much a decoder has shrunk the photo. It works in eighths and rounds sides up, so 97 pixels become 13 at 1/8, and the sizes alone would put
     /// everything in a slightly wrong place.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static double? Shrunk(PhotoHeader header, Frame picture)
     {
         foreach (var eighths in header.Format == PhotoFormat.Jpeg ? (ReadOnlySpan<int>)[8, 4, 2, 1] : [8])
@@ -103,6 +106,7 @@ internal static class Engine
         for (var i = pixels.IndexOfAnyInRange(0u, 0xFFFFFFu); i >= 0 && i < pixels.Length; i++) if (pixels[i] <= 0xFFFFFF) pixels[i] = 0;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static Pixels Flatten(Pixels picture, PhotoColor background)
     {
         var rgba = picture.Rgba;
@@ -134,6 +138,7 @@ internal readonly record struct Frame(int Left, int Top, int Width, int Height);
 internal static class Turn
 {
     /// <summary>Where a part of the upright photo lies in the stored one.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static Area Back(Area part, int orientation, int storedWidth, int storedHeight)
     {
         var (x, y, w, h) = part;
@@ -142,6 +147,7 @@ internal static class Turn
         return orientation >= 5 ? new(left, top, h, w) : new(left, top, w, h);
     }
 
+    [MethodImpl(Lanes.Hot)]
     public static Pixels Upright(Pixels stored, int orientation)
     {
         if (orientation == 1) return stored;

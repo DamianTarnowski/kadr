@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -11,6 +12,7 @@ internal static class WebP
     private const byte HasProfile = 0x20, HasAlpha = 0x10;
 
     /// <summary>Null for a damaged file and for one with more than <paramref name="maxPixels"/> pixels.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = long.MaxValue, CancellationToken ct = default)
     {
         if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.WebP || header.Pixels > maxPixels || header.Pixels > Array.MaxLength / 4) return null;
@@ -28,6 +30,7 @@ internal static class WebP
     public static byte[]? EncodeLossless(Pixels picture, CancellationToken ct = default) => Vp8LWriter.Encode(picture, ct) is { } body ? File(("VP8L", body)) : null;
 
     /// <summary>A lossy file, with its transparency kept exactly. Null when the format cannot hold it: a side too long, or far too many small blocks to describe.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static byte[]? EncodeLossy(Pixels picture, int quality, CancellationToken ct = default)
     {
         if (Vp8Writer.Encode(picture, quality, ct) is not { } body) return null;
@@ -43,6 +46,7 @@ internal static class WebP
         return File(("VP8X", header), ("ALPH", [1, .. Vp8LWriter.Encode(alpha, width, height, colour: false, ct)]), ("VP8 ", body));
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks)
     {
         var length = 12;
@@ -78,6 +82,7 @@ internal static class WebP
         file.Length < 12 ? default : file[12..(int)Math.Clamp(BinaryPrimitives.ReadUInt32LittleEndian(file[4..]) + 8L, 12, file.Length)];
 
     /// <summary>Takes one whole chunk off the front.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static bool Next(scoped ref ReadOnlySpan<byte> rest, out ReadOnlySpan<byte> type, out ReadOnlySpan<byte> body)
     {
         type = body = default;
@@ -91,6 +96,7 @@ internal static class WebP
     }
 
     /// <summary>The first frame, on a transparent canvas when it does not fill it.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static Pixels? Frame(ReadOnlySpan<byte> data, int canvasWidth, int canvasHeight, CancellationToken ct)
     {
         if (data.Length < 16) return null;
@@ -114,6 +120,7 @@ internal static class WebP
         static int Three(ReadOnlySpan<byte> from) => from[0] | from[1] << 8 | from[2] << 16;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static Pixels? Picture(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data, ReadOnlySpan<byte> alpha, int width, int height, CancellationToken ct)
     {
         if (type[3] != 'L')
@@ -141,6 +148,7 @@ internal static class WebP
     }
 
     /// <summary>Fills in the fourth byte of every pixel.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static bool Alpha(ReadOnlySpan<byte> data, int width, int height, Span<byte> rgba, CancellationToken ct)
     {
         var (packing, filter) = (data[0] & 3, data[0] >> 2 & 3);

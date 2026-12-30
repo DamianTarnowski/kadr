@@ -47,6 +47,45 @@ public sealed class WholeWayTests
         Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new() { Width = 20 }, cancellationToken: TestContext.Current.CancellationToken)).Reason);
     }
 
+    /// <summary>
+    /// The same photo gives the same file on every processor and system. When an encoder or the resizer changes on purpose, the new values belong here, after
+    /// a look at the pictures. PNG is not among them: it is packed by the zlib of .NET, which differs between systems.
+    /// </summary>
+    [Theory]
+    [InlineData("whole, WebP", "AA70ED3160261E8E")]
+    [InlineData("whole, lossless", "7BEE203BADD5F852")]
+    [InlineData("whole, JPEG 80", "8EDF032A46F223AF")]
+    [InlineData("whole, JPEG 95", "E30CF14887B3BBE3")]
+    [InlineData("small, WebP", "4321B1155D466F18")]
+    [InlineData("small, lossless", "970A8F01D6F6EE43")]
+    [InlineData("small, JPEG 80", "6127540BE2F02440")]
+    [InlineData("cut and small, WebP", "FC4515AE1CF22114")]
+    [InlineData("clear, WebP", "4B60BF7423F49E66")]
+    [InlineData("clear and small, lossless", "F72E980D2C31BC63")]
+    public void Files_are_the_same_everywhere(string what, string expected)
+    {
+        const int Width = 333, Height = 250;
+        var rgba = new byte[Width * Height * 4];
+        var noise = 1u;
+        for (var i = 0; i < Width * Height; i++)
+        {
+            var (x, y) = (i % Width, i / Width);
+            noise = noise * 1_664_525 + 1_013_904_223;
+            var rough = x > 200 ? (int)(noise >> 27) : 0;
+            var (red, green, blue) = x / 40 % 2 == y / 40 % 2 && y < 125 ? (30, 60, 200) : (x * 200 / Width + rough, y * 220 / Height + rough, (x + y) / 3);
+            (rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]) = ((byte)red, (byte)green, (byte)blue, what.StartsWith("clear") ? (byte)Math.Clamp((x - 100) * 3, 0, 255) : (byte)255);
+        }
+        var request = new PhotoRequest
+        {
+            Width = what.StartsWith("cut") ? 60 : what.Contains("small") ? 120 : null,
+            Crop = what.StartsWith("cut") ? new PhotoCrop(181, 33, 91, 70) : null,
+            Quality = what.EndsWith("95") ? 95 : 80,
+            Output = what.EndsWith("lossless") ? PhotoOutput.WebPLossless : what.Contains("JPEG") ? PhotoOutput.Jpeg : PhotoOutput.WebP,
+        };
+        var file = Done(Photo.Process(Png.Encode(new(Width, Height, rgba)), request, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(file))[..16]);
+    }
+
     [Theory, InlineData(100, 50), InlineData(50, 100), InlineData(100, 100), InlineData(13, 13)]
     public void A_jpeg_hidden_in_another_is_not_shown(int width, int height)
     {

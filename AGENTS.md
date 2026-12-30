@@ -7,8 +7,9 @@ Kadr is a small library for photos uploaded by users, written in plain C#. State
 3. **Every loop and buffer has a bound** that follows from the header or the limits. Managed code does not protect against hangs or decompression bombs. Where the format allows it, refuse a file that is too short for its picture before allocating.
 4. **The library depends on nothing.** Skia is the judge in the tests and lives only there. Where it strays from a specification, compare with a formula or with another program and write down why.
 5. **A codec enters `Engine` only after** it agrees with the judge on a public set of files, survives broken files, and has its time and size measured against Skia and ImageSharp. Write the result into the roadmap even when it is bad.
-6. The scope is narrow: no drawing, text, filters or TIFF.
-7. No photos of real people in the repository.
+6. **Methods of three lines or more in codecs, `Resizer`, `Colour` and `Engine` carry `[MethodImpl(Lanes.Hot)]`**, so that the first photos after a start do not wait for .NET to compile them twice. Small methods called in a loop there ask for `AggressiveInlining`. `ColourTable` and the block reader of `Jpeg` go without: they were slower with it.
+7. The scope is narrow: no drawing, text, filters or TIFF.
+8. No photos of real people in the repository.
 
 ## Tests
 

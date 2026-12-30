@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.Arm;
@@ -23,6 +24,7 @@ internal static class Png
     // Adam7: first column, first row, column step, row step.
     private static readonly (int X, int Y, int StepX, int StepY)[] Passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
 
+    [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
         if (!file.StartsWith(Signature)) return null;
@@ -70,6 +72,7 @@ internal static class Png
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static Pixels? Unpack(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency, Stream packed, CancellationToken ct)
     {
         var lookup = Lookup(h, palette, transparency);
@@ -115,6 +118,7 @@ internal static class Png
     /// Plain 8-bit RGB and RGBA, which is nearly every photo. A row is first spread into the picture and then unfiltered there, whole pixels at
     /// a time. Without an alpha channel everything around the picture counts as opaque, and so the filters keep alpha at 255 by themselves.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static bool UnpackPhoto(int width, int height, bool alpha, Stream data, Span<uint> picture, CancellationToken ct)
     {
         var size = alpha ? 4 : 3;
@@ -202,6 +206,7 @@ internal static class Png
     }
 
     /// <summary>Grey and palette pictures of up to 8 bits: every possible sample as RGBA.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static uint[]? Lookup(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency)
     {
         if (h.Depth > 8 || h.Colour is not (0 or 3)) return null;
@@ -220,6 +225,7 @@ internal static class Png
 
     private static uint Pack(int red, int green, int blue, int alpha) => (uint)(red | green << 8 | blue << 16 | alpha << 24);
 
+    [MethodImpl(Lanes.Hot)]
     private static bool Expand(Header h, ReadOnlySpan<byte> row, uint[]? lookup, ReadOnlySpan<byte> transparency, Span<byte> target, int width, int step)
     {
         if (lookup is not null)
@@ -261,6 +267,7 @@ internal static class Png
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static bool Unfilter(byte filter, Span<byte> row, ReadOnlySpan<byte> above, int size)
     {
         switch (filter)
@@ -290,6 +297,7 @@ internal static class Png
     }
 
     /// <summary>Writes the smallest layout that loses nothing: a palette for up to 256 colours, RGB when nothing is transparent, RGBA otherwise.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static byte[] Encode(Pixels picture, CompressionLevel level = CompressionLevel.Optimal, CancellationToken ct = default)
     {
         var (width, height, rgba) = picture;
@@ -377,6 +385,7 @@ internal static class Png
 
     private readonly struct PaethFilter : IGuess
     {
+        [MethodImpl(Lanes.Hot)]
         public static Vector<byte> Of(Vector<byte> left, Vector<byte> up, Vector<byte> corner)
         {
             var byLeft = Vector.Max(up, corner) - Vector.Min(up, corner);
@@ -390,6 +399,7 @@ internal static class Png
     }
 
     /// <summary>Returns the sum of distances from zero.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static long Filter<T>(ReadOnlySpan<byte> row, ReadOnlySpan<byte> above, int size, Span<byte> into) where T : IGuess
     {
         long cost = 0;
@@ -431,6 +441,7 @@ internal static class Png
         public int GetHashCode(uint colour) => HashCode.Combine(colour); // different in every process
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static Dictionary<uint, int>? FindPalette(ReadOnlySpan<byte> rgba, out bool opaque)
     {
         var colours = new Dictionary<uint, int>(new Scattered());
@@ -448,6 +459,7 @@ internal static class Png
         return colours;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void WritePalette(Stream file, Dictionary<uint, int> palette)
     {
         Span<byte> colours = stackalloc byte[palette.Count * 3], alphas = stackalloc byte[palette.Count];
@@ -461,6 +473,7 @@ internal static class Png
         if (used > 0) WriteChunk(file, "tRNS"u8, alphas[..used]);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void WriteChunk(Stream file, ReadOnlySpan<byte> type, ReadOnlySpan<byte> body)
     {
         Span<byte> number = stackalloc byte[4];
@@ -472,6 +485,7 @@ internal static class Png
         file.Write(number);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static uint Crc(ReadOnlySpan<byte> data, uint previous = 0)
     {
         var crc = ~previous;
@@ -502,6 +516,7 @@ internal static class Png
         static Vector128<ulong> Fold(Vector128<ulong> value, Vector128<ulong> by) => Pclmulqdq.CarrylessMultiply(value, by, 0x00) ^ Pclmulqdq.CarrylessMultiply(value, by, 0x11);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static uint[] BuildCrcTable()
     {
         var table = new uint[256];
@@ -518,6 +533,7 @@ internal static class Png
     {
         public int BitsPerPixel => Depth * Colour switch { 2 => 3, 4 => 2, 6 => 4, _ => 1 };
 
+        [MethodImpl(Lanes.Hot)]
         public static Header? Read(ReadOnlySpan<byte> body)
         {
             if (body.Length != 13) return null;

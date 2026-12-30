@@ -1,10 +1,12 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 
 namespace Kadr.Codecs;
 
 /// <summary>The first frame of a GIF, placed on its canvas. What the frame leaves uncovered is transparent.</summary>
 internal static class Gif
 {
+    [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
         if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Gif || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4) || file.Length < 13) return null;
@@ -43,6 +45,7 @@ internal static class Gif
         return null;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static bool ReadPalette(ReadOnlySpan<byte> file, byte flags, ref int at, out ReadOnlySpan<byte> palette)
     {
         palette = default;
@@ -54,6 +57,7 @@ internal static class Gif
         return true;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static bool SkipBlocks(ReadOnlySpan<byte> file, ref int at)
     {
         while (at < file.Length)
@@ -65,6 +69,7 @@ internal static class Gif
         return false;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Place(ReadOnlySpan<byte> numbers, int wide, int high, int left, int top, bool interlaced, ReadOnlySpan<byte> palette, int clear, Span<byte> rgba, int width, int height)
     {
         Span<uint> colours = stackalloc uint[256];
@@ -82,6 +87,7 @@ internal static class Gif
     }
 
     /// <summary>LZW. Fills <paramref name="into"/> completely or fails.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static bool Unpack(ReadOnlySpan<byte> file, ref int at, Span<byte> into, CancellationToken ct)
     {
         int start = file[at++];

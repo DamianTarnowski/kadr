@@ -41,6 +41,7 @@ internal sealed class Jpeg
     /// The same for one part of the photo, given in its full size. All of the file is read, but only blocks around the part become pixels. They are exactly those
     /// that the whole photo has there; <paramref name="frame"/> says where.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part, out Frame? frame)
     {
         var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part };
@@ -49,6 +50,7 @@ internal sealed class Jpeg
         return picture;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private bool Read(ReadOnlySpan<byte> file, long maxPixels, CancellationToken ct)
     {
         if (!file.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8])) return false;
@@ -80,6 +82,7 @@ internal sealed class Jpeg
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static bool NextMarker(ReadOnlySpan<byte> file, ref int at, out byte marker)
     {
         for (; at + 1 < file.Length; at++)
@@ -97,6 +100,7 @@ internal sealed class Jpeg
     private bool Whole(bool ended) => _components.Length > 0 && Array.TrueForAll(_components, c => c.Missing[0] >= 0
         && (ended || !_progressive || Array.TrueForAll(c.Missing, bits => bits == 0)));
 
+    [MethodImpl(Lanes.Hot)]
     private bool ReadFrame(ReadOnlySpan<byte> body, bool progressive, long maxPixels, int bytesLeft)
     {
         if (_components.Length > 0 || body.Length < 6 || body[0] != 8) return false;
@@ -150,6 +154,7 @@ internal sealed class Jpeg
     /// <summary>The blocks that hold the samples for these pixels, and one more sample on both sides for the blend with the neighbours.</summary>
     private static (int First, int Last) Blocks(int first, int end, int own, int full, int size) => (Math.Max(first * own / full - 1, 0) / size, ((end - 1) * own / full + 1) / size);
 
+    [MethodImpl(Lanes.Hot)]
     private bool ReadQuantisation(ReadOnlySpan<byte> body)
     {
         while (!body.IsEmpty)
@@ -165,6 +170,7 @@ internal sealed class Jpeg
         return true;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private bool ReadHuffman(ReadOnlySpan<byte> body)
     {
         while (!body.IsEmpty)
@@ -180,6 +186,7 @@ internal sealed class Jpeg
         return true;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private bool ReadRestart(ReadOnlySpan<byte> body)
     {
         if (body.Length < 2) return false;
@@ -187,6 +194,7 @@ internal sealed class Jpeg
         return true;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private bool ReadScan(ReadOnlySpan<byte> body, ReadOnlySpan<byte> file, ref int at, CancellationToken ct)
     {
         if (body.IsEmpty || _components.Length == 0) return false;
@@ -254,6 +262,7 @@ internal sealed class Jpeg
         return true;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private bool ReadBlock(ref Bits bits, Component c, int x, int y, int first, int last, int before, int shift, scoped Span<short> block)
     {
         if (!_progressive)
@@ -285,6 +294,7 @@ internal sealed class Jpeg
         return true;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private Pixels Paint(CancellationToken ct)
     {
         if (_progressive)
@@ -329,6 +339,7 @@ internal sealed class Jpeg
     }
 
     /// <summary>One row of a component at full width. Half-size chroma gets the usual 3:1 blend with its neighbours.</summary>
+    [MethodImpl(Lanes.Hot)]
     private void Enlarge(Component c, int y, int width, int height, Span<byte> into, Span<ushort> sums)
     {
         var stride = c.Stride * c.Size;
@@ -380,6 +391,7 @@ internal sealed class Jpeg
     }
 
     /// <summary>Twice as many samples, each a 3:1 blend of the two nearest. The first and last place of the line are for repeated edges.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Double(Span<ushort> line, ushort roundLeft, ushort roundRight, int shift, Span<byte> into)
     {
         (line[0], line[^1]) = (line[1], line[^2]);
@@ -409,6 +421,7 @@ internal sealed class Jpeg
     // Colour equations of JFIF in 16-bit fixed point.
     private const int CrToRed = 91_881, CbToGreen = -22_554, CrToGreen = -46_802, CbToBlue = 116_130, Half = 1 << 15;
 
+    [MethodImpl(Lanes.Hot)]
     private static void ToRgb(ReadOnlySpan<byte> luma, ReadOnlySpan<byte> cb, ReadOnlySpan<byte> cr, Span<byte> row)
     {
         var pixels = MemoryMarshal.Cast<byte, int>(row);
@@ -442,6 +455,7 @@ internal sealed class Jpeg
     }
 
     /// <summary>CMYK as Photoshop stores it, which is upside down: 255 means no ink.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Ink(ReadOnlySpan<byte> cyan, ReadOnlySpan<byte> magenta, ReadOnlySpan<byte> yellow, ReadOnlySpan<byte> black, bool ycck, bool raw, Span<byte> row)
     {
         var pixels = MemoryMarshal.Cast<byte, uint>(row);
@@ -458,6 +472,7 @@ internal sealed class Jpeg
 
     private static int Clamp(int value) => Math.Clamp(value, 0, 255);
 
+    [MethodImpl(Lanes.Hot)]
     private static void Transform(ReadOnlySpan<short> block, Component c, int end, Span<byte> into, int stride, int size)
     {
         var table = c.Table!;
@@ -475,6 +490,7 @@ internal sealed class Jpeg
     /// The 8×8 inverse DCT by Loeffler, Ligtenberg and Moschytz in 13-bit fixed point. All eight columns are computed at once; a transposition
     /// in between turns the rows into columns.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Full(ReadOnlySpan<short> block, int[] table, Span<byte> into, int stride)
     {
         ReadOnlySpan<int> steps = table;
@@ -501,6 +517,7 @@ internal sealed class Jpeg
     /// The same transform written as plain sums of products, which is what the processor does best with 16-bit numbers. The constants are those
     /// of <see cref="Pass"/> multiplied out, so for any real photo both give the same bytes.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Quick(ReadOnlySpan<short> block, ReadOnlySpan<short> steps, Span<byte> into, int stride)
     {
         EightShort r = default;
@@ -518,6 +535,7 @@ internal sealed class Jpeg
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void QuickPass(ref EightShort r, int shift)
     {
         var (left, right) = (default(EightInt), default(EightInt));
@@ -546,6 +564,7 @@ internal sealed class Jpeg
         static Vector128<int> Sum(Vector128<short> pairs, short first, short second) => Lanes.SumPairs(pairs, Vector128.Create((ushort)first | second << 16).AsInt16());
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Transpose(ref EightShort r)
     {
         var (a0, a1, a2, a3) = (Lanes.Low(r[0], r[1]).AsInt32(), Lanes.High(r[0], r[1]).AsInt32(), Lanes.Low(r[2], r[3]).AsInt32(), Lanes.High(r[2], r[3]).AsInt32());
@@ -576,6 +595,7 @@ internal sealed class Jpeg
         private Vector256<int> _first;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Pass(ref Eight r, int shift)
     {
         var round = Vector256.Create(1 << shift - 1);
@@ -599,6 +619,7 @@ internal sealed class Jpeg
         (r[3], r[4]) = (a3 + t0 >> shift, a3 - t0 >> shift);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Transpose(ref Eight r)
     {
         if (Avx2.IsSupported)
@@ -622,6 +643,7 @@ internal sealed class Jpeg
     }
 
     /// <summary>The low frequencies alone, turned into a 2×2 or 4×4 block: the same picture at a fraction of the size.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Reduced(ReadOnlySpan<short> block, int[] table, Span<byte> into, int stride, int size)
     {
         ReadOnlySpan<Vector128<float>> waves = size == 4 ? Waves4 : Waves2;
@@ -648,6 +670,7 @@ internal sealed class Jpeg
     // For every frequency its value at each place.
     private static readonly Vector128<float>[] Waves2 = BuildWaves(2), Waves4 = BuildWaves(4);
 
+    [MethodImpl(Lanes.Hot)]
     private static Vector128<float>[] BuildWaves(int size)
     {
         var waves = new Vector128<float>[size];
@@ -686,6 +709,7 @@ internal sealed class Jpeg
         private readonly int[] _limit = new int[18], _offset = new int[17];
         private byte[] _symbols = [];
 
+        [MethodImpl(Lanes.Hot)]
         public static Huffman? Build(ReadOnlySpan<byte> counts, ReadOnlySpan<byte> symbols)
         {
             var table = new Huffman { _symbols = symbols.ToArray() };
@@ -712,6 +736,7 @@ internal sealed class Jpeg
         }
 
         /// <summary>Codes longer than the fast table. Returns the length and the symbol, or -1.</summary>
+        [MethodImpl(Lanes.Hot)]
         public int Slow(int next16)
         {
             for (var length = FastBits + 1; length <= 16; length++)
@@ -736,6 +761,7 @@ internal sealed class Jpeg
         /// <summary>True once a bit that was not in the file has been used.</summary>
         public readonly bool Exhausted => _count < _made;
 
+        [MethodImpl(Lanes.Hot)]
         private void Fill()
         {
             var at = Position;
@@ -832,6 +858,7 @@ internal sealed class Jpeg
         }
 
         /// <summary>The first look at some frequencies of one block of a progressive file.</summary>
+        [MethodImpl(Lanes.Hot)]
         public bool Band(Huffman table, scoped Span<short> block, ref ulong filled, int first, int last, int shift, ref int endOfBand)
         {
             ReadOnlySpan<int> shortcut = table.Shortcut;
@@ -886,6 +913,7 @@ internal sealed class Jpeg
         }
 
         /// <summary>One more bit for some frequencies of one block: new coefficients, and in between a correction for each one already there.</summary>
+        [MethodImpl(Lanes.Hot)]
         public bool Refine(Huffman table, scoped Span<short> block, ref ulong filled, int first, int last, int shift, ref int endOfBand)
         {
             for (var k = first; k <= last; k++)
@@ -912,6 +940,7 @@ internal sealed class Jpeg
         }
 
         /// <summary>Corrects coefficients until <paramref name="zeros"/> empty places have been passed. Returns the next empty place.</summary>
+        [MethodImpl(Lanes.Hot)]
         public int Refine(scoped Span<short> block, ulong filled, int k, int last, int shift, int zeros = 64)
         {
             var (bits, count, step) = (_bits, _count, 1 << shift);
@@ -937,6 +966,7 @@ internal sealed class Jpeg
         }
 
         /// <summary>Leaves at least 16 bits for the value that follows the symbol.</summary>
+        [MethodImpl(Lanes.Hot)]
         public int Symbol(Huffman table)
         {
             if (_count < 32) Fill();
@@ -947,6 +977,7 @@ internal sealed class Jpeg
             return entry & 255;
         }
 
+        [MethodImpl(Lanes.Hot)]
         public int Take(int count)
         {
             if (count == 0) return 0;
@@ -957,6 +988,7 @@ internal sealed class Jpeg
             return value;
         }
 
+        [MethodImpl(Lanes.Hot)]
         public int Signed(int size)
         {
             if (size == 0) return 0;
@@ -964,6 +996,7 @@ internal sealed class Jpeg
             return value < 1 << size - 1 ? value - (1 << size) + 1 : value;
         }
 
+        [MethodImpl(Lanes.Hot)]
         public bool Restart()
         {
             if (Exhausted) return false;

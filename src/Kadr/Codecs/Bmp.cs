@@ -1,11 +1,13 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Kadr.Codecs;
 
 /// <summary>Windows bitmaps: palettes of 1, 4 and 8 bits (plain and run-length), 16, 24 and 32 bits with any masks, stored either way up.</summary>
 internal static class Bmp
 {
+    [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
         if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Bmp || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
@@ -84,6 +86,7 @@ internal static class Bmp
         return new(width, height, rgba);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static byte Part(uint value, uint mask)
     {
         if (mask == 0) return 0;
@@ -93,6 +96,7 @@ internal static class Bmp
     }
 
     /// <summary>Run-length rows. Pixels that the file skips stay transparent.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static bool Unpack(ReadOnlySpan<byte> data, int depth, int width, int height, uint[] palette, Span<byte> rgba, CancellationToken ct)
     {
         int x = 0, y = 0;

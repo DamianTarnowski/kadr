@@ -30,6 +30,7 @@ internal static class JpegWriter
     ];
 
     /// <summary>Alpha is ignored. Null when a side is longer than the format can hold.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Pixels picture, int quality, bool fullChroma = false, CancellationToken ct = default, int mostWaiting = 4_000_000)
     {
         var (width, height, _) = picture;
@@ -85,6 +86,7 @@ internal static class JpegWriter
         return file.ToArray();
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static byte[] Scale(ReadOnlySpan<byte> table, int quality)
     {
         var percent = quality < 50 ? 5000 / Math.Max(quality, 1) : 200 - 2 * quality;
@@ -94,6 +96,7 @@ internal static class JpegWriter
     }
 
     /// <summary>One line to luma around zero and two chromas, with the last pixel repeated up to the edge of the unit.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void ToYcc(ReadOnlySpan<uint> line, Span<float> luma, Span<float> blue, Span<float> red)
     {
         var x = 0;
@@ -119,6 +122,7 @@ internal static class JpegWriter
     }
 
     /// <summary>Averages every two by two.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Halve(ReadOnlySpan<float> from, int stride, Span<float> into)
     {
         for (var y = 0; y < 8; y++)
@@ -145,6 +149,7 @@ internal static class JpegWriter
         private readonly short[] _plain = new short[64];
         private int _previous;
 
+        [MethodImpl(Lanes.Hot)]
         private static float[] Factors(byte[] table)
         {
             var factors = new float[64];
@@ -152,6 +157,7 @@ internal static class JpegWriter
             return factors;
         }
 
+        [MethodImpl(Lanes.Hot)]
         public void Block(ReadOnlySpan<float> samples, int stride, Symbols symbols)
         {
             Transform(samples, stride, _factors, _plain);
@@ -206,6 +212,7 @@ internal static class JpegWriter
         }
 
         /// <summary>Makes room in the codes for symbols that have not come up yet.</summary>
+        [MethodImpl(Lanes.Hot)]
         public void ExpectAll()
         {
             for (var chroma = 0; chroma < 1024; chroma += 512)
@@ -232,6 +239,7 @@ internal static class JpegWriter
             return (uint)(symbol << Below | size << ValueBits | value + (sign & (1 << size) - 1));
         }
 
+        [MethodImpl(Lanes.Hot)]
         public void Write(ReadOnlySpan<int> words, Output file)
         {
             var list = _list.AsSpan(0, _length);
@@ -268,6 +276,7 @@ internal static class JpegWriter
     // The transform leaves each row as frequencies 0 2 4 6 1 3 5 7; this is where each of them goes in the zigzag.
     private static readonly byte[] Places = BuildPlaces();
 
+    [MethodImpl(Lanes.Hot)]
     private static byte[] BuildPlaces()
     {
         var places = new byte[64];
@@ -281,6 +290,7 @@ internal static class JpegWriter
     // The cosines of the 8-point DCT for its even and odd frequencies: [frequency / 2 * 4 + distance from the edge].
     private static readonly float[] Even = Waves(0), Odd = Waves(1);
 
+    [MethodImpl(Lanes.Hot)]
     private static float[] Waves(int first)
     {
         var waves = new float[16];
@@ -291,6 +301,7 @@ internal static class JpegWriter
     }
 
     /// <summary>Forward DCT and quantisation of one block. Sums and differences of mirrored samples halve the work in both directions.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Transform(ReadOnlySpan<float> samples, int stride, ReadOnlySpan<float> factors, Span<short> into)
     {
         if (Avx.IsSupported)
@@ -343,6 +354,7 @@ internal static class JpegWriter
     private static readonly Vector256<float>[] Both = [.. Enumerable.Range(0, 4).Select(x => Vector256.Create(Even[x], Even[4 + x], Even[8 + x], Even[12 + x], Odd[x], Odd[4 + x], Odd[8 + x], Odd[12 + x]))];
 
     /// <summary>The same sums in the same order, eight at a time. Processors have had this for numbers with a point since before AVX2.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void TransformWide(ReadOnlySpan<float> samples, int stride, ReadOnlySpan<float> factors, Span<short> into)
     {
         ReadOnlySpan<float> even = Even, odd = Odd;
@@ -375,6 +387,7 @@ internal static class JpegWriter
     /// Finds the best code of at most 16 bits for the given counts and describes it in the file. Each word comes out with its length in the
     /// lowest byte. Huffman's method, then T.81 figure K.3 for codes that came out too long.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static void WriteCode(ReadOnlySpan<int> counts, Span<int> words, Output file, int id)
     {
         // One extra symbol takes the code of all ones, which the format forbids.
@@ -429,6 +442,7 @@ internal static class JpegWriter
         private byte[] _file = new byte[capacity];
         private int _length;
 
+        [MethodImpl(Lanes.Hot)]
         public void Bytes(ReadOnlySpan<byte> bytes)
         {
             if (_file.Length - _length < bytes.Length) Array.Resize(ref _file, Math.Max(_file.Length * 2, _length + bytes.Length));
@@ -455,6 +469,7 @@ internal static class JpegWriter
         }
 
         /// <summary>Fills the last byte with ones.</summary>
+        [MethodImpl(Lanes.Hot)]
         public void Finish()
         {
             var room = Room(10);
@@ -465,6 +480,7 @@ internal static class JpegWriter
         }
 
         /// <summary>One byte, and a zero after 0xFF, so that it does not look like a marker.</summary>
+        [MethodImpl(Lanes.Hot)]
         public static int Stuffed(byte value, Span<byte> into)
         {
             into[0] = value;

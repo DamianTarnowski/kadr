@@ -44,6 +44,7 @@ internal static class Vp8L
     ];
 
     /// <summary>Fills <paramref name="pixels"/> with ARGB values. <paramref name="data"/> starts after the signature and the size. False for a damaged file.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static bool Decode(ReadOnlySpan<byte> data, int width, int height, Span<uint> pixels, CancellationToken ct)
     {
         var bits = new Bits(data);
@@ -85,6 +86,7 @@ internal static class Vp8L
     private static int Blocks(int length, int bits) => length + (1 << bits) - 1 >> bits;
 
     /// <summary>One entropy-coded picture: the photo itself, a palette, or the settings of blocks. Only the photo may switch codes between blocks.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static bool Picture(ref Bits bits, int width, int height, Span<uint> pixels, bool photo, CancellationToken ct)
     {
         var cacheBits = 0;
@@ -181,6 +183,7 @@ internal static class Vp8L
         return r.Count >= 0;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Repeat(Span<uint> pixels, int at, int distance, int length)
     {
         if (distance >= length) pixels.Slice(at - distance, length).CopyTo(pixels[at..]);
@@ -188,6 +191,7 @@ internal static class Vp8L
         else for (var i = at; i < at + length; i++) pixels[i] = pixels[i - distance];
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static bool ReadGroups(ref Bits bits, int[] numbers, Group[] groups, int cacheBits, int mostEntries, out uint[] tables, CancellationToken ct)
     {
         // Room for the largest possible table is kept ahead of every code.
@@ -228,6 +232,7 @@ internal static class Vp8L
     }
 
     /// <summary>How long the code of every symbol is.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static bool ReadLengths(ref Bits bits, scoped Span<byte> lengths)
     {
         lengths.Clear();
@@ -332,6 +337,7 @@ internal static class Vp8L
     }
 
     /// <summary>Undoes the transforms, the last one first.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Undo(List<Transform> transforms, Span<uint> pixels, int height, CancellationToken ct)
     {
         for (var i = transforms.Count - 1; i >= 0;)
@@ -367,6 +373,7 @@ internal static class Vp8L
     }
 
     /// <summary>Numbers to colours. It goes backwards, because the unpacked rows take the place of the packed ones.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Unpack(Transform transform, Span<uint> pixels, int height, CancellationToken ct)
     {
         var (_, bits, width, palette) = transform;
@@ -381,6 +388,7 @@ internal static class Vp8L
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void AddGreen(Span<uint> row)
     {
         var x = 0;
@@ -401,6 +409,7 @@ internal static class Vp8L
     }
 
     /// <summary>Red and blue were stored as differences from what green, and for blue also red, suggests.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void AddColour(ReadOnlySpan<uint> settings, int bits, Span<uint> row)
     {
         for (var block = 0; block < settings.Length; block++)
@@ -436,6 +445,7 @@ internal static class Vp8L
     }
 
     /// <summary>The second of <paramref name="rows"/> gets its predictions added. The first is the finished row above.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void AddPrediction(ReadOnlySpan<uint> settings, int bits, Span<uint> rows, int width)
     {
         rows[width] = Add(rows[width], rows[0]);
@@ -448,6 +458,7 @@ internal static class Vp8L
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Predict(int mode, Span<uint> rows, int x, int end, int width)
     {
         if (Vector128.IsHardwareAccelerated && mode is 2 or 3 or 4 or 8 or 9)
@@ -526,6 +537,7 @@ internal static class Vp8L
 
     private static uint Average(uint a, uint b) => (a & b) + ((a ^ b) >> 1 & 0x7F7F7F7F);
 
+    [MethodImpl(Lanes.Hot)]
     private static uint Select(uint left, uint above, uint corner)
     {
         var (fromLeft, fromAbove) = (0, 0);
@@ -539,6 +551,7 @@ internal static class Vp8L
     }
 
     /// <summary>a + b - c, or a + (a - c) / 2, cut to a byte in every channel.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static uint EachChannel(uint a, uint b, uint c, bool half)
     {
         uint result = 0;
@@ -578,6 +591,7 @@ internal static class Vp8L
             for (; Count is >= 0 and <= 55 && _at < _data.Length; Count += 8) _value |= (ulong)_data[_at++] << Count;
         }
 
+        [MethodImpl(Lanes.Hot)]
         public int Read(int count)
         {
             if (Count < count) Refill();

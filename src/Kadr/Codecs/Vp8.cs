@@ -49,6 +49,7 @@ internal sealed class Vp8
     }
 
     /// <summary>Whether the header is that of a picture this size, and the file long enough to hold one.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static bool Fits(ReadOnlySpan<byte> data, int width, int height)
     {
         if (data.Length < 10 || !data[3..6].SequenceEqual((ReadOnlySpan<byte>)[0x9D, 0x01, 0x2A])) return false;
@@ -66,6 +67,7 @@ internal sealed class Vp8
     /// Writes red, green and blue into <paramref name="rgba"/>. The fourth byte is set to 255 when <paramref name="opaque"/> and left alone otherwise.
     /// False for a damaged file and for one that is not of the given size.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     public static bool Decode(ReadOnlySpan<byte> data, int width, int height, Span<byte> rgba, bool opaque, CancellationToken ct)
     {
         if (!Fits(data, width, height)) return false;
@@ -73,6 +75,7 @@ internal sealed class Vp8
         return new Vp8(width, height).Read(data.Slice(10, first), data[(10 + first)..], rgba, opaque, ct);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private bool Read(ReadOnlySpan<byte> first, ReadOnlySpan<byte> rest, Span<byte> rgba, bool opaque, CancellationToken ct)
     {
         var header = new BoolReader(first);
@@ -192,6 +195,7 @@ internal sealed class Vp8
         return true;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static byte SmallMode(ref BoolReader reader, int above, int left)
     {
         var chances = Vp8Tables.SmallModes.Slice(above * 90 + left * 9, 9);
@@ -206,6 +210,7 @@ internal sealed class Vp8
     /// All coefficients of a macroblock, already multiplied by their steps. <paramref name="kinds"/> says for each block whether it has none (0),
     /// only the first (1) or more (2). False when nothing is left to correct.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private bool Residue(ref BoolReader reader, Span<byte> above, scoped Span<byte> left, bool small, int[] steps, scoped Span<short> into, scoped Span<byte> kinds)
     {
         var (type, first) = (3, 0);
@@ -234,6 +239,7 @@ internal sealed class Vp8
     }
 
     /// <summary>One block of coefficients. Returns the place after the last one that is not zero.</summary>
+    [MethodImpl(Lanes.Hot)]
     private int Block(ref BoolReader reader, int type, int context, int first, int firstStep, int step, scoped Span<short> into)
     {
         ReadOnlySpan<byte> chances = _chances.AsSpan(type * 264, 264), bands = Bands, order = ZigZag;
@@ -312,6 +318,7 @@ internal sealed class Vp8
     }
 
     /// <summary>The rest of a coefficient larger than four.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static int Large(ref BoolReader reader, ReadOnlySpan<byte> chances)
     {
         if (!reader.Bit(chances[6])) return !reader.Bit(chances[7]) ? 5 + reader.One(159) : 7 + 2 * reader.One(165) + reader.One(145);
@@ -332,6 +339,7 @@ internal sealed class Vp8
     };
 
     /// <summary>The inverse Walsh-Hadamard transform. Each result is the first coefficient of one luma block.</summary>
+    [MethodImpl(Lanes.Hot)]
     internal static void SpreadAverages(ReadOnlySpan<short> averages, Span<short> into)
     {
         Span<int> middle = stackalloc int[16];
@@ -354,6 +362,7 @@ internal sealed class Vp8
     /// <summary>
     /// Puts around the new row what prediction expects there. Above lies the last row as it was before smoothing; its smoothed form is set aside.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private void Surround(int row)
     {
         var lumaAbove = _luma.AsSpan((Tail - 1) * _stride, _stride);
@@ -379,6 +388,7 @@ internal sealed class Vp8
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private void Rebuild(int x, int row, bool small, ReadOnlySpan<byte> modes, int chromaMode, ReadOnlySpan<short> coefficients, ReadOnlySpan<byte> kinds)
     {
         var at = Tail * _stride + Border + x * 16;
@@ -408,6 +418,7 @@ internal sealed class Vp8
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     internal static void PredictWhole(Span<byte> plane, int at, int stride, int size, int mode, bool hasAbove, bool hasLeft)
     {
         var above = plane.Slice(at - stride, size);
@@ -444,6 +455,7 @@ internal sealed class Vp8
     }
 
     /// <summary>One of the ten ways to guess 4×4 pixels from those above and to the left.</summary>
+    [MethodImpl(Lanes.Hot)]
     internal static void PredictSmall(Span<byte> plane, int at, int stride, int mode)
     {
         // The edge as one line: up the left side (0 to 3), the corner (4), then along the top and beyond it (5 to 12).
@@ -518,6 +530,7 @@ internal sealed class Vp8
     }
 
     /// <summary>Adds the inverse DCT of one block to the prediction.</summary>
+    [MethodImpl(Lanes.Hot)]
     internal static void Correct(ReadOnlySpan<short> block, int kind, Span<byte> plane, int at, int stride)
     {
         Vector128<short> upper, lower; // two rows of four in each
@@ -540,6 +553,7 @@ internal sealed class Vp8
         BinaryPrimitives.WriteUInt32LittleEndian(plane[(at + 3 * stride)..], done[3]);
 
         // One direction of the transform, on four columns at once.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (Vector128<short>, Vector128<short>) Half(Vector128<short> r01, Vector128<short> r23)
         {
             // 20091 and 35468 stand for √2·cos(π/8) - 1 and √2·sin(π/8). The second does not fit a signed 16-bit number, so 65536 is taken off and added back.
@@ -552,6 +566,7 @@ internal sealed class Vp8
         }
 
         // Rows become columns.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (Vector128<short>, Vector128<short>) Turn(Vector128<short> r01, Vector128<short> r23)
         {
             var (a, b) = (Lanes.Low(r01, r23), Lanes.High(r01, r23)); // 00 20 01 21 02 22 03 23 and 10 30 11 31 12 32 13 33
@@ -562,6 +577,7 @@ internal sealed class Vp8
     // ---- Smoothing of block edges ----
 
     /// <summary>Smooths a finished row of macroblocks, paints what will not change any more and makes room for the next row.</summary>
+    [MethodImpl(Lanes.Hot)]
     private void Finish(int row, bool simple, Span<byte> rgba, bool opaque)
     {
         _luma.AsSpan((Tail + 15) * _stride, _stride).CopyTo(_lumaBelow);
@@ -592,6 +608,7 @@ internal sealed class Vp8
         _chroma.AsSpan(8 * _stride, Tail * _stride).CopyTo(_chroma);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private void Smooth(int x, int row, Smoothing smoothing, bool inside, bool simple)
     {
         var (level, interior, _) = smoothing;
@@ -633,6 +650,7 @@ internal sealed class Vp8
     private static Vector128<byte> Transposed => Vector128.Create((byte)0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15);
 
     /// <summary>Four columns of sixteen pixels, eight from each place, as four rows.</summary>
+    [MethodImpl(Lanes.Hot)]
     private void LayDown(ReadOnlySpan<byte> plane, int upper, int lower, Span<byte> into)
     {
         var stride = _stride;
@@ -651,6 +669,7 @@ internal sealed class Vp8
     }
 
     /// <summary>The opposite of <see cref="LayDown"/>.</summary>
+    [MethodImpl(Lanes.Hot)]
     private void StandUp(ReadOnlySpan<byte> from, Span<byte> plane, int upper, int lower)
     {
         var stride = _stride;
@@ -678,6 +697,7 @@ internal sealed class Vp8
     /// Smooths sixteen places of an edge between two rows: four pixels are read and up to three changed on both sides.
     /// An edge between macroblocks is smoothed <paramref name="wide"/>r than one inside.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Edge(Span<byte> plane, int at, int stride, int limit, Smoothing smoothing, bool wide, bool simple)
     {
         var above = plane.Slice(at - 4 * stride, 3 * stride + 16);
@@ -735,16 +755,21 @@ internal sealed class Vp8
         Store(Vector128.SubtractSaturate(sq1, second), below[stride..]);
         Store(Vector128.SubtractSaturate((q2 ^ flip).AsSByte(), third), below[(2 * stride)..]);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Vector128<byte> Apart(Vector128<byte> a, Vector128<byte> b) => Vector128.Max(a, b) - Vector128.Min(a, b);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Vector128<byte> AtMost(Vector128<byte> values, int limit) => Vector128.Equals(Vector128.Max(values, Vector128.Create((byte)limit)), Vector128.Create((byte)limit));
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Vector128<sbyte> Three(Vector128<sbyte> start, Vector128<sbyte> step) =>
             Vector128.AddSaturate(Vector128.AddSaturate(Vector128.AddSaturate(start, step), step), step);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (Vector128<sbyte> Down, Vector128<sbyte> Up) Narrow(Vector128<sbyte> change) =>
             (Vector128.AddSaturate(change, Vector128.Create((sbyte)4)) >> 3, Vector128.AddSaturate(change, Vector128.Create((sbyte)3)) >> 3);
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void Store(Vector128<sbyte> pixels, Span<byte> into) => (pixels.AsByte() ^ Vector128.Create((byte)0x80)).CopyTo(into);
     }
 
@@ -754,6 +779,7 @@ internal sealed class Vp8
     /// One row of a colour plane at twice its width. Every pixel takes 9 parts of the nearest sample, 3 of each next one and 1 of the one across,
     /// rounded exactly as libwebp does it.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Widen(ReadOnlySpan<byte> near, ReadOnlySpan<byte> far, Span<byte> into)
     {
         far = far[..near.Length];
@@ -780,10 +806,12 @@ internal sealed class Vp8
             into[2 + 2 * i] = (byte)((h + 3 * p + 3 * d + v + 8 >> 3) + h >> 1);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Vector128<ushort> Eight(ReadOnlySpan<byte> from, int at) => Vector128.WidenLower(Vector128.CreateScalar(BinaryPrimitives.ReadUInt64LittleEndian(from[at..])).AsByte());
     }
 
     /// <summary>Video-range BT.601 to RGB, in the fixed-point arithmetic of libwebp.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void ToRgb(ReadOnlySpan<byte> luma, ReadOnlySpan<byte> blue, ReadOnlySpan<byte> red, Span<byte> rgba, bool opaque)
     {
         blue = blue[..luma.Length];
@@ -816,6 +844,7 @@ internal sealed class Vp8
         }
 
         // The samples come in the upper bytes, so the upper half of a product is the product shifted right by 8.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static (Vector128<short> R, Vector128<short> G, Vector128<short> B) Eight(Vector128<ushort> y, Vector128<ushort> u, Vector128<ushort> v)
         {
             y = Lanes.MultiplyHigh(y, 19077);
@@ -825,6 +854,7 @@ internal sealed class Vp8
             return (r, g, b.AsInt16());
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void Store(Vector128<short> pixels, Span<byte> into, bool opaque)
         {
             var whole = pixels.AsByte();
@@ -832,6 +862,7 @@ internal sealed class Vp8
             whole.CopyTo(into);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static byte Clamp(int value) => (byte)Math.Clamp(value >> 6, 0, 255);
     }
 
@@ -903,6 +934,7 @@ internal sealed class Vp8
 
         public int One(int chance) => Bit(chance) ? 1 : 0;
 
+        [MethodImpl(Lanes.Hot)]
         public int Bits(int count)
         {
             var value = 0;
@@ -911,6 +943,7 @@ internal sealed class Vp8
         }
 
         /// <summary>A number with a sign, or zero when it is left out.</summary>
+        [MethodImpl(Lanes.Hot)]
         public int Optional(int bits)
         {
             if (!Bit(128)) return 0;

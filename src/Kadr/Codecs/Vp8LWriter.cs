@@ -33,6 +33,7 @@ internal static class Vp8LWriter
     private static readonly byte[] NearCodes = BuildNearCodes();
 
     /// <summary>A whole lossless picture: the body of a <c>VP8L</c> chunk. Null when a side is longer than the format can hold.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Pixels picture, CancellationToken ct = default)
     {
         var (width, height, rgba) = picture;
@@ -55,6 +56,7 @@ internal static class Vp8LWriter
     /// The stream after signature and size, for which there may be <paramref name="room"/>. Without <paramref name="colour"/> only green counts, as in the
     /// transparency of lossy files. The pixels are worked on in place and are lost.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     public static byte[] Encode(uint[] pixels, int width, int height, bool colour, CancellationToken ct, int room = 0)
     {
         var palette = Palette(pixels);
@@ -76,6 +78,7 @@ internal static class Vp8LWriter
     // ---- Transforms ----
 
     /// <summary>All colours in order, or null when there are more than 256.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static uint[]? Palette(ReadOnlySpan<uint> pixels)
     {
         var colours = new HashSet<uint>();
@@ -90,6 +93,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Which part of the pixels equals the one to the left or above.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static double Repeats(ReadOnlySpan<uint> pixels, int width)
     {
         var same = 0;
@@ -137,6 +141,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Red and blue as their difference from green.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void LessGreen(Span<uint> pixels)
     {
         foreach (ref var pixel in pixels)
@@ -169,6 +174,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Leaves of every pixel what its neighbours do not foretell. Returns how that was done in every block.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static uint[] Predict(uint[] pixels, int width, int height, CancellationToken ct)
     {
         const int Side = 1 << Block, Tried = 4;
@@ -230,6 +236,7 @@ internal static class Vp8LWriter
         return modes;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static int Smallest(ReadOnlySpan<int> sizes)
     {
         var best = 0;
@@ -238,6 +245,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>How much each of the 13 predictions leaves of a block, all in one go, as they share the neighbours.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Sizes(ReadOnlySpan<uint> pixels, int at, int count, int rows, int width, Span<int> sizes, Span<uint> rests)
     {
         const int Whole = 1 << 2 * Block;
@@ -329,6 +337,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Takes from red and blue what follows from green, and from blue what follows from red. Returns the factors of every block.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static uint[] Colours(Span<uint> pixels, int width, int height, CancellationToken ct)
     {
         const int Side = 1 << ColourBlock;
@@ -366,6 +375,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>The factor, in 32nds, of <paramref name="cause"/> that leaves the least of <paramref name="values"/>.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static int Factor(ReadOnlySpan<short> values, ReadOnlySpan<short> cause)
     {
         var (best, least) = (0, Left(values, cause, 0));
@@ -430,6 +440,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>One entropy-coded picture: the main one, a palette or the settings of blocks.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Picture(Bits file, Plan plan, CancellationToken ct)
     {
         var (pixels, width, main, cacheBits) = (plan.Pixels, plan.Width, plan.Main, plan.Prices.CacheBits);
@@ -468,6 +479,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Tries every size of the memory for recent colours, and gives the prices with the best. Only what is named instead of written out is counted anew.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static Counts Recents(List<Token> tokens, ReadOnlySpan<uint> pixels, int width)
     {
         ReadOnlySpan<int> sizes = [2, 5, 8, 10];
@@ -510,6 +522,7 @@ internal static class Vp8LWriter
     {
         private readonly int _greens = size - 3 * Literals - Distances;
 
+        [MethodImpl(Lanes.Hot)]
         public void Pixel(int at, uint pixel)
         {
             var code = Codes(at);
@@ -519,6 +532,7 @@ internal static class Vp8LWriter
 
         public void Recent(int at, int slot) => file.Code(Codes(at)[Literals + Lengths + slot]);
 
+        [MethodImpl(Lanes.Hot)]
         public void Copy(int at, int length, int distance)
         {
             var code = Codes(at);
@@ -539,6 +553,7 @@ internal static class Vp8LWriter
         private readonly int _across = width + (1 << bits) - 1 >> bits;
         private int _block, _end;
 
+        [MethodImpl(Lanes.Hot)]
         public int Block(int at)
         {
             if (at < _end) return _block;
@@ -562,6 +577,7 @@ internal static class Vp8LWriter
         /// Found by a hash of two pixels and a chain of the places where it was seen. Among equal pixels the hash is that of the colour and how long it goes on,
         /// or an even background would hide everything.
         /// </summary>
+        [MethodImpl(Lanes.Hot)]
         public static Found In(ReadOnlySpan<uint> pixels, int width, CancellationToken ct)
         {
             const int HashBits = 16, MostTries = 16, Good = 128, GoodEnough = 1024, Far = 4096;
@@ -601,6 +617,7 @@ internal static class Vp8LWriter
         /// The same for what prediction leaves of a picture. That hardly ever repeats except next to itself, and short copies from afar cost more than the pixels.
         /// So only the last place with the same four pixels is looked at. It is kept with a part of their hash, which tells most others apart at once.
         /// </summary>
+        [MethodImpl(Lanes.Hot)]
         public static Found InRest(ReadOnlySpan<uint> pixels, int width, CancellationToken ct)
         {
             const int HashBits = 16, GoodEnough = 128, Gain = 8;
@@ -632,6 +649,7 @@ internal static class Vp8LWriter
         }
 
         /// <summary>Takes a copy from this place when it is longer than the one at hand by <paramref name="gain"/> or more.</summary>
+        [MethodImpl(Lanes.Hot)]
         private static void Try(ReadOnlySpan<uint> pixels, int at, int place, int gain, ref int length, ref int back)
         {
             var most = Math.Min(LongestCopy, pixels.Length - at);
@@ -641,6 +659,7 @@ internal static class Vp8LWriter
             if (same >= needed) (length, back) = (same, at - place);
         }
 
+        [MethodImpl(Lanes.Hot)]
         private uint Add(int at, uint known, int length, int back)
         {
             var copy = length >= 2 ? (uint)back << 12 | (uint)length : 0;
@@ -681,6 +700,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>The first guess: every copy of three pixels or more, unless a longer one starts at the next pixel.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static List<Token> Longest(Found copies, int count)
     {
         var way = new Way();
@@ -707,6 +727,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>The cheapest way through the picture at the given prices, stretch by stretch. A copy is the longest one, one from the left or one from above.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static List<Token> Cheapest(Found copies, ReadOnlySpan<uint> pixels, int width, Counts prices, CancellationToken ct)
     {
         var stretch = Math.Min(1 << 16, pixels.Length);
@@ -778,6 +799,7 @@ internal static class Vp8LWriter
     private static readonly bool[] IsLengthEnd = [.. Enumerable.Range(0, LongestCopy + 1).Select(length => LengthEnds.Contains(length))];
 
     /// <summary>A distance the way it is stored: near places have short numbers of their own.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static int Near(int back, int width)
     {
         var (up, left) = (back / width, back % width);
@@ -787,6 +809,7 @@ internal static class Vp8LWriter
         return back + 120;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static byte[] BuildNearCodes()
     {
         var codes = new byte[128];
@@ -811,6 +834,7 @@ internal static class Vp8LWriter
 
     private static readonly double[] SmallLogs = [0, .. Enumerable.Range(1, 1023).Select(FullLog2)];
 
+    [MethodImpl(Lanes.Hot)]
     private static double FullLog2(int value)
     {
         var whole = BitOperations.Log2((uint)value);
@@ -853,6 +877,7 @@ internal static class Vp8LWriter
 
         public static int Slot(uint pixel, int bits) => (int)(pixel * 0x1E35A7BD >> 32 - bits);
 
+        [MethodImpl(Lanes.Hot)]
         public int[] Count(out long extra)
         {
             var counter = new Counter(new int[Size], _greens);
@@ -896,6 +921,7 @@ internal static class Vp8LWriter
 
         public readonly int[] Counts => counts;
 
+        [MethodImpl(Lanes.Hot)]
         public readonly void Pixel(int at, uint pixel)
         {
             counts[pixel >> 8 & 0xFF]++;
@@ -906,6 +932,7 @@ internal static class Vp8LWriter
 
         public readonly void Recent(int at, int slot) => counts[Literals + Lengths + slot]++;
 
+        [MethodImpl(Lanes.Hot)]
         public void Copy(int at, int length, int distance)
         {
             var (first, _, bits) = Split(length);
@@ -942,6 +969,7 @@ internal static class Vp8LWriter
         public double Size { get; }
 
         /// <summary>The price of every symbol of one code, if there is room for it. Returns that of all together, with the code itself.</summary>
+        [MethodImpl(Lanes.Hot)]
         public static double Price(ReadOnlySpan<int> counts, Span<float> prices)
         {
             var total = 0L;
@@ -981,6 +1009,7 @@ internal static class Vp8LWriter
         }
 
         /// <summary>One pixel written out, or named when it is among the recent ones. It is one of them afterwards.</summary>
+        [MethodImpl(Lanes.Hot)]
         public float Pixel(uint pixel, uint[] cache)
         {
             if (CacheBits > 0)
@@ -998,6 +1027,7 @@ internal static class Vp8LWriter
     {
         private const int Most = 24, Rounds = 6;
 
+        [MethodImpl(Lanes.Hot)]
         public static Groups Find(Symbols symbols, int width, int height, bool main, CancellationToken ct)
         {
             var kinds = new Range[5];
@@ -1064,6 +1094,7 @@ internal static class Vp8LWriter
         }
 
         /// <summary>Joins two groups as long as that makes the file smaller.</summary>
+        [MethodImpl(Lanes.Hot)]
         private static Groups Join(int[][] groups, int[] of, Range[] kinds, int bits, CancellationToken ct)
         {
             const double Named = 40; // about what one more group adds besides its codes
@@ -1093,6 +1124,7 @@ internal static class Vp8LWriter
             }
         }
 
+        [MethodImpl(Lanes.Hot)]
         private static double Price(int[] counts, Range[] kinds, Span<float> prices)
         {
             var size = 0.0;
@@ -1100,6 +1132,7 @@ internal static class Vp8LWriter
             return size;
         }
 
+        [MethodImpl(Lanes.Hot)]
         private static float Cost((int Symbol, int Count)[] block, float[] prices)
         {
             var cost = 0f;
@@ -1107,6 +1140,7 @@ internal static class Vp8LWriter
             return cost;
         }
 
+        [MethodImpl(Lanes.Hot)]
         private static int[][] Add(int[] of, (int Symbol, int Count)[][] blocks, int count, int size)
         {
             var groups = new int[count][];
@@ -1185,6 +1219,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Writes a prefix code fitted to the counts, and gives the code of every symbol as bits * 16 + length.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void WriteCode(Bits file, ReadOnlySpan<int> counts, Span<uint> codes)
     {
         var used = counts.Length - counts.Count(0);
@@ -1255,6 +1290,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Lengths of the best prefix code in which none is longer than <paramref name="most"/> bits. Huffman's method, with rare symbols counted as less rare until it fits.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static byte[] Fit(ReadOnlySpan<int> given, int most)
     {
         var counts = given.ToArray();
@@ -1286,6 +1322,7 @@ internal static class Vp8LWriter
     }
 
     /// <summary>Codes in the order the format prescribes, with their bits reversed, because the file is read from the lowest bit.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static uint[] Codes(byte[] lengths)
     {
         var codes = new uint[lengths.Length];
@@ -1317,6 +1354,7 @@ internal static class Vp8LWriter
         /// <summary>Two at once, which together have 30 bits at most.</summary>
         public void Codes(uint first, uint second) => Write(first >> 4 | second >> 4 << (int)(first & 15), (int)((first & 15) + (second & 15)));
 
+        [MethodImpl(Lanes.Hot)]
         public void Write(uint value, int bits)
         {
             _window |= (ulong)value << _count;
@@ -1330,6 +1368,7 @@ internal static class Vp8LWriter
         }
 
         /// <summary>The file, after some room left empty.</summary>
+        [MethodImpl(Lanes.Hot)]
         public byte[] ToArray(int room)
         {
             var rest = _count + 7 >> 3;

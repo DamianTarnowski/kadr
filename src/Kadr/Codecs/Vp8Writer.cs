@@ -94,6 +94,7 @@ internal sealed class Vp8Writer
     private const int SureWhole = 13, SureSmall = 13;
 
     /// <summary>The body of a <c>VP8 </c> chunk. Null when a side, or what has to be said about the blocks, is too long for the format.</summary>
+    [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default, int mostModes = MostModes)
     {
         if (picture.Width > 16_383 || picture.Height > 16_383) return null;
@@ -122,6 +123,7 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>Quality to the index of the step tables, on the same scale as libwebp.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static int Index(int quality)
     {
         var part = quality / 100.0;
@@ -135,6 +137,7 @@ internal sealed class Vp8Writer
     /// Nobody sees the colour of a fully transparent pixel, so it takes one that is cheap to write and does no harm next to visible pixels: the mean of what
     /// is visible in its square of 8×8, or in the nearest square where anything is. Without such pixels the picture itself comes back.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static Pixels Hide(Pixels picture)
     {
         const int Side = 8;
@@ -179,6 +182,7 @@ internal sealed class Vp8Writer
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private void TakeLuma(Pixels picture, int row)
     {
         var (width, height, rgba) = picture;
@@ -207,6 +211,7 @@ internal sealed class Vp8Writer
         }
     }
 
+    [MethodImpl(Lanes.Hot)]
     private void TakeChroma(Pixels picture, int row)
     {
         var (width, height, rgba) = picture;
@@ -252,6 +257,7 @@ internal sealed class Vp8Writer
     /// The eye, and SSIM as its stand-in, sees an error sooner where the picture is calm. Macroblocks are therefore put into four groups by how much they hide, and
     /// the calmer ones get smaller steps. Those in the middle, by the bits they take, keep the step of the quality asked for, so that the file stays as long as it was.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private void Divide(Pixels picture, CancellationToken ct)
     {
         var busy = new int[_blocks.Length];
@@ -292,6 +298,7 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>How much a macroblock hides: the logarithm of twice the variance and a constant, as SSIM has them, over its quarters, in 1/256.</summary>
+    [MethodImpl(Lanes.Hot)]
     private int Busy(int at)
     {
         uint weight = 0;
@@ -318,6 +325,7 @@ internal sealed class Vp8Writer
 
     // ---- Choices ----
 
+    [MethodImpl(Lanes.Hot)]
     private void Row(int row)
     {
         _modesLeft.AsSpan().Clear();
@@ -335,6 +343,7 @@ internal sealed class Vp8Writer
         _chromaDone.AsSpan(8 * _stride).CopyTo(_chromaDone);
     }
 
+    [MethodImpl(Lanes.Hot)]
     private void Block(int x, int row)
     {
         var at = _stride + Border + x * 16;
@@ -410,6 +419,7 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>What it really costs. Its pixels and levels are left in the work space.</summary>
+    [MethodImpl(Lanes.Hot)]
     private long Whole(int at, int best, bool hasAbove, bool hasLeft, ReadOnlySpan<byte> above, long most)
     {
         var cost = WholePrices[best] * _now.PriceWhole;
@@ -437,6 +447,7 @@ internal sealed class Vp8Writer
         return cost;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static int Least(ReadOnlySpan<long> values)
     {
         var least = 0;
@@ -447,6 +458,7 @@ internal sealed class Vp8Writer
     /// <summary>
     /// About what a block will cost: small coefficients as the error they leave, larger ones as an error of about half a step and as bits that grow with them.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static long Guess(ReadOnlySpan<short> coefficients, in Quantizer steps, long slope)
     {
         var (a, b) = (Vector128.Abs(Vector128.Create(coefficients[..8])), Vector128.Abs(Vector128.Create(coefficients[8..16])));
@@ -460,6 +472,7 @@ internal sealed class Vp8Writer
     private int Offset(int i) => (i >> 2) * 4 * _stride + (i & 3) * 4;
 
     /// <summary>Guesses the luma in 16 small blocks and returns what they cost, or the highest number as soon as that is more than <paramref name="most"/>.</summary>
+    [MethodImpl(Lanes.Hot)]
     private long Small(int at, int x, ReadOnlySpan<byte> above, Span<byte> modes, long most)
     {
         Span<byte> done = _lumaDone;
@@ -517,6 +530,7 @@ internal sealed class Vp8Writer
         return total;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private int Chroma(int at, bool hasAbove, bool hasLeft, ReadOnlySpan<byte> above)
     {
         ReadOnlySpan<int> modePrices = [Bool.Zero(142), Bool.One(142) + Bool.One(114) + Bool.One(183), Bool.One(142) + Bool.Zero(114), Bool.One(142) + Bool.One(114) + Bool.Zero(183)];
@@ -583,6 +597,7 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>What <see cref="Vp8.PredictSmall"/> makes in each of the ten modes. Most are the same means of neighbours in another order.</summary>
+    [MethodImpl(Lanes.Hot)]
     internal static void PredictAll(ReadOnlySpan<byte> plane, int at, int stride, Span<Vector128<byte>> into)
     {
         into = into[..SmallModes];
@@ -626,6 +641,7 @@ internal sealed class Vp8Writer
     /// <summary>
     /// The DCT of what two guesses missed in one block of 4×4 pixels each, scaled as the inverse one expects it: a difference of 1 everywhere gives 8.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Forward(Vector128<byte> pictureA, Vector128<byte> guessA, Vector128<byte> pictureB, Vector128<byte> guessB, Span<short> into)
     {
         into = into[..32];
@@ -675,6 +691,7 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>The Walsh-Hadamard transform of the averages of the sixteen luma blocks.</summary>
+    [MethodImpl(Lanes.Hot)]
     private static void Gather(ReadOnlySpan<short> averages, Span<short> into)
     {
         Span<int> middle = stackalloc int[16];
@@ -706,6 +723,7 @@ internal sealed class Vp8Writer
     /// place after the last one that is not zero, and adds error and price. Squared errors of coefficients are larger than those of pixels by the power of
     /// two in scale.
     /// </summary>
+    [MethodImpl(Lanes.Hot)]
     private int Best(ReadOnlySpan<short> coefficients, int type, int context, int first, in Quantizer steps, long price, int scale, Span<short> levels, Span<short> back, ref long cost)
     {
         var (upper, lower) = (Vector128.Create(coefficients[..8]), Vector128.Create(coefficients[8..16]));
@@ -822,6 +840,7 @@ internal sealed class Vp8Writer
 
     // ---- The file ----
 
+    [MethodImpl(Lanes.Hot)]
     private byte[]? File(int width, int height, int mostModes)
     {
         var chances = _tokens.Fit(out var updates);
@@ -944,6 +963,7 @@ internal sealed class Vp8Writer
         private static ushort[] Next(Stack<ushort[]> pages) => pages.TryPop(out var page) ? page : new ushort[Page];
 
         /// <summary>Gives the pages away. Nothing can be added or written after that.</summary>
+        [MethodImpl(Lanes.Hot)]
         public void Leave()
         {
             foreach (var page in _full) pages.Push(page);
@@ -952,6 +972,7 @@ internal sealed class Vp8Writer
         }
 
         /// <summary>Whether so much has come in that the prices should be looked at again. Asked once for every macroblock.</summary>
+        [MethodImpl(Lanes.Hot)]
         public bool Grown(int blocks)
         {
             if (++_blocks < _next) return false;
@@ -960,6 +981,7 @@ internal sealed class Vp8Writer
         }
 
         /// <summary>One block of levels. Returns 1 when there is anything in it, which is the context for its neighbours.</summary>
+        [MethodImpl(Lanes.Hot)]
         public byte Add(int type, int context, int first, ReadOnlySpan<short> levels)
         {
             if (Page - _count < 16 * 24)
@@ -1019,6 +1041,7 @@ internal sealed class Vp8Writer
         private void Raw(int chance, bool yes) => _page[_count++] = (ushort)(Fixed | chance * 2 | (yes ? 1 : 0));
 
         /// <summary>The chances that make the file smallest, together with what it costs to announce them.</summary>
+        [MethodImpl(Lanes.Hot)]
         public byte[] Fit(out bool[] updates)
         {
             var chances = Vp8Tables.Coefficients.ToArray();
@@ -1039,6 +1062,7 @@ internal sealed class Vp8Writer
         private static byte Fitted(long no, long yes) => (byte)Math.Clamp((no * 256 + (no + yes >> 1)) / (no + yes), 1, 255);
 
         /// <summary>The chances so far, held back by the usual ones while there is little to go by.</summary>
+        [MethodImpl(Lanes.Hot)]
         public byte[] SoFar()
         {
             const int Held = 16;
@@ -1047,6 +1071,7 @@ internal sealed class Vp8Writer
             return chances;
         }
 
+        [MethodImpl(Lanes.Hot)]
         public byte[] Write(ReadOnlySpan<byte> chances)
         {
             var file = new Bool((int)((_full.Count * (long)Page + _count) / 6) + 64);
@@ -1088,6 +1113,7 @@ internal sealed class Vp8Writer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static int Level(ReadOnlySpan<ushort> prices, int row, int level) => level < Known - 1 ? prices[row + level] : prices[row + Known - 1] + Extra[level];
 
+        [MethodImpl(Lanes.Hot)]
         private void Set(ReadOnlySpan<byte> chances)
         {
             for (var row = 0; row < 4 * 8 * 3; row++)
@@ -1114,6 +1140,7 @@ internal sealed class Vp8Writer
             }
         }
 
+        [MethodImpl(Lanes.Hot)]
         private static ushort[] BuildExtra()
         {
             var extra = new ushort[2048];
@@ -1134,6 +1161,7 @@ internal sealed class Vp8Writer
             return extra;
         }
 
+        [MethodImpl(Lanes.Hot)]
         private static ushort[] BuildModes()
         {
             var prices = new ushort[SmallModes * SmallModes * SmallModes];
@@ -1159,6 +1187,7 @@ internal sealed class Vp8Writer
 
         public static int Price(int chance, bool yes) => yes ? One(chance) : Zero(chance);
 
+        [MethodImpl(Lanes.Hot)]
         public void Bit(int chance, bool yes)
         {
             var split = 1 + ((_range - 1) * (uint)chance >> 8);
@@ -1172,6 +1201,7 @@ internal sealed class Vp8Writer
         }
 
         /// <summary>The same for many decisions, each with its answer in the lowest bit. No processor can guess the answers, so there is no jump.</summary>
+        [MethodImpl(Lanes.Hot)]
         public void Many(ReadOnlySpan<ushort> tokens, ReadOnlySpan<byte> chances)
         {
             var (low, range, waiting) = (_low, _range, _waiting);
@@ -1199,6 +1229,7 @@ internal sealed class Vp8Writer
         }
 
         // The upper four bytes are ready, but for a carry that may still run through bytes written before.
+        [MethodImpl(Lanes.Hot)]
         private void Flush()
         {
             if (_bytes.Length - _length < 4) Array.Resize(ref _bytes, _bytes.Length * 2);
@@ -1210,6 +1241,7 @@ internal sealed class Vp8Writer
             _length += 4;
         }
 
+        [MethodImpl(Lanes.Hot)]
         private void Carry()
         {
             var i = _length - 1;
@@ -1217,6 +1249,7 @@ internal sealed class Vp8Writer
             _bytes[i]++;
         }
 
+        [MethodImpl(Lanes.Hot)]
         public ReadOnlySpan<byte> End(int spare = 0)
         {
             Array.Resize(ref _bytes, _length + 8 + spare);
@@ -1232,6 +1265,7 @@ internal sealed class Vp8Writer
             foreach (var (place, yes) in Way(mode)) Bit(chances[place], yes);
         }
 
+        [MethodImpl(Lanes.Hot)]
         public static int SmallModePrice(ReadOnlySpan<byte> chances, int mode)
         {
             var price = 0;
