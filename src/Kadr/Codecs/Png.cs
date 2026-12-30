@@ -18,8 +18,22 @@ internal static class Png
     // Adam7: first column, first row, column step, row step.
     private static readonly (int X, int Y, int StepX, int StepY)[] Passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
 
-    public static bool HasColourProfile(ReadOnlySpan<byte> file) =>
-        file.IndexOf("iCCP"u8) >= 0 || (file.IndexOf("gAMA"u8) >= 0 && file.IndexOf("sRGB"u8) < 0);
+    /// <summary>Looks at the chunks before the picture data, where every colour description has to be.</summary>
+    public static bool HasColourProfile(ReadOnlySpan<byte> file)
+    {
+        bool plain = false, described = false;
+        for (var at = 8; file.Length - at >= 12;)
+        {
+            var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
+            var type = file.Slice(at + 4, 4);
+            if (length > file.Length - at - 12 || type.SequenceEqual("IDAT"u8)) break;
+            if (type.SequenceEqual("iCCP"u8) || type.SequenceEqual("cICP"u8)) return true;
+            plain |= type.SequenceEqual("sRGB"u8);
+            described |= type.SequenceEqual("gAMA"u8) || type.SequenceEqual("cHRM"u8);
+            at += 12 + (int)length;
+        }
+        return described && !plain;
+    }
 
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000)
     {
@@ -40,7 +54,7 @@ internal static class Png
             at += 12 + (int)length;
             if (header is null)
             {
-                if (!type.SequenceEqual("IHDR"u8) || Header.Read(body) is not { } read || (long)read.Width * read.Height > maxPixels) return null;
+                if (!type.SequenceEqual("IHDR"u8) || Header.Read(body) is not { } read || (long)read.Width * read.Height > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
                 header = read;
             }
             else if (type.SequenceEqual("PLTE"u8)) { if (length is 0 or > 768 || length % 3 != 0) return null; palette = body; }
@@ -81,6 +95,8 @@ internal static class Png
                 (row, above) = (above, row);
             }
         }
+        // The checksum of the whole picture is verified only when the stream is read to its end. Extra data after the picture is harmless.
+        _ = data.ReadByte();
         return new(h.Width, h.Height, result);
     }
 

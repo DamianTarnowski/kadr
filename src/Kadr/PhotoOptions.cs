@@ -14,7 +14,7 @@ public sealed record PhotoLimits
     /// <summary>Longest accepted side.</summary>
     public int MaxSide { get; init; } = 16_384;
 
-    /// <summary>Most accepted pixels. Decoding takes 4 bytes a pixel, so the default allows about 256 MB for one photo.</summary>
+    /// <summary>Most accepted pixels. Decoding takes 4 bytes a pixel, so the default allows about 256 MB for one photo. The highest possible value is about 536 million.</summary>
     public long MaxPixels { get; init; } = 64_000_000;
 
     /// <summary>Accepted formats.</summary>
@@ -25,6 +25,7 @@ public sealed record PhotoLimits
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxBytes);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSide);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPixels);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPixels, Array.MaxLength / 4, nameof(MaxPixels)); // one array holds the whole picture
         ArgumentNullException.ThrowIfNull(Formats);
     }
 }

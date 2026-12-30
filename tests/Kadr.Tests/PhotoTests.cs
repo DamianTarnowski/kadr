@@ -67,6 +67,42 @@ public sealed class PhotoTests
         AssertQuarters(done, expected);
     }
 
+    [Theory]
+    [InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.Png), InlineData(PhotoFormat.WebP)]
+    public void Orientation_is_found_in_every_format_that_carries_it(PhotoFormat format)
+    {
+        for (ushort orientation = 1; orientation <= 8; orientation++)
+        {
+            var file = Samples.WithExif(format, Samples.BigEndianExif(orientation), 80, 48);
+            using var codec = SKCodec.Create(new MemoryStream(file)); // the judge
+            if (format != PhotoFormat.Png) Assert.Equal(orientation, (int)codec.EncodedOrigin); // Skia does not look for eXIf in PNG
+            Assert.Equal(orientation, Exif.Orientation(file, format));
+            Assert.Equal(orientation >= 5 ? 48 : 80, Done(Photo.Process(file, Same)).Width);
+        }
+    }
+
+    [Fact]
+    public void Any_crop_size_and_orientation_stays_inside_the_photo()
+    {
+        var random = new Random(3);
+        foreach (var format in new[] { PhotoFormat.Jpeg, PhotoFormat.Png })
+            for (var round = 0; round < 400; round++)
+            {
+                var orientation = random.Next(1, 9);
+                var (width, height) = (random.Next(1, 120), random.Next(1, 120));
+                var file = Samples.WithExif(format, Samples.BigEndianExif((ushort)orientation), width, height);
+                if (orientation >= 5) (width, height) = (height, width);
+                var (x, y) = (random.Next(width), random.Next(height));
+                var crop = new PhotoCrop(x, y, random.Next(1, width - x + 1), random.Next(1, height - y + 1));
+                var done = Done(Photo.Process(file, new()
+                {
+                    Crop = crop, Width = random.Next(1, 130), Height = random.Next(1, 130),
+                    Fit = (PhotoFit)random.Next(2), Output = PhotoOutput.Png,
+                }));
+                Assert.True(done.Width <= crop.Width && done.Height <= crop.Height);
+            }
+    }
+
     [Fact]
     public void Orientation_crop_and_resize_work_together()
     {
@@ -178,6 +214,7 @@ public sealed class PhotoTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Cover, Width = 10 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Crop = new(0, 0, 0, 5) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { MaxPixels = 0 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { MaxPixels = long.MaxValue }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { Formats = null! }));
     }
 

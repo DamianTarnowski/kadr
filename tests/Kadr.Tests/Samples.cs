@@ -65,6 +65,45 @@ internal static class Samples
     /// <summary>Adds an EXIF block with the orientation and a camera name that must not survive.</summary>
     public static byte[] WithExif(byte[] jpeg, ushort orientation, string make = "TAJNY-APARAT")
     {
+        byte[] body = [.. "Exif\0\0"u8, .. Tiff(orientation, make)];
+        var start = new byte[4];
+        (start[0], start[1]) = (0xFF, 0xE1);
+        BinaryPrimitives.WriteUInt16BigEndian(start.AsSpan(2), (ushort)(body.Length + 2));
+        return [.. jpeg.AsSpan(0, 2), .. start, .. body, .. jpeg.AsSpan(2)];
+    }
+
+    /// <summary>The same block as iPhones write it: big endian, orientation only.</summary>
+    public static byte[] BigEndianExif(ushort orientation) =>
+        [.. "MM\0*"u8, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, (byte)orientation, 0, 0, 0, 0, 0, 0];
+
+    /// <summary>Puts a raw EXIF block where each format keeps it.</summary>
+    public static byte[] WithExif(PhotoFormat format, byte[] tiff, int width, int height)
+    {
+        var file = File(format, width, height);
+        switch (format)
+        {
+            case PhotoFormat.Jpeg:
+                return [.. file.AsSpan(0, 2), 0xFF, 0xE1, 0, (byte)(tiff.Length + 8), .. "Exif\0\0"u8, .. tiff, .. file.AsSpan(2)];
+            case PhotoFormat.Png:
+                byte[] chunk = [0, 0, 0, (byte)tiff.Length, .. "eXIf"u8, .. tiff, 0, 0, 0, 0];
+                var crc = ~0u;
+                foreach (var value in chunk.AsSpan(4, tiff.Length + 4))
+                {
+                    crc ^= value;
+                    for (var bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? 0xEDB88320 ^ crc >> 1 : crc >> 1;
+                }
+                BinaryPrimitives.WriteUInt32BigEndian(chunk.AsSpan(chunk.Length - 4), ~crc);
+                return [.. file.AsSpan(0, 33), .. chunk, .. file.AsSpan(33)];
+            default: // WebP needs the extended header to carry EXIF
+                byte[] extended = [.. "VP8X"u8, 10, 0, 0, 0, 0x08, 0, 0, 0, (byte)(width - 1), 0, 0, (byte)(height - 1), 0, 0];
+                byte[] webp = [.. file.AsSpan(0, 12), .. extended, .. file.AsSpan(12), .. "EXIF"u8, (byte)tiff.Length, 0, 0, 0, .. tiff];
+                BinaryPrimitives.WriteInt32LittleEndian(webp.AsSpan(4), webp.Length - 8);
+                return webp;
+        }
+    }
+
+    private static byte[] Tiff(ushort orientation, string make)
+    {
         var text = System.Text.Encoding.ASCII.GetBytes(make + "\0");
         var tiff = new byte[8 + 2 + 2 * 12 + 4 + text.Length];
         "II*\0"u8.CopyTo(tiff);
@@ -73,12 +112,7 @@ internal static class Samples
         Entry(tiff.AsSpan(10), 0x010F, 2, (uint)text.Length, 38);
         Entry(tiff.AsSpan(22), 0x0112, 3, 1, orientation);
         text.CopyTo(tiff, 38);
-        var block = new byte[4 + 6 + tiff.Length];
-        block[0] = 0xFF; block[1] = 0xE1;
-        BinaryPrimitives.WriteUInt16BigEndian(block.AsSpan(2), (ushort)(block.Length - 2));
-        "Exif\0\0"u8.CopyTo(block.AsSpan(4));
-        tiff.CopyTo(block, 10);
-        return [.. jpeg.AsSpan(0, 2), .. block, .. jpeg.AsSpan(2)];
+        return tiff;
 
         static void Entry(Span<byte> at, ushort tag, ushort type, uint count, uint value)
         {

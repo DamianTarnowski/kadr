@@ -42,6 +42,47 @@ public sealed class PngTests
     }
 
     [Fact]
+    public void Colour_description_is_read_from_chunks_and_not_from_the_picture_data()
+    {
+        var file = Samples.File(PhotoFormat.Png);
+        Assert.False(Png.HasColourProfile(file));
+        foreach (var name in new[] { "iCCP", "cICP", "gAMA", "cHRM" })
+        {
+            byte[] chunk = [0, 0, 0, 4, .. System.Text.Encoding.ASCII.GetBytes(name), 1, 2, 3, 4, 0, 0, 0, 0];
+            Assert.True(Png.HasColourProfile([.. file.AsSpan(0, 33), .. chunk, .. file.AsSpan(33)]));
+            Assert.False(Png.HasColourProfile([.. file, .. chunk])); // after the picture it means nothing
+        }
+    }
+
+    [Theory]
+    [InlineData("untouched", true)]
+    [InlineData("wrong checksum", false)]
+    [InlineData("extra rows", true)]
+    public void The_end_of_the_picture_data_is_judged_as_skia_judges_it(string change, bool accepted)
+    {
+        const int Width = 30, Height = 20;
+        var random = new Random(5);
+        var rows = new byte[(Width * 4 + 1) * (Height + (change == "extra rows" ? 3 : 0))];
+        random.NextBytes(rows);
+        for (var at = 0; at < rows.Length; at += Width * 4 + 1) rows[at] = 0; // no filter
+        using var packed = new MemoryStream();
+        using (var zlib = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true)) zlib.Write(rows);
+        var data = packed.ToArray();
+        if (change == "wrong checksum") data[^2] ^= 0x5A;
+        byte[] file =
+        [
+            0x89, .. "PNG\r\n"u8, 0x1A, 0x0A,
+            0, 0, 0, 13, .. "IHDR"u8, 0, 0, 0, Width, 0, 0, 0, Height, 8, 6, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, (byte)(data.Length >> 8), (byte)data.Length, .. "IDAT"u8, .. data, 0, 0, 0, 0,
+            0, 0, 0, 0, .. "IEND"u8, 0, 0, 0, 0,
+        ];
+        FixChecksums(file);
+        using var codec = SKCodec.Create(new MemoryStream(file));
+        var skia = codec.GetPixels(new SKImageInfo(Width, Height, SKColorType.Rgba8888, SKAlphaType.Unpremul), out _);
+        Assert.Equal((accepted, accepted), (skia == SKCodecResult.Success, Png.Decode(file) is not null));
+    }
+
+    [Fact]
     public void Public_test_pictures_match_skia()
     {
         if (Suite is null) Assert.Skip("KADR_PNGSUITE is not set.");
