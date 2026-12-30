@@ -83,8 +83,8 @@ How much memory a photo takes, as the highest of the whole process, for 8000×80
 | JPEG to a WebP in full size | 1222 MB | 419 MB |
 | The same, turned by EXIF | 1478 MB | 676 MB |
 | JPEG to a lossless WebP in full size | 3586 MB | 908 MB |
-| The same, smooth or grey | not measured | 1627 and 1537 MB |
-| PNG with soft transparency to a WebP in full size | not measured | 1836 MB |
+| The same, smooth or grey | not measured | 1578 and 1473 MB |
+| PNG with soft transparency to a WebP in full size | not measured | 1824 MB |
 | Progressive CMYK JPEG to a lossless WebP in full size | not measured | 1446 MB |
 
 About 50 MB of each is .NET itself and the file. A JPEG is read, shrunk and saved row by row: two rows of its blocks and the rows under the filter are in memory, never the whole picture. A lossy WebP needs the picture twice, so it keeps it as luma and chroma, 1.5 bytes a pixel, and besides that every decision until the chances for them are known. What still needs the whole picture: PNG, WebP, GIF and BMP as a source, a photo turned by EXIF once it has been shrunk, the two lossless outputs, and a JPEG in several scans, where a progressive one keeps two bytes for each sample of the size decoded.
