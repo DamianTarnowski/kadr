@@ -77,12 +77,7 @@ internal static class Engine
                 var halvings = orders.ConvertAll(Halvings);
                 while (sizes.Count <= halvings.Max()) sizes.Add(new(new Halved(sizes[^1].Add())));
                 var readers = halvings.Select(times => sizes[times].Add()).ToArray();
-                var several = new Rows[orders.Count];
-                for (var i = 0; i < several.Length; i++)
-                {
-                    if (Smaller(data, readers[i], orders[i], halvings[i]) is not { } one) return Damaged();
-                    several[i] = one;
-                }
+                var several = orders.Select((order, i) => Smaller(readers[i], order, halvings[i])).ToArray();
                 if (Shared.Collect(data, several, readers) is not { } pictures || !jpeg.Sound(data)) return Damaged();
                 for (var i = 0; i < pictures.Length; i++)
                 {
@@ -91,7 +86,7 @@ internal static class Engine
                 }
                 return results;
             }
-            if (Smaller(data, large, only) is not { } rows) return Damaged();
+            var rows = Smaller(large, only);
             if (orientation != 1)
             {
                 if (Turn.Upright(rows, data, orientation) is not { } upright) return Damaged();
@@ -120,11 +115,11 @@ internal static class Engine
             return times;
         }
 
-        Rows? Smaller(ReadOnlySpan<byte> data, Rows large, Order order, int halvings = 0)
+        Rows Smaller(Rows large, Order order, int halvings = 0)
         {
             var size = 1d / (1 << halvings);
-            var rows = Resizer.Resize(large, data, order.Part.Scale(shrunk * size), right * size, bottom * size, order.Across, order.Down, ct, new(frame.Left >> halvings, frame.Top >> halvings, 0, 0));
-            return rows is null || late is null ? rows : new Converted(rows, late);
+            var rows = Resizer.Resize(large, order.Part.Scale(shrunk * size), right * size, bottom * size, order.Across, order.Down, ct, new(frame.Left >> halvings, frame.Top >> halvings, 0, 0));
+            return late is null ? rows : new Converted(rows, late);
         }
 
         void Finish(Pixels small, Order order) => results[order.Index] = Save(Turn.Upright(small, orientation), order, header, ct);

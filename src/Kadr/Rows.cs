@@ -14,8 +14,11 @@ internal abstract class Rows
     public int Width { get; protected set; }
     public int Height { get; protected set; }
 
-    /// <summary>The next row as RGBA. False when the file turns out to be damaged: then there is no picture, and what has been given before does not count.</summary>
+    /// <summary>The next row as RGBA, with every byte of it written. False when the file turns out to be damaged: then there is no picture, and what has been given before does not count.</summary>
     public abstract bool Next(ReadOnlySpan<byte> file, Span<byte> row);
+
+    /// <summary>Passes over rows that are not needed. That costs nothing here, and less than reading them later.</summary>
+    public abstract void Skip(int rows);
 
     /// <summary>All rows at once, or null for a damaged file.</summary>
     [MethodImpl(Lanes.Hot)]
@@ -41,6 +44,8 @@ internal sealed class Kept : Rows
         return true;
     }
 
+    public override void Skip(int rows) => _y += rows;
+
     public override Pixels Whole(ReadOnlySpan<byte> file) => _picture;
 }
 
@@ -58,6 +63,8 @@ internal sealed class Converted : Rows
         _colour.Convert(row);
         return true;
     }
+
+    public override void Skip(int rows) => _source.Skip(rows);
 }
 
 /// <summary>The same picture at half the size: every pixel is the mean of four. A row or a column without another is taken twice.</summary>
@@ -78,6 +85,12 @@ internal sealed class Halved : Rows
         Mean(MemoryMarshal.Cast<byte, uint>(_one.AsSpan()), MemoryMarshal.Cast<byte, uint>((last ? _one : _two).AsSpan()), MemoryMarshal.Cast<byte, uint>(row), 0x00010001 + _half);
         _half ^= 0x00010001;
         return true;
+    }
+
+    public override void Skip(int rows)
+    {
+        _source.Skip(Math.Min(rows * 2, _source.Height - _source.Seen));
+        if (rows % 2 > 0) _half ^= 0x00010001;
     }
 
     /// <summary>Nobody asks for more rows.</summary>
@@ -118,7 +131,7 @@ internal sealed class Halved : Rows
     }
 }
 
-/// <summary>One picture for several readers, each at its own pace. A row is kept until all of them have seen it. All readers have to be there before the first row is read.</summary>
+/// <summary>One picture for several readers, each at its own pace. A row is kept until all of them have seen it. All readers have to be there before one of them moves.</summary>
 internal sealed class Shared(Rows source)
 {
     private readonly List<Reader> _readers = [];
@@ -156,7 +169,7 @@ internal sealed class Shared(Rows source)
 
     private bool Copy(ReadOnlySpan<byte> file, int number, Span<byte> into)
     {
-        if (number == _read)
+        while (_read <= number)
         {
             var row = _free.TryPop(out var used) ? used : new byte[source.Width * 4];
             if (!source.Next(file, row)) return false;
@@ -166,6 +179,7 @@ internal sealed class Shared(Rows source)
         return true;
     }
 
+    /// <summary>Lets go of rows that everybody has seen or does not want to see.</summary>
     private void Forget()
     {
         var seen = int.MaxValue;
@@ -176,6 +190,11 @@ internal sealed class Shared(Rows source)
             _rows[_first] = null;
         }
         if (seen == int.MaxValue) (source as Halved)?.Leave();
+        else if (seen > _read)
+        {
+            source.Skip(seen - _read);
+            _first = _read = seen;
+        }
     }
 
     public sealed class Reader : Rows
@@ -184,7 +203,7 @@ internal sealed class Shared(Rows source)
 
         public Reader(Shared shared, int width, int height) => (_shared, Width, Height) = (shared, width, height);
 
-        /// <summary>How many rows it has been given.</summary>
+        /// <summary>How many rows it has been given or has passed over.</summary>
         public int Seen { get; private set; }
 
         public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
@@ -193,6 +212,12 @@ internal sealed class Shared(Rows source)
             Seen++;
             _shared.Forget();
             return true;
+        }
+
+        public override void Skip(int rows)
+        {
+            Seen += rows;
+            _shared.Forget();
         }
 
         /// <summary>It needs no more rows, so none has to wait for it.</summary>

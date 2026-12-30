@@ -177,6 +177,32 @@ public sealed class WholeWayTests
         }
     }
 
+    /// <summary>
+    /// Nor when several results are made at once, wherever in the photo they lie: a piece at the bottom does not make all rows above it wait for the others. All of
+    /// the photo is 46 MB here, and a filter keeps rows of its whole width.
+    /// </summary>
+    [Fact]
+    public void Several_results_of_a_large_jpeg_take_little_memory()
+    {
+        const int Width = 4000, Height = 2880;
+        var file = JpegWriter.Encode(new(Width, Height, [.. Enumerable.Range(0, Width * Height).SelectMany(i => (byte[])[(byte)(i % Width / 16), (byte)(i / Width / 12), (byte)(i % 91), 255])]), 80)!;
+        PhotoRequest top = new() { Crop = new(0, 0, Width, 40), Output = PhotoOutput.Jpeg }, bottom = top with { Crop = new(0, Height - 40, Width, 40) }, middle = top with { Crop = new(0, 1400, Width, 40) };
+        foreach (var (requests, megabytes) in new (PhotoRequest[], int)[]
+        {
+            ([top, bottom], 8), ([bottom, top], 8), ([bottom with { Width = 300 }, top], 8), ([bottom, middle with { Width = 300 }, top with { Width = 300 }], 11),
+            ([bottom with { Width = 300 }, top with { Width = 300 }], 8), ([top with { Crop = new(0, 0, 4, Height), Width = 2, Height = 20 }, bottom], 8),
+            ([new() { Width = 96 }, new() { Width = 480 }, new() { Width = 700, Output = PhotoOutput.Jpeg }], 9),
+        })
+        {
+            Photo.ProcessMany(file, requests, cancellationToken: TestContext.Current.CancellationToken);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var results = Photo.ProcessMany(file, requests, cancellationToken: TestContext.Current.CancellationToken);
+            var taken = (GC.GetAllocatedBytesForCurrentThread() - before) / 1e6;
+            Assert.All(results, result => Done(result));
+            Assert.True(taken < megabytes, $"{taken:0.0} MB: {string.Join("; ", requests.AsEnumerable())}");
+        }
+    }
+
     private static byte[] Rough(int width, int height, SKJpegEncoderDownsample sampling)
     {
         using var bitmap = Samples.Rough(width, height);

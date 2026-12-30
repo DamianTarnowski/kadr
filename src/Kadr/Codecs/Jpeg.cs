@@ -411,6 +411,8 @@ internal sealed class Jpeg : Rows
         ReadOnlySpan<byte> Line(int i) => i < _lines.Length ? _lines[i].AsSpan(_left) : default;
     }
 
+    public override void Skip(int rows) => _given += rows;
+
     /// <summary>One row of a component at full width. Half-size chroma gets the usual 3:1 blend with its neighbours.</summary>
     [MethodImpl(Lanes.Hot)]
     private void Enlarge(Component c, int y, int width, Span<byte> into, Span<ushort> sums)
