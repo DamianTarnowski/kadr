@@ -59,20 +59,21 @@ internal sealed class Colour
         return table;
     }
 
+    /// <summary>The value of a curve for each byte.</summary>
+    private static float[] Sample(Func<double, double> curve) => [.. Enumerable.Range(0, 256).Select(i => (float)curve(i / 255d))];
+
     private static double SrgbLight(double value) => value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
 
     /// <summary>The primaries are XYZ of red, green and blue in columns, under D50.</summary>
-    private static Colour? Build(double[] primaries, Func<double, double>[] curves)
+    private static Colour? Build(double[] primaries, params float[][] curves)
     {
         var matrix = new float[9];
         for (var row = 0; row < 3; row++)
             for (var column = 0; column < 3; column++)
                 for (var k = 0; k < 3; k++)
                     matrix[row * 3 + column] += (float)(ToSrgb[row * 3 + k] * primaries[k * 3 + column]);
-        var tables = new float[3][];
-        for (var c = 0; c < 3; c++) tables[c] = c > 0 && curves[c] == curves[0] ? tables[0] : [.. Enumerable.Range(0, 256).Select(i => (float)curves[c](i / 255d))];
-        if (Array.Exists(matrix, x => !float.IsFinite(x)) || Array.Exists(tables, t => Array.Exists(t, x => !float.IsFinite(x)))) return Unknown;
-        var result = new Colour(matrix, tables);
+        if (Array.Exists(matrix, x => !float.IsFinite(x)) || Array.Exists(curves, t => Array.Exists(t, x => !float.IsFinite(x)))) return Unknown;
+        var result = new Colour(matrix, curves);
         // Most profiles are sRGB under another name. When nothing moves by more than one step, leave the photo alone.
         var probe = new byte[17 * 17 * 17 * 4];
         for (var i = 0; i < 17 * 17 * 17; i++) (probe[i * 4], probe[i * 4 + 1], probe[i * 4 + 2]) = (Level(i % 17), Level(i / 17 % 17), Level(i / 289));
@@ -83,6 +84,8 @@ internal sealed class Colour
 
         static byte Level(int step) => (byte)Math.Min(step * 16, 255);
     }
+
+    private static Colour? Same(double[] primaries, float[] curve) => Build(primaries, curve, curve, curve);
 
     private static Colour? OfJpeg(ReadOnlySpan<byte> file)
     {
@@ -97,11 +100,17 @@ internal sealed class Colour
             var length = BinaryPrimitives.ReadUInt16BigEndian(file[(at + 2)..]);
             if (length < 2 || at + 2 + length > file.Length) break;
             var body = file.Slice(at + 4, length - 2);
-            if (marker == 0xE2 && body.Length > 14 && body.StartsWith("ICC_PROFILE\0"u8) && parts.TryAdd(body[12], body[14..].ToArray())) (total, count) = (total + body.Length - 14, body[13]);
+            if (marker == 0xE2 && body.Length > 14 && body.StartsWith("ICC_PROFILE\0"u8))
+            {
+                // Parts are numbered from one, and each says how many there are.
+                total += body.Length - 14;
+                if (body[12] == 0 || body[12] > body[13] || (count != 0 && count != body[13]) || total > MaxProfile || !parts.TryAdd(body[12], body[14..].ToArray())) return Unknown;
+                count = body[13];
+            }
             at += 2 + length;
         }
         if (parts.Count == 0) return null;
-        return parts.Count == count && total <= MaxProfile ? OfProfile([.. parts.Values.SelectMany(p => p)]) : Unknown;
+        return parts.Count == count ? OfProfile([.. parts.Values.SelectMany(p => p)]) : Unknown;
     }
 
     /// <summary>The newest description wins: cICP, then a profile, then sRGB, then bare gamma and primaries.</summary>
@@ -126,12 +135,12 @@ internal sealed class Colour
         {
             if (codes[1] != 13 || codes[2] != 0 || codes[3] != 1) return Unknown; // HDR, video curves and video range
             double[]? points = codes[0] switch { 1 => [0.64, 0.33, 0.30, 0.60, 0.15, 0.06], 9 => [0.708, 0.292, 0.170, 0.797, 0.131, 0.046], 12 => [0.680, 0.320, 0.265, 0.690, 0.150, 0.060], _ => null };
-            return points is null ? Unknown : Build(Primaries(0.3127, 0.3290, points), [SrgbLight, SrgbLight, SrgbLight]);
+            return points is null ? Unknown : Same(Primaries(0.3127, 0.3290, points), Sample(SrgbLight));
         }
         if (!profile.IsEmpty)
         {
             var name = profile.IndexOf((byte)0);
-            if (name < 0 || profile.Length < name + 3) return Unknown;
+            if (name < 0 || profile.Length < name + 3 || profile[name + 1] != 0) return Unknown; // zlib is the only packing there is
             using var unpacked = new MemoryStream();
             try
             {
@@ -161,7 +170,7 @@ internal sealed class Colour
         }
         // Programs that write 1/2.2 mean sRGB; taking them at their word would crush the shadows.
         Func<double, double> curve = Math.Abs(power - 1 / 2.2) < 0.0005 ? SrgbLight : x => Math.Pow(x, 1 / power);
-        return Build(Primaries(white[0], white[1], own), [curve, curve, curve]);
+        return Same(Primaries(white[0], white[1], own), Sample(curve));
     }
 
     /// <summary>Chromaticities to XYZ columns, adapted from their own white to D50 (Bradford).</summary>
@@ -198,10 +207,10 @@ internal sealed class Colour
         {
             if (Curve(Tag(profile, "kTRC"u8)) is not { } tone) return Unknown;
             // Equal amounts of the sRGB primaries stay grey.
-            return Build(Primaries(0.3127, 0.3290, [0.64, 0.33, 0.30, 0.60, 0.15, 0.06]), [tone, tone, tone]);
+            return Same(Primaries(0.3127, 0.3290, [0.64, 0.33, 0.30, 0.60, 0.15, 0.06]), tone);
         }
         var primaries = new double[9];
-        var curves = new Func<double, double>[3];
+        var curves = new float[3][];
         for (var c = 0; c < 3; c++)
         {
             var point = Tag(profile, c switch { 0 => "rXYZ"u8, 1 => "gXYZ"u8, _ => "bXYZ"u8 });
@@ -227,27 +236,28 @@ internal sealed class Colour
         return default;
     }
 
-    private static Func<double, double>? Curve(ReadOnlySpan<byte> tag)
+    private static float[]? Curve(ReadOnlySpan<byte> tag)
     {
         if (tag.Length < 12) return null;
         if (tag.StartsWith("curv"u8))
         {
             var count = BinaryPrimitives.ReadUInt32BigEndian(tag[8..]);
-            if (count == 0) return x => x;
+            if (count == 0) return Sample(x => x);
             if (count > (tag.Length - 12) / 2) return null;
             if (count == 1)
             {
                 var gamma = BinaryPrimitives.ReadUInt16BigEndian(tag[12..]) / 256d;
-                return x => Math.Pow(x, gamma);
+                return Sample(x => Math.Pow(x, gamma));
             }
-            var points = new double[count];
-            for (var i = 0; i < points.Length; i++) points[i] = BinaryPrimitives.ReadUInt16BigEndian(tag[(12 + i * 2)..]) / 65_535d;
-            return x =>
+            var sampled = new float[256];
+            for (var i = 0; i < 256; i++)
             {
-                var at = x * (points.Length - 1);
-                var low = Math.Min((int)at, points.Length - 2);
-                return points[low] + (points[low + 1] - points[low]) * (at - low);
-            };
+                var at = i / 255d * (count - 1);
+                var low = Math.Min((int)at, (int)count - 2);
+                var (from, to) = (BinaryPrimitives.ReadUInt16BigEndian(tag[(12 + low * 2)..]) / 65_535d, BinaryPrimitives.ReadUInt16BigEndian(tag[(14 + low * 2)..]) / 65_535d);
+                sampled[i] = (float)(from + (to - from) * (at - low));
+            }
+            return sampled;
         }
         if (!tag.StartsWith("para"u8)) return null;
         var kind = BinaryPrimitives.ReadUInt16BigEndian(tag[8..]);
@@ -256,13 +266,16 @@ internal sealed class Colour
         var p = new double[7];
         for (var i = 0; i < used; i++) p[i] = Fixed(tag[(12 + i * 4)..]);
         var (g, a, b, c, d, e, f) = (p[0], p[1], p[2], p[3], p[4], p[5], p[6]);
-        return kind switch
+        return Sample(kind switch
         {
             0 => x => Math.Pow(x, g),
-            1 => x => x >= -b / a ? Math.Pow(a * x + b, g) : 0,
-            2 => x => x >= -b / a ? Math.Pow(a * x + b, g) + c : c,
-            3 => x => x >= d ? Math.Pow(a * x + b, g) : c * x,
-            _ => x => x >= d ? Math.Pow(a * x + b, g) + e : c * x + f,
-        };
+            1 => x => x >= -b / a ? Power(x) : 0,
+            2 => x => x >= -b / a ? Power(x) + c : c,
+            3 => x => x >= d ? Power(x) : c * x,
+            _ => x => x >= d ? Power(x) + e : c * x + f,
+        });
+
+        // Where the curve starts, rounding can push the sum just below zero.
+        double Power(double x) => Math.Pow(Math.Max(a * x + b, 0), g);
     }
 }

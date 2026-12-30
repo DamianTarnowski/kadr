@@ -9,6 +9,7 @@ namespace Kadr.Codecs;
 /// <summary>
 /// Baseline JPEG written from ITU-T T.81. Colours are converted, halved and transformed as floating point and rounded only once, at
 /// quantisation. The Huffman tables are fitted to each photo, which needs two passes over the coefficients but makes the file smaller for free.
+/// In a very large photo they are fitted to its first millions of symbols, so that the rest does not have to wait in memory.
 /// </summary>
 internal static class JpegWriter
 {
@@ -28,7 +29,7 @@ internal static class JpegWriter
     ];
 
     /// <summary>Alpha is ignored. Null when a side is longer than the format can hold.</summary>
-    public static byte[]? Encode(Pixels picture, int quality, bool fullChroma = false, CancellationToken ct = default)
+    public static byte[]? Encode(Pixels picture, int quality, bool fullChroma = false, CancellationToken ct = default, int mostWaiting = 4_000_000)
     {
         var (width, height, _) = picture;
         if (width > MaxSide || height > MaxSide) return null;
@@ -38,11 +39,21 @@ internal static class JpegWriter
         var tables = new[] { Scale(Luma, quality), Scale(Chroma, quality) };
         Component[] components = [new(tables[0], 0), new(tables[1], 1), new(tables[1], 1)];
 
-        // One row of units at a time goes from pixels to symbols. The symbols wait until all are counted and the codes for them are known.
+        var file = new Output(picture.Rgba.Length / 32 + 2048);
+        file.Bytes([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, .. "JFIF\0"u8, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+        for (var i = 0; i < 2; i++)
+        {
+            file.Bytes([0xFF, 0xDB, 0, 67, (byte)i]);
+            for (var k = 0; k < 64; k++) file.Bytes([tables[i][Jpeg.ZigZag[k]]]);
+        }
+        file.Bytes([0xFF, 0xC0, 0, 17, 8, (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, 3, 1, (byte)(times << 4 | times), 0, 2, 0x11, 1, 3, 0x11, 1]);
+
+        // One row of units at a time goes from pixels to symbols. The symbols wait until they are counted and the codes for them are known.
         var stride = wide * unit;
         float[][] samples = [new float[stride * unit], new float[stride * unit], new float[stride * unit]];
         float[][] halves = fullChroma ? [samples[1], samples[2]] : [new float[stride / 2 * 8], new float[stride / 2 * 8]];
         var symbols = new Symbols();
+        int[]? words = null;
         for (var row = 0; row < high; row++)
         {
             ct.ThrowIfCancellationRequested();
@@ -58,20 +69,17 @@ internal static class JpegWriter
                 for (var i = 0; i < times * times; i++) components[0].Block(samples[0].AsSpan(i / times * 8 * stride + (x * times + i % times) * 8), stride, symbols);
                 for (var c = 0; c < 2; c++) components[c + 1].Block(halves[c].AsSpan(x * 8), stride / times, symbols);
             }
+            if (row < high - 1 && symbols.Length < mostWaiting) continue;
+            if (words is null)
+            {
+                if (row < high - 1) symbols.ExpectAll();
+                words = new int[4 * 256];
+                for (var i = 0; i < 4; i++) WriteCode(symbols.Counts.AsSpan(i * 256, 256), words.AsSpan(i * 256, 256), file, (i & 1) << 4 | i >> 1);
+                file.Bytes([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]);
+            }
+            symbols.Write(words, file);
         }
-
-        var file = new Output(picture.Rgba.Length / 32 + 2048);
-        file.Bytes([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, .. "JFIF\0"u8, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
-        for (var i = 0; i < 2; i++)
-        {
-            file.Bytes([0xFF, 0xDB, 0, 67, (byte)i]);
-            for (var k = 0; k < 64; k++) file.Bytes([tables[i][Jpeg.ZigZag[k]]]);
-        }
-        file.Bytes([0xFF, 0xC0, 0, 17, 8, (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, 3, 1, (byte)(times << 4 | times), 0, 2, 0x11, 1, 3, 0x11, 1]);
-        var words = new int[4 * 256];
-        for (var i = 0; i < 4; i++) WriteCode(symbols.Counts.AsSpan(i * 256, 256), words.AsSpan(i * 256, 256), file, (i & 1) << 4 | i >> 1);
-        file.Bytes([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]);
-        symbols.Write(words, file);
+        file.Finish();
         file.Bytes([0xFF, 0xD9]);
         return file.ToArray();
     }
@@ -185,12 +193,26 @@ internal static class JpegWriter
         private uint[] _list = [];
         private int _length;
 
+        /// <summary>How many wait to be written.</summary>
+        public int Length => _length;
+
         /// <summary>How often each symbol is used: 256 places for every code.</summary>
         public int[] Counts { get; } = new int[4 * 256];
 
         public void Reserve(int more)
         {
             if (_list.Length - _length < more) Array.Resize(ref _list, Math.Max(_list.Length * 2, _length + more));
+        }
+
+        /// <summary>Makes room in the codes for symbols that have not come up yet.</summary>
+        public void ExpectAll()
+        {
+            for (var chroma = 0; chroma < 1024; chroma += 512)
+            {
+                for (var size = 0; size <= 11; size++) Counts[chroma + size]++;
+                foreach (var zeros in (ReadOnlySpan<int>)[0, 15]) Counts[chroma + 256 + zeros * 16]++;
+                for (var symbol = 0; symbol < 256; symbol++) if ((symbol & 15) is >= 1 and <= 10) Counts[chroma + 256 + symbol]++;
+            }
         }
 
         public void Add(int code, int zeros, int value)
@@ -210,7 +232,7 @@ internal static class JpegWriter
                 var size = (int)(item >> ValueBits) & (1 << SizeBits) - 1;
                 file.Bits(word >> 8 << size | (int)item & (1 << ValueBits) - 1, (word & 255) + size);
             }
-            file.Finish();
+            _length = 0;
         }
     }
 
@@ -325,7 +347,7 @@ internal static class JpegWriter
 
         // The most frequent symbols are at the end of the queue and get the shortest words.
         var sorted = used.Where(i => i != Forbidden).Reverse().Select(i => (byte)i).ToArray();
-        file.Bytes([0xFF, 0xC4, 0, (byte)(19 + sorted.Length), (byte)id]);
+        file.Bytes([0xFF, 0xC4, (byte)(19 + sorted.Length >> 8), (byte)(19 + sorted.Length), (byte)id]);
         for (var bits = 1; bits <= 16; bits++) file.Bytes([(byte)perLength[bits]]);
         file.Bytes(sorted);
         var (word, at) = (0, 0);

@@ -94,6 +94,66 @@ public sealed class DecoderTests
         }
     }
 
+    [Fact]
+    public void Progressive_scans_have_to_fit_together()
+    {
+        var file = Samples.Progressive();
+        Assert.Equal(CorpusTests.BySkia(file).Rgba, Jpeg.Decode(file)!.Rgba);
+        var scans = new List<(int Start, int End, int Codes)>(); // the last one ends where the file does
+        var codes = 0;
+        for (var at = 2; at < file.Length - 2;)
+        {
+            var next = at + 2 + BinaryPrimitives.ReadUInt16BigEndian(file.AsSpan(at + 2));
+            if (file[at + 1] == 0xC4) codes = at;
+            if (file[at + 1] == 0xDA)
+            {
+                while (file[next] != 0xFF || file[next + 1] == 0) next++;
+                scans.Add((at, next, codes));
+            }
+            at = next;
+        }
+        Assert.Equal(10, scans.Count);
+        foreach (var (start, end, table) in scans)
+        {
+            var settings = start + 5 + file[start + 4] * 2;
+            // Without the last correction of some frequencies the picture is whole, only less exact. Any other scan is missed by a later one.
+            Assert.Equal((file[settings + 2] & 15) == 0, Jpeg.Decode([.. file.AsSpan(0, start), .. file.AsSpan(end)]) is not null);
+            Assert.Null(Jpeg.Decode([.. file.AsSpan(0, end), .. file.AsSpan(start)])); // one came twice
+            if (file[settings + 2] >> 4 == 0) continue;
+            var changed = (byte[])file.Clone();
+            changed[settings + 2] += 0x10; // skips a bit
+            Assert.Null(Jpeg.Decode(changed));
+            if (file[settings] == 0) continue;
+            changed = (byte[])file.Clone();
+            for (var i = table + 21; i < start; i++) if ((changed[i] & 15) == 1) changed[i]++; // a new coefficient worth two bits
+            Assert.Null(Jpeg.Decode(changed));
+        }
+    }
+
+    [Fact]
+    public void Parts_of_a_profile_in_jpeg_have_to_be_numbered_well()
+    {
+        using var space = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Srgb, SKColorSpaceXyz.DisplayP3);
+        using var bitmap = new SKBitmap(new SKImageInfo(8, 8, SKColorType.Rgba8888, SKAlphaType.Opaque, space));
+        var file = Samples.Encode(bitmap, SKEncodedImageFormat.Jpeg);
+        var name = file.AsSpan().IndexOf("ICC_PROFILE\0"u8);
+        var profile = file.AsSpan(name + 14, BinaryPrimitives.ReadUInt16BigEndian(file.AsSpan(name - 2)) - 16).ToArray();
+        Assert.True(Follows((1, 1, profile)));
+        Assert.True(Follows((2, 2, profile[200..]), (1, 2, profile[..200])));
+        Assert.False(Follows((0, 2, profile[..200]), (2, 2, profile[200..])));
+        Assert.False(Follows((1, 2, profile[..200]), (2, 3, profile[200..])));
+        Assert.False(Follows((1, 2, profile[..200]), (1, 2, profile[..200]), (2, 2, profile[200..])));
+        Assert.False(Follows((1, 2, profile[..200])));
+
+        static bool Follows(params (int Number, int Count, byte[] Body)[] parts)
+        {
+            byte[] file = [0xFF, 0xD8, .. parts.SelectMany(p => (byte[])[0xFF, 0xE2, (byte)(p.Body.Length + 16 >> 8), (byte)(p.Body.Length + 16), .. "ICC_PROFILE\0"u8, (byte)p.Number, (byte)p.Count, .. p.Body])];
+            var colour = Colour.Of(file, PhotoFormat.Jpeg);
+            Assert.NotNull(colour);
+            return colour != Colour.Unknown;
+        }
+    }
+
     [Theory, InlineData(1, 1), InlineData(5, 3), InlineData(64, 64), InlineData(700, 300)]
     public void Gif_agrees_with_skia(int width, int height)
     {

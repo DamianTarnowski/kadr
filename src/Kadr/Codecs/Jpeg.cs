@@ -164,7 +164,7 @@ internal sealed class Jpeg
         if (count == 0 || count > _components.Length || body.Length < 4 + count * 2) return false;
         var (first, last, before, shift) = (body[1 + count * 2], body[2 + count * 2], body[3 + count * 2] >> 4, body[3 + count * 2] & 15);
         if (!_progressive) (first, last, before, shift) = (0, 63, 0, 0);
-        else if (last > 63 || first > last || shift > 13 || (first == 0) != (last == 0) || (first > 0 && count > 1)) return false;
+        else if (last > 63 || first > last || shift > 13 || (first == 0) != (last == 0) || (first > 0 && count > 1) || (before > 0 && shift != before - 1)) return false;
         var scan = new Component[count];
         var blocks = 0;
         for (var i = 0; i < count; i++)
@@ -180,7 +180,12 @@ internal sealed class Jpeg
                 if (Array.TrueForAll(quantisation, step => step < 4096)) c.Steps = Array.ConvertAll(quantisation, step => (short)step);
             }
             if ((first == 0 && before == 0 && c.Dc is null) || (last > 0 && c.Ac is null)) return false;
-            for (var k = first; k <= last; k++) c.Missing[k] = (sbyte)shift;
+            for (var k = first; k <= last; k++)
+            {
+                // Every scan has to continue where the last one with these frequencies stopped.
+                if (_progressive && before != Math.Max((int)c.Missing[k], 0)) return false;
+                c.Missing[k] = (sbyte)shift;
+            }
             blocks += c.H * c.V;
             scan[i] = c;
         }
@@ -841,6 +846,7 @@ internal sealed class Jpeg
                 if (symbol < 0) return false;
                 var (run, size) = (symbol >> 4, symbol & 15);
                 var added = 0;
+                if (size > 1) return false; // what is new here is worth one bit
                 if (size > 0) added = Take(1) != 0 ? 1 << shift : -1 << shift;
                 else if (run < 15)
                 {
@@ -849,7 +855,9 @@ internal sealed class Jpeg
                     return true;
                 }
                 k = Refine(block, k, last, shift, run);
-                if (added != 0 && k <= last) block[ZigZag[k]] = (short)added;
+                if (added == 0) continue;
+                if (k > last) return false;
+                block[ZigZag[k]] = (short)added;
             }
             return true;
         }

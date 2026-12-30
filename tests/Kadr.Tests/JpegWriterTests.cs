@@ -28,6 +28,22 @@ public sealed class JpegWriterTests
         }
     }
 
+    [Theory, InlineData(false), InlineData(true)]
+    public void Codes_fitted_to_the_beginning_carry_the_rest(bool fullChroma)
+    {
+        // A calm top fixes the codes; the noise below needs symbols that had not come up by then.
+        var random = new Random(7);
+        var rgba = new byte[200 * 300 * 4];
+        for (var i = 0; i < rgba.Length; i++) rgba[i] = i < rgba.Length / 3 ? (byte)120 : (byte)random.Next(256);
+        foreach (var quality in new[] { 30, 100 })
+        {
+            var (whole, early) = (JpegWriter.Encode(new(200, 300, rgba), quality, fullChroma)!, JpegWriter.Encode(new(200, 300, rgba), quality, fullChroma, mostWaiting: 1)!);
+            Assert.True(early.Length > whole.Length); // it did take the other way
+            Assert.Equal(Jpeg.Decode(whole)!.Rgba, Jpeg.Decode(early)!.Rgba);
+            Assert.Equal(CorpusTests.BySkia(early).Rgba, Jpeg.Decode(early)!.Rgba);
+        }
+    }
+
     [Fact]
     public void Extreme_pictures_survive()
     {
