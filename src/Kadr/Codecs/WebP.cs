@@ -88,7 +88,7 @@ internal static class WebP
         var size = BinaryPrimitives.ReadUInt32LittleEndian(data[1..]);
         if ((size & 0x3FFF) + 1 != width || (size >> 14 & 0x3FFF) + 1 != height || size >> 29 != 0) return null;
         var whole = GC.AllocateUninitializedArray<byte>(width * height * 4);
-        var pixels = MemoryMarshal.Cast<byte, uint>(whole);
+        var pixels = MemoryMarshal.Cast<byte, uint>(whole.AsSpan());
         if (!Vp8L.Decode(data[5..], width, height, pixels, ct)) return null;
         // Blue and red change places.
         var x = 0;
