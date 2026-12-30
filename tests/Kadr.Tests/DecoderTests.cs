@@ -94,6 +94,47 @@ public sealed class DecoderTests
         }
     }
 
+    [Fact]
+    public void Part_of_a_jpeg_is_what_the_whole_has_there()
+    {
+        var random = new Random(3);
+        List<byte[]> files = [Samples.Progressive()];
+        using var bitmap = Samples.Rough(203, 151);
+        using var pixels = bitmap.PeekPixels();
+        foreach (var subsampling in Enum.GetValues<SKJpegEncoderDownsample>())
+        {
+            using var data = pixels.Encode(new SKJpegEncoderOptions(85, subsampling, SKJpegEncoderAlphaOption.Ignore));
+            files.Add(data!.ToArray());
+        }
+        foreach (byte sampling in new[] { 0x41, 0x14 }) // four in a row and four in a column, as in the test below
+        {
+            var rare = (byte[])files[1].Clone();
+            rare[rare.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]) + 11] = sampling;
+            (rare[rare.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]) + 6], rare[rare.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]) + 8]) = (70, 100);
+            files.Add(rare);
+        }
+        if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Directory.Exists(Path.Combine(corpus, "jpeg")))
+            files.AddRange(Directory.GetFiles(Path.Combine(corpus, "jpeg"), "*.jpg").Order().Where((_, i) => i % 7 == 0).Select(File.ReadAllBytes));
+        foreach (var file in files)
+            foreach (var size in new[] { 1, 2, 4, 8 })
+            {
+                var whole = Jpeg.Decode(file, size / 8d)!;
+                for (var i = 0; i < 12; i++)
+                {
+                    var (width, height) = (whole.Width * 8d / size, whole.Height * 8d / size);
+                    var part = new Area(random.NextDouble() * width, random.NextDouble() * height, 0, 0);
+                    part = part with { Width = random.NextDouble() * (width - part.Left), Height = random.NextDouble() * (height - part.Top) };
+                    var piece = Jpeg.Decode(file, size / 8d, 64_000_000, TestContext.Current.CancellationToken, false, part, out var frame)!;
+                    var (left, top, fullWidth, fullHeight) = frame!.Value;
+                    Assert.Equal((whole.Width, whole.Height), (fullWidth, fullHeight));
+                    Assert.True(left <= part.Left * size / 8 && top <= part.Top * size / 8);
+                    Assert.True(left + piece.Width >= Math.Min(whole.Width, (part.Left + part.Width) * size / 8) && top + piece.Height >= Math.Min(whole.Height, (part.Top + part.Height) * size / 8));
+                    for (var y = 0; y < piece.Height; y++)
+                        Assert.True(piece.Rgba.AsSpan(y * piece.Width * 4, piece.Width * 4).SequenceEqual(whole.Rgba.AsSpan(((top + y) * whole.Width + left) * 4, piece.Width * 4)));
+                }
+            }
+    }
+
     [Theory, InlineData(0x41, 137, 89), InlineData(0x41, 131, 90), InlineData(0x14, 150, 72), InlineData(0x14, 145, 65)]
     public void Rare_chroma_samplings_agree_with_skia(byte sampling, int width, int height)
     {
@@ -211,6 +252,7 @@ public sealed class DecoderTests
             var part = broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length);
             var picture = format switch
             {
+                PhotoFormat.Jpeg when round % 3 == 0 => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000, default, false, new(random.Next(-5, 700), random.Next(-5, 700), random.Next(1, 700), random.Next(1, 700)), out _),
                 PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
                 PhotoFormat.WebP => WebP.Decode(part, 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),

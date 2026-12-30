@@ -26,16 +26,27 @@ internal sealed class Jpeg
     private readonly Huffman?[] _dc = new Huffman?[4], _ac = new Huffman?[4];
     private Component[] _components = [];
     private int _width, _height, _hMax, _vMax, _mcuWide, _mcuHigh, _restart, _size, _endOfBand, _adobe = -1;
+    private int _left, _top, _right, _bottom; // the pixels wanted, at the size decoded
     private bool _progressive, _jfif, _inks;
+    private Area? _part;
 
     /// <summary>
     /// Scale is the smallest useful size; the result is the nearest of 1/8, 1/4, 1/2 and 1 that is not below it. With <paramref name="inks"/> a CMYK photo
     /// comes back as the four inks it stores, 255 meaning none, for a colour profile to turn into something visible.
     /// </summary>
-    public static Pixels? Decode(ReadOnlySpan<byte> file, double scale = 1, long maxPixels = 64_000_000, CancellationToken ct = default, bool inks = false)
+    public static Pixels? Decode(ReadOnlySpan<byte> file, double scale = 1, long maxPixels = 64_000_000, CancellationToken ct = default, bool inks = false) =>
+        Decode(file, scale, maxPixels, ct, inks, null, out _);
+
+    /// <summary>
+    /// The same for one part of the photo, given in its full size. All of the file is read, but only blocks around the part become pixels. They are exactly those
+    /// that the whole photo has there; <paramref name="frame"/> says where.
+    /// </summary>
+    public static Pixels? Decode(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part, out Frame? frame)
     {
-        var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8 };
-        return jpeg.Read(file, maxPixels, ct) ? jpeg.Paint(ct) : null;
+        var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part };
+        var picture = jpeg.Read(file, maxPixels, ct) ? jpeg.Paint(ct) : null;
+        frame = picture is null ? null : new(jpeg._left, jpeg._top, Up(jpeg._width * jpeg._size, 8), Up(jpeg._height * jpeg._size, 8));
+        return picture;
     }
 
     private bool Read(ReadOnlySpan<byte> file, long maxPixels, CancellationToken ct)
@@ -106,6 +117,8 @@ internal sealed class Jpeg
         // A block takes at least one bit for its average and, in a sequential file, another to say that nothing follows. A file too short
         // for its picture is turned away before any memory is taken for it.
         if (components.Sum(c => (long)Up(Up(_width * c.H, _hMax), 8) * Up(Up(_height * c.V, _vMax), 8)) * (progressive ? 1 : 2) > bytesLeft * 8L) return false;
+        var part = (_part ?? new(0, 0, _width, _height)).Scale(_size / 8d);
+        ((_left, _right), (_top, _bottom)) = (Around(part.Left, part.Width, Up(_width * _size, 8)), Around(part.Top, part.Height, Up(_height * _size, 8)));
         foreach (var c in components)
         {
             // Chroma stored at half the size can be decoded at twice the luma scale, and then needs no enlarging.
@@ -116,12 +129,26 @@ internal sealed class Jpeg
             if ((long)c.Stride * c.Rows * 64 > Array.MaxLength) return false;
             if (progressive) (c.Coefficients, c.Filled) = (new short[c.Stride * c.Rows * 64], new ulong[c.Stride * c.Rows]);
             c.Samples = new byte[c.Stride * c.Size * c.Rows * c.Size];
+            (c.FirstX, c.LastX) = Blocks(_left, _right, c.H * c.Size, _hMax * _size, c.Size);
+            (c.FirstY, c.LastY) = Blocks(_top, _bottom, c.V * c.Size, _vMax * _size, c.Size);
         }
         _components = components;
         return true;
     }
 
     private static int Up(int value, int by) => (value + by - 1) / by;
+
+    /// <summary>The whole pixels that a part touches, from the first to the one after the last. At least eight where there are as many, which is what the resizer likes.</summary>
+    private static (int First, int End) Around(double start, double length, int all)
+    {
+        var first = (int)Math.Clamp(Math.Floor(start), 0, all - 1);
+        var end = (int)Math.Clamp(Math.Ceiling(start + length), first + 1, all);
+        end = Math.Min(Math.Max(end, first + 8), all);
+        return (Math.Max(Math.Min(first, end - 8), 0), end);
+    }
+
+    /// <summary>The blocks that hold the samples for these pixels, and one more sample on both sides for the blend with the neighbours.</summary>
+    private static (int First, int Last) Blocks(int first, int end, int own, int full, int size) => (Math.Max(first * own / full - 1, 0) / size, ((end - 1) * own / full + 1) / size);
 
     private bool ReadQuantisation(ReadOnlySpan<byte> body)
     {
@@ -233,7 +260,7 @@ internal sealed class Jpeg
         {
             var end = bits.Block(c, block);
             if (end < 0) return false;
-            Transform(block, c, end, c.Samples.AsSpan((y * c.Stride * c.Size + x) * c.Size), c.Stride * c.Size, c.Size);
+            if (x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY) Transform(block, c, end, c.Samples.AsSpan((y * c.Stride * c.Size + x) * c.Size), c.Stride * c.Size, c.Size);
             block.Clear();
             return true;
         }
@@ -263,10 +290,10 @@ internal sealed class Jpeg
         if (_progressive)
             foreach (var c in _components)
             {
-                for (var y = 0; y < c.BlocksHigh; y++)
+                for (var y = c.FirstY; y < c.BlocksHigh && y <= c.LastY; y++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    for (var x = 0; x < c.BlocksWide; x++)
+                    for (var x = c.FirstX; x < c.BlocksWide && x <= c.LastX; x++)
                     {
                         ReadOnlySpan<short> block = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
                         var end = c.Filled[y * c.Stride + x] == 0 ? 0 : 63;
@@ -277,24 +304,28 @@ internal sealed class Jpeg
             }
 
         var (width, height) = (Up(_width * _size, 8), Up(_height * _size, 8));
-        var rgba = GC.AllocateUninitializedArray<byte>(width * height * 4);
+        var (wanted, first) = (_right - _left, _left);
+        var rgba = GC.AllocateUninitializedArray<byte>(wanted * (_bottom - _top) * 4);
         var lines = new byte[_components.Length][];
         for (var i = 0; i < lines.Length; i++) lines[i] = new byte[width + 16];
         var sums = new ushort[width + 2];
         var rgb = _components.Length == 3 && (_adobe == 0 || (_adobe < 0 && !_jfif && _components is [{ Id: 'R' }, { Id: 'G' }, { Id: 'B' }]));
-        for (var y = 0; y < height; y++)
+        for (var y = _top; y < _bottom; y++)
         {
             for (var i = 0; i < lines.Length; i++) Enlarge(_components[i], y, width, height, lines[i], sums);
-            var row = rgba.AsSpan(y * width * 4, width * 4);
+            var row = rgba.AsSpan((y - _top) * wanted * 4, wanted * 4);
+            ReadOnlySpan<byte> one = Line(0), two = Line(1), three = Line(2), four = Line(3);
             switch (_components.Length)
             {
-                case 1: Grey(lines[0], row); break;
-                case 3 when rgb: Interleave(lines[0], lines[1], lines[2], row); break;
-                case 3: ToRgb(lines[0], lines[1], lines[2], row); break;
-                default: Ink(lines, _adobe == 2, _inks, row); break;
+                case 1: Grey(one, row); break;
+                case 3 when rgb: Interleave(one, two, three, row); break;
+                case 3: ToRgb(one, two, three, row); break;
+                default: Ink(one, two, three, four, _adobe == 2, _inks, row); break;
             }
         }
-        return new(width, height, rgba);
+        return new(wanted, _bottom - _top, rgba);
+
+        ReadOnlySpan<byte> Line(int i) => i < lines.Length ? lines[i].AsSpan(first) : default;
     }
 
     /// <summary>One row of a component at full width. Half-size chroma gets the usual 3:1 blend with its neighbours.</summary>
@@ -411,12 +442,11 @@ internal sealed class Jpeg
     }
 
     /// <summary>CMYK as Photoshop stores it, which is upside down: 255 means no ink.</summary>
-    private static void Ink(byte[][] lines, bool ycck, bool raw, Span<byte> row)
+    private static void Ink(ReadOnlySpan<byte> cyan, ReadOnlySpan<byte> magenta, ReadOnlySpan<byte> yellow, ReadOnlySpan<byte> black, bool ycck, bool raw, Span<byte> row)
     {
         var pixels = MemoryMarshal.Cast<byte, uint>(row);
-        ReadOnlySpan<byte> black = lines[3];
-        if (ycck) ToRgb(lines[0], lines[1], lines[2], row); // of which the inks are the opposite
-        else Interleave(lines[0], lines[1], lines[2], row);
+        if (ycck) ToRgb(cyan, magenta, yellow, row); // of which the inks are the opposite
+        else Interleave(cyan, magenta, yellow, row);
         for (var x = 0; x < pixels.Length && x < black.Length; x++)
         {
             var inks = ycck ? ~pixels[x] & 0xFFFFFF : pixels[x] & 0xFFFFFF;
@@ -630,6 +660,7 @@ internal sealed class Jpeg
     private sealed class Component
     {
         public int Id, H, V, Quantisation, Size, BlocksWide, BlocksHigh, Stride, Rows, Previous;
+        public int FirstX, LastX, FirstY, LastY; // the blocks whose pixels are wanted
         public Huffman? Dc, Ac;
         public int[]? Table;
         public short[] Steps = [];

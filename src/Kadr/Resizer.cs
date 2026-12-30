@@ -15,13 +15,17 @@ internal static class Resizer
 {
     /// <summary>
     /// The part of the picture at the given size. Nothing outside of it leaves a trace, not even at the edges. A picture that was shrunk while decoding may end
-    /// within its last pixels, at <paramref name="right"/> and <paramref name="bottom"/>.
+    /// within its last pixels, at <paramref name="right"/> and <paramref name="bottom"/>. All of these count from the corner of the whole picture, of which
+    /// <paramref name="source"/> may be only the piece described by <paramref name="frame"/>.
     /// </summary>
-    public static Pixels Resize(Pixels source, Area part, double right, double bottom, int width, int height, CancellationToken ct)
+    public static Pixels Resize(Pixels source, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame = default)
     {
-        if (part.Width == width && part.Height == height && part.Left == Math.Floor(part.Left) && part.Top == Math.Floor(part.Top)) return Copy(source, part, width, height);
-        var across = new Weights(part.Left, part.Width, width, source.Width, right);
-        var down = new Weights(part.Top, part.Height, height, source.Height, bottom);
+        var (left, top) = (part.Left - frame.Left, part.Top - frame.Top);
+        if (part.Width == width && part.Height == height && left == Math.Floor(left) && top == Math.Floor(top)
+            && left >= 0 && top >= 0 && left + width <= source.Width && top + height <= source.Height)
+            return Copy(source, (int)left, (int)top, width, height);
+        var across = new Weights(part.Left, part.Width, width, frame.Left, source.Width, right);
+        var down = new Weights(part.Top, part.Height, height, frame.Top, source.Height, bottom);
         if (across.Tame && down.Tame && source.Width >= 8 && Solid(source, across, down, width, height, ct) is { } solid) return solid;
         // Rows are kept only as long as the filter needs them.
         var kept = new Vector4[down.Most][];
@@ -212,31 +216,33 @@ internal static class Resizer
         }
     }
 
-    private static Pixels Copy(Pixels source, Area part, int width, int height)
+    private static Pixels Copy(Pixels source, int left, int top, int width, int height)
     {
         if (width == source.Width && height == source.Height) return source;
         var result = new byte[width * height * 4];
-        for (var y = 0; y < height; y++)
-            source.Rgba.AsSpan((((int)part.Top + y) * source.Width + (int)part.Left) * 4, width * 4).CopyTo(result.AsSpan(y * width * 4));
+        for (var y = 0; y < height; y++) source.Rgba.AsSpan(((top + y) * source.Width + left) * 4, width * 4).CopyTo(result.AsSpan(y * width * 4));
         return new(width, height, result);
     }
 
-    /// <summary>For every target position: the first source position and the weights from there on. They add up to one.</summary>
+    /// <summary>
+    /// For every target position: the first source position and the weights from there on. They add up to one. The source positions count from the first of the
+    /// pixels at hand.
+    /// </summary>
     private sealed class Weights
     {
         private readonly float[] _values;
         private readonly int[] _pairs = [], _pairsFrom;
         private readonly (int First, int Start, int Count)[] _spans;
 
-        public Weights(double start, double length, int target, int source, double border)
+        public Weights(double start, double length, int target, int from, int source, double border)
         {
             // Pixels cut by the edge of the part hold colours from both sides, so they do not count, unless there is no other. Where the picture itself
             // ends there is no other side.
             const double Rounding = 1e-6;
             var end = start + length + Rounding;
-            var (lowest, highest) = ((int)Math.Ceiling(start - Rounding), end >= border ? source - 1 : (int)Math.Floor(end) - 1);
+            var (lowest, highest) = ((int)Math.Ceiling(start - Rounding), end >= border ? from + source - 1 : (int)Math.Floor(end) - 1);
             if (highest < lowest) lowest = highest = (int)(start + length / 2);
-            (lowest, highest) = (Math.Clamp(lowest, 0, source - 1), Math.Clamp(highest, 0, source - 1));
+            (lowest, highest) = (Math.Clamp(lowest, from, from + source - 1), Math.Clamp(highest, from, from + source - 1));
             var ratio = length / target;
             var stretch = Math.Max(1, ratio);
             _spans = new (int, int, int)[target];
@@ -249,7 +255,7 @@ internal static class Resizer
                 var last = Math.Clamp((int)Math.Floor(centre + 2 * stretch), first, highest);
                 double sum = 0, size = 0;
                 for (var at = first; at <= last; at++) (sum, size) = (sum + Cubic((at - centre) / stretch), size + Math.Abs(Cubic((at - centre) / stretch)));
-                _spans[i] = (first, values.Count, last - first + 1);
+                _spans[i] = (first - from, values.Count, last - first + 1);
                 for (var at = first; at <= last; at++) values.Add((float)(Cubic((at - centre) / stretch) / sum));
                 Most = Math.Max(Most, last - first + 1);
                 tame &= size / sum < 1.7;
