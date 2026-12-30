@@ -52,7 +52,7 @@ Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The Xeon 
 
 At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
 
-It is not first everywhere: Skia, which is native code, reads most formats faster on ARM, and ImageSharp writes lossless WebP of screenshots more than twice as fast. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
+It is not first everywhere: Skia, which is native code, reads most formats faster on ARM. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
 
 ## Formats
 

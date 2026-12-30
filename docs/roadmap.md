@@ -17,8 +17,10 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 
 ## Order
 
-1. Speed where others are still ahead: lossless WebP of screens, and reading on ARM.
-2. Output to a stream.
+1. A mode for photographed documents: find the page, straighten it, even out the light.
+2. A crop that finds what matters by itself, and a choice of the output format by the picture.
+3. Speed where others are still ahead: reading on ARM.
+4. Output to a stream.
 
 ## Several sizes at once
 
@@ -129,14 +131,32 @@ Total KB / milliseconds on the old Xeon / on the M2, every file checked to be ex
 
 | | 24 Kodak photos | A screen |
 |---|---|---|
-| Kadr | 11,044 / 3,265 / 1,008 ms | 19.3 / 463 / 157 ms |
-| ImageSharp | 11,080 / 17,558 / 5,880 ms | 19.9 / 190 / 63 ms |
-| Skia, effort 100 | 11,954 / 3,050 / 999 ms | 82.9 / 46 / 17 ms |
+| Kadr | 11,044 / 2,480 / 926 ms | 19.2 / 107 / 39 ms |
+| ImageSharp | 11,080 / 18,342 / 5,962 ms | 19.9 / 204 / 61 ms |
+| Skia, effort 100 | 11,954 / 2,992 / 1,013 ms | 82.9 / 44 / 17 ms |
 | libwebp, method 4, quality 75 (its defaults) | 11,071 | 19.9 |
 | libwebp, method 6, quality 100 | 10,941 | 19.0 |
-| Kadr, PNG | 15,457 / 3,515 / 483 ms | 98.6 / 42 / 10 ms |
+| Kadr, PNG | 15,457 / 3,137 / 480 ms | 98.6 / 41 / 10 ms |
 
-What could still be better: ImageSharp is more than twice as fast on screens, and the slowest setting of libwebp saves another 1 to 2%.
+Not only screens. Pictures made for the test, of 1 to 2 megapixels unless said otherwise, KB / milliseconds on the M2, 0.1.0-preview.2 / now / ImageSharp:
+
+| | KB | ms |
+|---|---|---|
+| Code editor, dark | 45.5 / 44.7 / 58.1 | 273 / 46 / 125 |
+| Web page | 37.2 / 35.0 / 36.3 | 296 / 80 / 109 |
+| Screen of 3840×2400 | 67.7 / 68.0 / 68.4 | 1533 / 237 / 468 |
+| Screen with a photo in it | 293.7 / 293.6 / 285.6 | 136 / 60 / 362 |
+| Drawing, 12 colours | 17.0 / 17.6 / 18.1 | 131 / 47 / 60 |
+| Drawing, 200 colours | 61.1 / 60.9 / 60.7 | 185 / 71 / 75 |
+| Drawing with slopes | 65.0 / 47.5 / 45.9 | 156 / 72 / 290 |
+| Scan of text, grey, clean paper | 325.5 / 327.2 / 327.6 | 364 / 109 / 114 |
+| Scan of text, grey, noisy paper | 1188.9 / 1188.9 / 1210.7 | 403 / 172 / 688 |
+| Scan of text, black and white | 32.6 / 32.6 / 37.5 | 66 / 29 / 39 |
+| Noise of 300 colours, every one eight pixels wide | 198.2 / 198.3 / 209.4 | 130 / 108 / 65 |
+
+How it became faster: a look at some of the rows tells whether prediction is worth trying, so mostly one way is tried instead of two or three; the inside of a long repeat is passed over, both when repeats are looked for and when the cheapest way is chosen; and in noise the search gives up sooner. A drawing with few colours pays for it with up to 4%.
+
+What could still be better: ImageSharp is faster on pictures that are nothing but short runs of colour, and its files are about 3% smaller where a photo or slopes take a part of a screen. The slowest setting of libwebp saves another 1 to 2%.
 
 ## JPEG files we write
 
