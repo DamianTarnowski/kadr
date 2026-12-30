@@ -75,7 +75,7 @@ internal static class Resizer
             var (first, pairs) = down.Pairs(y);
             // Just before they are used, so that they come from memory only once.
             for (var last = Math.Min(first + pairs.Length * 2 - 1, down.Highest); seen <= last; seen++)
-                if (!Opaque(source.Rgba.AsSpan((seen * source.Width + from) * 4, columns * 4))) return null;
+                if (!Opaque(source.Rgba.AsSpan((seen * source.Width + across.Lowest) * 4, (across.Highest + 1 - across.Lowest) * 4))) return null; // without the spare columns
             Downwards(source.Rgba.AsSpan(first * source.Width * 4), source.Width * 4, from * 4, pairs, down.Bits, line.AsSpan(0, columns * 4));
             Sideways(line, from, across, MemoryMarshal.Cast<byte, uint>(result.AsSpan(y * width * 4, width * 4)));
         }

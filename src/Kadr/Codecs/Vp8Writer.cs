@@ -18,7 +18,7 @@ internal sealed class Vp8Writer
     private const int Border = 16, Contexts = 9;
     private const int ErrorShift = 14;       // errors are multiplied by this power of two to meet prices, which come in 1/256 bits
     private const int MostModes = 1 << 19;   // bytes of the first part of the file
-    private const int Doubtless = 66;        // of 64: beyond this the first part is too long for certain, as prices are true to far less than that
+    private const int Doubtless = 66;        // of 64: beyond this the first part is taken to be too long, as prices were true to far less than that in every trial
 
     private readonly int _wide, _high, _stride, _red;
     // One row of macroblocks, with one line above it and one column to the left.
@@ -135,7 +135,7 @@ internal sealed class Vp8Writer
 
     /// <summary>
     /// Nobody sees the colour of a fully transparent pixel, so it takes one that is cheap to write and does no harm next to visible pixels: the mean of what
-    /// is visible in its square of 8×8, or in the nearest square where anything is. Without such pixels the picture itself comes back.
+    /// is visible in its square of 8×8 or in one beside it, and farther away the mean of all that is visible. Without such pixels the picture itself comes back.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
     private static Pixels Hide(Pixels picture)
@@ -147,7 +147,8 @@ internal sealed class Vp8Writer
         pixels = pixels.ToArray();
         var (wide, high) = ((width + Side - 1) / Side, (height + Side - 1) / Side);
         var means = new uint[wide * high]; // with the upper byte set where the colour is known
-        var queue = new Queue<int>();
+        var seen = new List<int>();
+        ulong reds = 0, greens = 0, blues = 0, total = 0;
         for (var y = 0; y < height; y += Side)
             for (var x = 0; x < width; x += Side)
             {
@@ -161,9 +162,10 @@ internal sealed class Vp8Writer
                 if (all == 0) continue;
                 var square = y / Side * wide + x / Side;
                 means[square] = 0xFF000000 | (red + all / 2) / all | (green + all / 2) / all << 8 | (blue + all / 2) / all << 16;
-                queue.Enqueue(square);
+                (reds, greens, blues, total) = (reds + red, greens + green, blues + blue, total + all);
+                seen.Add(square);
             }
-        while (queue.TryDequeue(out var square))
+        foreach (var square in seen)
         {
             var (x, y, mean) = (square % wide, square / wide, means[square]);
             if (x > 0) Spread(square - 1, mean);
@@ -171,14 +173,15 @@ internal sealed class Vp8Writer
             if (y > 0) Spread(square - wide, mean);
             if (y < high - 1) Spread(square + wide, mean);
         }
+        // One colour for all the rest, which leaves nothing to write there.
+        total = Math.Max(total, 1);
+        means.AsSpan().Replace(0u, (uint)(reds / total | greens / total << 8 | blues / total << 16));
         for (var i = 0; i < pixels.Length; i++) if (pixels[i] >> 24 == 0) pixels[i] = means[i / width / Side * wide + i % width / Side] & 0x00FFFFFF;
         return new(width, height, MemoryMarshal.AsBytes(pixels).ToArray());
 
         void Spread(int to, uint mean)
         {
-            if (means[to] != 0) return;
-            means[to] = mean;
-            queue.Enqueue(to);
+            if (means[to] == 0) means[to] = mean;
         }
     }
 
@@ -251,16 +254,19 @@ internal sealed class Vp8Writer
 
     private const int Strength = 20;  // in 1/64. At 64 the step would grow with the square root of the variance, best for SSIM and bad for everything else
     private const int Flat = 43;      // the constant SSIM adds to variances, for luma from 16 to 235
-    private const int Anchor = 1500;  // macroblocks that hide less than this take next to no bits
+    private const int Anchor = 1500;  // what a macroblock hides beyond this goes roughly with the bits it takes
 
     /// <summary>
     /// The eye, and SSIM as its stand-in, sees an error sooner where the picture is calm. Macroblocks are therefore put into four groups by how much they hide, and
     /// the calmer ones get smaller steps. Those in the middle, by the bits they take, keep the step of the quality asked for, so that the file stays as long as it was.
+    /// Macroblocks of which nothing is seen have no say in that, and get the largest step.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
     private void Divide(Pixels picture, CancellationToken ct)
     {
+        const int Unseen = -1;
         var busy = new int[_blocks.Length];
+        var (least, most) = (int.MaxValue, 0);
         long sum = 0, weights = 0;
         for (var i = 0; i < busy.Length; i++)
         {
@@ -269,15 +275,18 @@ internal sealed class Vp8Writer
                 ct.ThrowIfCancellationRequested();
                 TakeLuma(picture, i / _wide);
             }
+            if (Transparent(picture, i % _wide * 16, i / _wide * 16)) { busy[i] = Unseen; continue; }
             busy[i] = Busy(_stride + Border + i % _wide * 16);
+            (least, most) = (Math.Min(least, busy[i]), Math.Max(most, busy[i]));
             var weight = Math.Max(busy[i] - Anchor, 1);
             (sum, weights) = (sum + (long)busy[i] * weight, weights + weight);
         }
-        var middle = (int)(sum / weights);
-        var (least, range) = (busy.Min(), busy.Max() - busy.Min() + 1);
+        if (weights == 0) { _segments = [new(_index)]; return; }
+        var (middle, range) = ((int)(sum / weights), most - least + 1);
         Span<long> sums = stackalloc long[4], counts = stackalloc long[4];
         foreach (var value in busy)
         {
+            if (value == Unseen) continue;
             var group = (value - least) * 4 / range;
             (sums[group], counts[group]) = (sums[group] + value, counts[group] + 1);
         }
@@ -294,10 +303,18 @@ internal sealed class Vp8Writer
             groups[group] = (byte)(segments.Count - 1);
         }
         _segments = [.. segments];
-        if (_segments.Length > 1) _segmentOf = [.. busy.Select(value => groups[(value - least) * 4 / range])];
+        if (_segments.Length > 1) _segmentOf = [.. busy.Select(value => value == Unseen ? (byte)(segments.Count - 1) : groups[(value - least) * 4 / range])];
+
+        static bool Transparent(Pixels picture, int left, int top)
+        {
+            var width = Math.Min(16, picture.Width - left);
+            for (var y = top; y < Math.Min(top + 16, picture.Height); y++)
+                if (MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan((y * picture.Width + left) * 4, width * 4)).ContainsAnyInRange(1u << 24, uint.MaxValue)) return false;
+            return true;
+        }
     }
 
-    /// <summary>How much a macroblock hides: the logarithm of twice the variance and a constant, as SSIM has them, over its quarters, in 1/256.</summary>
+    /// <summary>How much a macroblock hides: the logarithm to base 2 of twice the variance and a constant, as SSIM has them, over its quarters. In 1/256, and 768 more.</summary>
     [MethodImpl(Lanes.Hot)]
     private int Busy(int at)
     {

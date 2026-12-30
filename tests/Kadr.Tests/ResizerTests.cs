@@ -35,6 +35,21 @@ public sealed class ResizerTests
                 }
     }
 
+    /// <summary>A part narrower than a register is read with its neighbours. Whether those are transparent must not decide how the part is computed.</summary>
+    [Theory, InlineData(1, 8), InlineData(26, 24)]
+    public void What_lies_outside_a_narrow_part_changes_nothing(int left, int outside)
+    {
+        const int Width = 32, Height = 108, Part = 6;
+        var rgba = new byte[Width * Height * 4];
+        new Random(711).NextBytes(rgba);
+        for (var i = 3; i < rgba.Length; i += 4) rgba[i] = 255;
+        var before = Shrink();
+        for (var y = 0; y < Height; y++) rgba[(y * Width + outside) * 4 + 3] = 0;
+        Assert.Equal(before, Shrink());
+
+        byte[] Shrink() => Resizer.Resize(new(Width, Height, rgba), new(left, 0, Part, Height), Width, Height, Part - 1, 73, TestContext.Current.CancellationToken).Rgba;
+    }
+
     /// <summary>Catmull-Rom, as wide as the step from one result to the next, over the pixels that lie wholly in the part.</summary>
     private static (int At, double Weight)[][] Weights(double start, double length, int target, int source)
     {

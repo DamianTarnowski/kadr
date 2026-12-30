@@ -201,6 +201,39 @@ public sealed class WebPWriterTests
         byte[] Look(uint margin) => WebP.Decode(WebP.EncodeLossy(new(Width, Height, Fill(Width, Height, i => i % Width is >= 31 and < 97 ? 0xFFFFFFFF : (uint)alpha << 24 | margin)), 90)!)!.Rgba;
     }
 
+    /// <summary>The steps are chosen by what is in the picture. A wide transparent frame around a photo is no part of that.</summary>
+    [Theory, InlineData(75), InlineData(92)]
+    public void A_transparent_frame_does_not_make_the_photo_in_it_worse(int quality)
+    {
+        const int Width = 288, Height = 192;
+        var random = new Random(715);
+        var photo = Fill(Width, Height, _ => 0xFF000000 | (uint)(48 + random.Next(160)) * 0x010101);
+        // In the outermost blocks the guesses differ, as they have other neighbours.
+        Assert.InRange(Error(128) / Error(0), 0.9, 1.1);
+
+        double Error(int frame)
+        {
+            var width = Width + 2 * frame;
+            var framed = new byte[width * (Height + 2 * frame) * 4];
+            for (var y = 0; y < Height; y++) photo.AsSpan(y * Width * 4, Width * 4).CopyTo(framed.AsSpan(((y + frame) * width + frame) * 4));
+            var back = WebP.Decode(WebP.EncodeLossy(new(width, Height + 2 * frame, framed), quality, TestContext.Current.CancellationToken)!)!.Rgba;
+            double sum = 0;
+            for (var y = 16; y < Height - 16; y++)
+                for (var x = 16 * 4; x < (Width - 16) * 4; x++) sum += Math.Pow(back[((y + frame) * width + frame) * 4 + x] - photo[y * Width * 4 + x], 2);
+            return sum;
+        }
+    }
+
+    [Fact]
+    public void A_lossy_picture_of_which_nothing_is_seen_is_written_too()
+    {
+        var file = WebP.EncodeLossy(new(33, 17, Fill(33, 17, i => (uint)i * 7919 & 0xFFFFFF)), 75, TestContext.Current.CancellationToken)!;
+        Assert.InRange(file.Length, 1, 200);
+        var back = WebP.Decode(file)!;
+        Assert.Equal((33, 17), (back.Width, back.Height));
+        Assert.All(back.Rgba.Where((_, i) => i % 4 == 3), alpha => Assert.Equal(0, alpha));
+    }
+
     [Fact]
     public void Lossy_sides_beyond_the_format_give_null()
     {

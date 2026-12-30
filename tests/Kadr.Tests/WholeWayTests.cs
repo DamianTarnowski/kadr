@@ -60,7 +60,7 @@ public sealed class WholeWayTests
     [InlineData("small, lossless", "970A8F01D6F6EE43")]
     [InlineData("small, JPEG 80", "6127540BE2F02440")]
     [InlineData("cut and small, WebP", "FC4515AE1CF22114")]
-    [InlineData("clear, WebP", "4B60BF7423F49E66")]
+    [InlineData("clear, WebP", "B1832964A424CD56")]
     [InlineData("clear and small, lossless", "F72E980D2C31BC63")]
     public void Files_are_the_same_everywhere(string what, string expected)
     {
