@@ -114,7 +114,7 @@ internal sealed class Jpeg
             (c.BlocksWide, c.BlocksHigh) = (Up(Up(_width * c.H, _hMax), 8), Up(Up(_height * c.V, _vMax), 8));
             (c.Stride, c.Rows) = (_mcuWide * c.H, _mcuHigh * c.V);
             if ((long)c.Stride * c.Rows * 64 > Array.MaxLength) return false;
-            if (progressive) c.Coefficients = new short[c.Stride * c.Rows * 64];
+            if (progressive) (c.Coefficients, c.Filled) = (new short[c.Stride * c.Rows * 64], new ulong[c.Stride * c.Rows]);
             c.Samples = new byte[c.Stride * c.Size * c.Rows * c.Size];
         }
         _components = components;
@@ -240,9 +240,10 @@ internal sealed class Jpeg
         var stored = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
         if (first > 0)
         {
-            if (_endOfBand == 0) return before == 0 ? bits.Band(c.Ac!, stored, first, last, shift, ref _endOfBand) : bits.Refine(c.Ac!, stored, first, last, shift, ref _endOfBand);
+            ref var filled = ref c.Filled[y * c.Stride + x];
+            if (_endOfBand == 0) return before == 0 ? bits.Band(c.Ac!, stored, ref filled, first, last, shift, ref _endOfBand) : bits.Refine(c.Ac!, stored, ref filled, first, last, shift, ref _endOfBand);
             _endOfBand--;
-            if (before > 0 && stored[1..].ContainsAnyExcept((short)0)) bits.Refine(stored, first, last, shift);
+            if (before > 0 && filled != 0) bits.Refine(stored, filled, first, last, shift);
             return true;
         }
         if (before > 0)
@@ -268,7 +269,7 @@ internal sealed class Jpeg
                     for (var x = 0; x < c.BlocksWide; x++)
                     {
                         ReadOnlySpan<short> block = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
-                        var end = block[1..].IndexOfAnyExcept((short)0) < 0 ? 0 : 63;
+                        var end = c.Filled[y * c.Stride + x] == 0 ? 0 : 63;
                         Transform(block, c, end, c.Samples.AsSpan((y * c.Stride * c.Size + x) * c.Size), c.Stride * c.Size, c.Size);
                     }
                 }
@@ -412,19 +413,17 @@ internal sealed class Jpeg
     /// <summary>CMYK as Photoshop stores it, which is upside down: 255 means no ink.</summary>
     private static void Ink(byte[][] lines, bool ycck, bool raw, Span<byte> row)
     {
-        for (int x = 0, to = 0; to + 3 < row.Length; x++, to += 4)
+        var pixels = MemoryMarshal.Cast<byte, uint>(row);
+        ReadOnlySpan<byte> black = lines[3];
+        if (ycck) ToRgb(lines[0], lines[1], lines[2], row); // of which the inks are the opposite
+        else Interleave(lines[0], lines[1], lines[2], row);
+        for (var x = 0; x < pixels.Length && x < black.Length; x++)
         {
-            int c = lines[0][x], m = lines[1][x], y = lines[2][x], k = lines[3][x];
-            if (ycck)
-            {
-                int luma = c, b = m - 128, r = y - 128;
-                c = 255 - Clamp(luma + (r * CrToRed + Half >> 16));
-                m = 255 - Clamp(luma + (b * CbToGreen + r * CrToGreen + Half >> 16));
-                y = 255 - Clamp(luma + (b * CbToBlue + Half >> 16));
-            }
-            if (raw) (row[to], row[to + 1], row[to + 2], row[to + 3]) = ((byte)c, (byte)m, (byte)y, (byte)k);
-            else (row[to], row[to + 1], row[to + 2], row[to + 3]) = ((byte)((c * k + 127) / 255), (byte)((m * k + 127) / 255), (byte)((y * k + 127) / 255), 255);
+            var inks = ycck ? ~pixels[x] & 0xFFFFFF : pixels[x] & 0xFFFFFF;
+            pixels[x] = raw ? inks | (uint)black[x] << 24 : Times(inks & 255, black[x]) | Times(inks >> 8 & 255, black[x]) << 8 | Times(inks >> 16, black[x]) << 16 | 0xFF000000;
         }
+
+        static uint Times(uint ink, uint black) => (ink * black + 127) / 255;
     }
 
     private static int Clamp(int value) => Math.Clamp(value, 0, 255);
@@ -595,32 +594,36 @@ internal sealed class Jpeg
     /// <summary>The low frequencies alone, turned into a 2×2 or 4×4 block: the same picture at a fraction of the size.</summary>
     private static void Reduced(ReadOnlySpan<short> block, int[] table, Span<byte> into, int stride, int size)
     {
-        ReadOnlySpan<float> waves = size == 4 ? Waves4 : Waves2;
-        Span<float> half = stackalloc float[16];
+        ReadOnlySpan<Vector128<float>> waves = size == 4 ? Waves4 : Waves2;
+        ReadOnlySpan<int> steps = table;
+        var (r0, r1, r2, r3) = (Row(block, steps, 0), Row(block, steps, 1), default(Vector128<float>), default(Vector128<float>));
+        if (size == 4) (r2, r3) = (Row(block, steps, 2), Row(block, steps, 3));
         for (var y = 0; y < size; y++)
-            for (var u = 0; u < size; u++)
-            {
-                float sum = 0;
-                for (var v = 0; v < size; v++) sum += waves[y * size + v] * (block[v * 8 + u] * table[v * 8 + u]);
-                half[y * size + u] = sum;
-            }
-        for (var y = 0; y < size; y++)
-            for (var x = 0; x < size; x++)
-            {
-                float sum = 0;
-                for (var u = 0; u < size; u++) sum += waves[x * size + u] * half[y * size + u];
-                into[y * stride + x] = (byte)Clamp((int)MathF.Floor(sum + 128.5f));
-            }
+        {
+            var half = r0 * waves[0][y] + r1 * waves[1][y];
+            if (size == 4) half = half + r2 * waves[2][y] + r3 * waves[3][y];
+            var sum = waves[0] * half[0] + waves[1] * half[1];
+            if (size == 4) sum = sum + waves[2] * half[2] + waves[3] * half[3];
+            var whole = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max(sum + Vector128.Create(128.5f), Vector128<float>.Zero), Vector128.Create(255f)));
+            var words = Vector128.Narrow(whole, whole).AsUInt16();
+            var four = Vector128.Narrow(words, words).AsUInt32().ToScalar();
+            if (size == 4) BinaryPrimitives.WriteUInt32LittleEndian(into[(y * stride)..], four);
+            else BinaryPrimitives.WriteUInt16LittleEndian(into[(y * stride)..], (ushort)four);
+        }
+
+        static Vector128<float> Row(ReadOnlySpan<short> block, ReadOnlySpan<int> steps, int v) =>
+            Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.Create(block.Slice(v * 8, 8))) * Vector128.Create(steps.Slice(v * 8, 4)));
     }
 
-    private static readonly float[] Waves2 = BuildWaves(2), Waves4 = BuildWaves(4);
+    // For every frequency its value at each place.
+    private static readonly Vector128<float>[] Waves2 = BuildWaves(2), Waves4 = BuildWaves(4);
 
-    private static float[] BuildWaves(int size)
+    private static Vector128<float>[] BuildWaves(int size)
     {
-        var waves = new float[size * size];
-        for (var x = 0; x < size; x++)
-            for (var u = 0; u < size; u++)
-                waves[x * size + u] = (float)((u == 0 ? Math.Sqrt(0.5) : 1) * Math.Cos((2 * x + 1) * u * Math.PI / (2 * size)) / 2);
+        var waves = new Vector128<float>[size];
+        for (var u = 0; u < size; u++)
+            for (var x = 0; x < size; x++)
+                waves[u] = waves[u].WithElement(x, (float)((u == 0 ? Math.Sqrt(0.5) : 1) * Math.Cos((2 * x + 1) * u * Math.PI / (2 * size)) / 2));
         return waves;
     }
 
@@ -631,6 +634,7 @@ internal sealed class Jpeg
         public int[]? Table;
         public short[] Steps = [];
         public short[] Coefficients = [];
+        public ulong[] Filled = []; // for every block of a progressive file, which frequencies above the average have arrived, in the order of the zigzag
         public byte[] Samples = [];
 
         /// <summary>For every coefficient, how many low bits have not arrived yet; -1 when nothing has.</summary>
@@ -642,6 +646,9 @@ internal sealed class Jpeg
         public const int FastBits = 9;
         public const int ShortcutBits = 10;
         public readonly ushort[] Fast = new ushort[1 << FastBits]; // length and symbol of every short code
+
+        /// <summary>Stands in the place of the zeros when nothing follows in the block.</summary>
+        public const int Nothing = 64 << 8;
 
         /// <summary>Code and value in one step, for those that fit together: value, zeros before it, bits used.</summary>
         public readonly int[] Shortcut = new int[1 << ShortcutBits];
@@ -661,7 +668,9 @@ internal sealed class Jpeg
                     if (length <= FastBits) table.Fast.AsSpan(code << FastBits - length, 1 << FastBits - length).Fill((ushort)(length << 8 | symbols[at]));
                     var (zeros, size) = (symbols[at] >> 4, symbols[at] & 15);
                     var free = ShortcutBits - length - size;
-                    if (size == 0 || free < 0) continue;
+                    if (free < 0) continue;
+                    if (symbols[at] == 0) table.Shortcut.AsSpan(code << free, 1 << free).Fill(Nothing | length);
+                    if (size == 0) continue;
                     for (var value = 0; value < 1 << size; value++)
                         table.Shortcut.AsSpan((code << size | value) << free, 1 << free).Fill((value < 1 << size - 1 ? value - (1 << size) + 1 : value) << 16 | zeros << 8 | length + size);
                 }
@@ -728,9 +737,20 @@ internal sealed class Jpeg
         /// <summary>One block of a sequential file. Returns the position of the last coefficient that is not zero, or -1 for data that makes no sense.</summary>
         public int Block(Component c, scoped Span<short> block)
         {
-            var size = Symbol(c.Dc!);
-            if (size is < 0 or > 15) return -1;
-            c.Previous += Signed(size);
+            if (_count < 32) Fill();
+            int size, average = c.Dc!.Shortcut[(int)(_bits >> 64 - Huffman.ShortcutBits)];
+            if (average != 0 && (average & 0xFF00) == 0)
+            {
+                _bits <<= average & 255;
+                _count -= average & 255;
+                c.Previous += average >> 16;
+            }
+            else
+            {
+                size = Symbol(c.Dc!);
+                if (size is < 0 or > 15) return -1;
+                c.Previous += Signed(size);
+            }
             block[0] = (short)c.Previous;
             var table = c.Ac!;
             ReadOnlySpan<int> shortcut = table.Shortcut;
@@ -749,7 +769,11 @@ internal sealed class Jpeg
                     bits <<= entry & 255;
                     count -= entry & 255;
                     k += entry >> 8 & 255;
-                    if (k > 63) return -1;
+                    if (k > 63)
+                    {
+                        (_bits, _count) = (bits, count);
+                        return (entry & 0xFF00) == Huffman.Nothing ? end : -1;
+                    }
                     block[ZigZag[k]] = (short)(entry >> 16);
                     end = k;
                     continue;
@@ -777,7 +801,7 @@ internal sealed class Jpeg
         }
 
         /// <summary>The first look at some frequencies of one block of a progressive file.</summary>
-        public bool Band(Huffman table, scoped Span<short> block, int first, int last, int shift, ref int endOfBand)
+        public bool Band(Huffman table, scoped Span<short> block, ref ulong filled, int first, int last, int shift, ref int endOfBand)
         {
             ReadOnlySpan<int> shortcut = table.Shortcut;
             var (bits, count) = (_bits, _count);
@@ -795,8 +819,13 @@ internal sealed class Jpeg
                     bits <<= entry & 255;
                     count -= entry & 255;
                     k += entry >> 8 & 255;
-                    if (k > last) return false;
+                    if (k > last)
+                    {
+                        (_bits, _count) = (bits, count);
+                        return (entry & 0xFF00) == Huffman.Nothing;
+                    }
                     block[ZigZag[k]] = (short)((entry >> 16) << shift);
+                    filled |= 1ul << k;
                     continue;
                 }
                 (_bits, _count) = (bits, count);
@@ -817,6 +846,7 @@ internal sealed class Jpeg
                     k += run;
                     if (k > last) return false;
                     block[ZigZag[k]] = (short)(Signed(size) << shift);
+                    filled |= 1ul << k;
                 }
                 (bits, count) = (_bits, _count);
             }
@@ -825,7 +855,7 @@ internal sealed class Jpeg
         }
 
         /// <summary>One more bit for some frequencies of one block: new coefficients, and in between a correction for each one already there.</summary>
-        public bool Refine(Huffman table, scoped Span<short> block, int first, int last, int shift, ref int endOfBand)
+        public bool Refine(Huffman table, scoped Span<short> block, ref ulong filled, int first, int last, int shift, ref int endOfBand)
         {
             for (var k = first; k <= last; k++)
             {
@@ -838,41 +868,41 @@ internal sealed class Jpeg
                 else if (run < 15)
                 {
                     endOfBand = (1 << run) - 1 + Take(run);
-                    Refine(block, k, last, shift);
+                    Refine(block, filled, k, last, shift);
                     return true;
                 }
-                k = Refine(block, k, last, shift, run);
+                k = Refine(block, filled, k, last, shift, run);
                 if (added == 0) continue;
                 if (k > last) return false;
                 block[ZigZag[k]] = (short)added;
+                filled |= 1ul << k;
             }
             return true;
         }
 
         /// <summary>Corrects coefficients until <paramref name="zeros"/> empty places have been passed. Returns the next empty place.</summary>
-        public int Refine(scoped Span<short> block, int k, int last, int shift, int zeros = 64)
+        public int Refine(scoped Span<short> block, ulong filled, int k, int last, int shift, int zeros = 64)
         {
             var (bits, count, step) = (_bits, _count, 1 << shift);
-            for (; k <= last; k++)
+            for (var rest = filled & ulong.MaxValue << k & ulong.MaxValue >> 63 - last; rest != 0; rest &= rest - 1)
             {
-                ref var value = ref block[ZigZag[k]];
-                if (value == 0)
-                {
-                    if (zeros-- == 0) break;
-                    continue;
-                }
+                var next = BitOperations.TrailingZeroCount(rest);
+                if (next - k > zeros) break;
+                zeros -= next - k;
+                k = next + 1;
                 if (count == 0)
                 {
                     (_bits, _count) = (bits, count);
                     Fill();
                     (bits, count) = (_bits, _count);
                 }
+                ref var value = ref block[ZigZag[next]];
                 if ((long)bits < 0 && (value & step) == 0) value += (short)(value > 0 ? step : -step);
                 bits <<= 1;
                 count--;
             }
             (_bits, _count) = (bits, count);
-            return k;
+            return Math.Min(k + zeros, last + 1);
         }
 
         /// <summary>Leaves at least 16 bits for the value that follows the symbol.</summary>
