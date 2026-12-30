@@ -17,6 +17,10 @@ public sealed class WebPWriterTests
         int Modes(byte[] body) => (body[0] | body[1] << 8 | body[2] << 16) >> 5;
         var most = Modes(usual) - 1;
         var whole = Vp8Writer.Encode(picture, 92, TestContext.Current.CancellationToken, most)!;
+        // One byte more than needed is enough. Far below, the first attempt ends early, and nothing else changes.
+        Assert.Equal(usual, Vp8Writer.Encode(picture, 92, TestContext.Current.CancellationToken, Modes(usual) + 1));
+        foreach (var less in new[] { Modes(usual), Modes(whole) + (Modes(usual) - Modes(whole)) / 2, Modes(whole) + 1 })
+            Assert.Equal(whole, Vp8Writer.Encode(picture, 92, TestContext.Current.CancellationToken, less));
         Assert.InRange(Modes(whole), 1, most);
         Assert.Null(Vp8Writer.Encode(picture, 92, TestContext.Current.CancellationToken, 10));
         byte[] file = [.. "RIFF"u8, .. Length(whole.Length + (whole.Length & 1) + 12), .. "WEBPVP8 "u8, .. Length(whole.Length), .. whole, .. new byte[whole.Length & 1]];
@@ -25,6 +29,25 @@ public sealed class WebPWriterTests
         Assert.InRange(back.Rgba.Zip(picture.Rgba, (a, b) => Math.Abs(a - b)).Average(), 0, 8);
 
         static byte[] Length(int value) => [(byte)value, (byte)(value >> 8), (byte)(value >> 16), 0];
+    }
+
+    [Fact]
+    public void All_small_guesses_at_once_are_those_of_the_decoder()
+    {
+        var random = new Random(11);
+        var plane = new byte[5 * 32];
+        Span<System.Runtime.Intrinsics.Vector128<byte>> all = stackalloc System.Runtime.Intrinsics.Vector128<byte>[10];
+        for (var round = 0; round < 500; round++)
+        {
+            if (round % 5 == 0) for (var i = 0; i < plane.Length; i++) plane[i] = (byte)(random.Next(2) * 255); else random.NextBytes(plane);
+            const int At = 32 + 8;
+            Vp8Writer.PredictAll(plane, At, 32, all);
+            for (var mode = 0; mode < 10; mode++)
+            {
+                Vp8.PredictSmall(plane, At, 32, mode);
+                for (var i = 0; i < 16; i++) Assert.Equal(plane[At + i / 4 * 32 + i % 4], all[mode][i]);
+            }
+        }
     }
 
     private static readonly string? Corpus = Environment.GetEnvironmentVariable("KADR_CORPUS");
@@ -91,25 +114,34 @@ public sealed class WebPWriterTests
     {
         if (Corpus is null) Assert.Skip("KADR_CORPUS is not set.");
         var larger = new System.Collections.Concurrent.ConcurrentBag<double>();
+        var largerByLook = new System.Collections.Concurrent.ConcurrentBag<double>();
         Parallel.ForEach(Directory.GetFiles(Path.Combine(Corpus, "kodak"), "*.png").Order().Take(8), new() { MaxDegreeOfParallelism = 4 }, path =>
         {
             var photo = Png.Decode(File.ReadAllBytes(path))!;
             using var bitmap = SKBitmap.Decode(path);
-            var theirs = Enumerable.Range(4, 17).Select(q => Samples.Encode(bitmap, SKEncodedImageFormat.Webp, q * 5)).Select(f => (Size: Math.Log(f.Length), Noise: Noise(photo, WebP.Decode(f)!))).ToArray();
+            var theirs = Enumerable.Range(4, 17).Select(q => Samples.Encode(bitmap, SKEncodedImageFormat.Webp, q * 5)).Select(f => (Size: Math.Log(f.Length), Back: WebP.Decode(f)!)).Select(t => (t.Size, Noise: Noise(photo, t.Back), Look: Look(photo, t.Back))).ToArray();
             foreach (var quality in new[] { 50, 75, 90 })
             {
                 var file = Agree(photo, quality, Path.GetFileName(path));
-                var noise = Noise(photo, WebP.Decode(file)!);
+                var back = WebP.Decode(file)!;
+                larger.Add(Math.Log(file.Length) - Size(t => t.Noise, Noise(photo, back)));
+                largerByLook.Add(Math.Log(file.Length) - Size(t => t.Look, Look(photo, back)));
+
                 // Their size at the same distance from the original, between the two nearest qualities.
-                var next = Array.FindIndex(theirs, t => t.Noise >= noise);
-                Assert.True(next > 0, $"{path}, quality {quality}: nothing of theirs to compare with");
-                var (a, b) = (theirs[next - 1], theirs[next]);
-                larger.Add(Math.Log(file.Length) - (a.Size + (noise - a.Noise) / (b.Noise - a.Noise) * (b.Size - a.Size)));
+                double Size(Func<(double Size, double Noise, double Look), double> by, double ours)
+                {
+                    var next = Array.FindIndex(theirs, t => by(t) >= ours);
+                    Assert.True(next > 0, $"{path}, quality {quality}: nothing of theirs to compare with");
+                    var (a, b) = (theirs[next - 1], theirs[next]);
+                    return a.Size + (ours - by(a)) / (by(b) - by(a)) * (b.Size - a.Size);
+                }
             }
         });
         Assert.Equal(8 * 3, larger.Count);
         Assert.InRange(Math.Exp(larger.Average()), 0.5, 1.0);
         Assert.InRange(Math.Exp(larger.Max()), 0.5, 1.1);
+        Assert.InRange(Math.Exp(largerByLook.Average()), 0.5, 0.98);
+        Assert.InRange(Math.Exp(largerByLook.Max()), 0.5, 1.05);
     }
 
     [Fact]
@@ -155,6 +187,25 @@ public sealed class WebPWriterTests
         double sum = 0;
         for (var i = 0; i < a.Rgba.Length; i++) sum += (a.Rgba[i] - b.Rgba[i]) * (a.Rgba[i] - b.Rgba[i]);
         return -10 * Math.Log10(sum);
+    }
+
+    // SSIM of the green channel over squares of 8×8, on a scale that grows as evenly as decibels.
+    private static double Look(Pixels a, Pixels b)
+    {
+        double all = 0, squares = 0;
+        for (var top = 0; top <= a.Height - 8; top += 4)
+            for (var left = 0; left <= a.Width - 8; left += 4, squares++)
+            {
+                double x = 0, y = 0, xx = 0, yy = 0, xy = 0;
+                for (var i = 0; i < 64; i++)
+                {
+                    var at = ((top + i / 8) * a.Width + left + i % 8) * 4 + 1;
+                    var (p, q) = (a.Rgba[at], b.Rgba[at]);
+                    (x, y, xx, yy, xy) = (x + p / 64.0, y + q / 64.0, xx + p * p / 64.0, yy + q * q / 64.0, xy + p * q / 64.0);
+                }
+                all += (2 * x * y + 6.5025) * (2 * (xy - x * y) + 58.5225) / ((x * x + y * y + 6.5025) * (xx - x * x + yy - y * y + 58.5225));
+            }
+        return -10 * Math.Log10(1 - all / squares);
     }
 
     private static byte[] Agree(Pixels picture, int quality, string what)

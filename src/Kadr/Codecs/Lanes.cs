@@ -18,6 +18,10 @@ internal static class Lanes
         return Vector128.Narrow(Vector128.Min(Vector128.Max(low, default), most).AsUInt16(), Vector128.Min(Vector128.Max(high, default), most).AsUInt16());
     }
 
+    /// <summary>Eight numbers with half the bits. For those that fit.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> Pack(Vector128<int> low, Vector128<int> high) => Sse2.IsSupported ? Sse2.PackSignedSaturate(low, high) : Vector128.Narrow(low, high);
+
     /// <summary>The upper half of each product. Not for -32,768.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<short> MultiplyHigh(Vector128<short> values, short by)
