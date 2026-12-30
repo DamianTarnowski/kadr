@@ -9,12 +9,27 @@ if (result is PhotoResult.Done photo) await Save(photo.Bytes, photo.ContentType)
 else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}", no.Reason, no.Message);
 ```
 
-- **Checks first.** Format, file size and pixel count are read in managed code before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
+- **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP, JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
 Animated files give their first frame. Drawing, text, filters and TIFF are out of scope.
 
-The goal is no native dependencies. Header checks, orientation, crop, resize and PNG are managed C# without `unsafe`. The other codecs still come from [SkiaSharp](https://github.com/mono/SkiaSharp) (MIT) and will be replaced one by one.
+## How much of it is ours
 
-Status: early development, not published.
+The goal is plain C# with no native dependencies and no `unsafe`.
+
+| | Read | Write |
+|---|---|---|
+| PNG | Kadr | Kadr |
+| JPEG | Kadr | SkiaSharp |
+| WebP | SkiaSharp | SkiaSharp |
+| GIF, BMP | Kadr | – |
+| ICC profiles with primaries and curves | Kadr | – |
+| ICC profiles with tables (CMYK and other print profiles) | SkiaSharp | – |
+
+Header checks, orientation, crop and resize are ours too. [SkiaSharp](https://github.com/mono/SkiaSharp) (MIT) fills the gaps until the last codec is replaced. The order of work and all measurements, good and bad, are in [docs/roadmap.md](docs/roadmap.md).
+
+## Status
+
+Early development. No package on NuGet yet, and the API may change.

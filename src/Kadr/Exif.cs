@@ -19,12 +19,14 @@ internal static class Exif
         if (block.Length < 8) return 1;
         var little = block.StartsWith("II*\0"u8);
         if (!little && !block.StartsWith("MM\0*"u8)) return 1;
-        var at = little ? BinaryPrimitives.ReadUInt32LittleEndian(block[4..]) : BinaryPrimitives.ReadUInt32BigEndian(block[4..]);
+        var at = Long(block[4..]);
         if (at > block.Length - 2) return 1;
         var entries = block[((int)at + 2)..];
         for (int left = Short(block[(int)at..]); left > 0 && entries.Length >= 12; left--, entries = entries[12..])
-            if (Short(entries) == 0x0112) return Short(entries[2..]) == 3 && Short(entries[8..]) is >= 1 and <= 8 and var found ? found : 1;
+            if (Short(entries) == 0x0112) return Short(entries[2..]) == 3 && Long(entries[4..]) == 1 && Short(entries[8..]) is >= 1 and <= 8 and var found ? found : 1;
         return 1;
+
+        uint Long(ReadOnlySpan<byte> from) => little ? BinaryPrimitives.ReadUInt32LittleEndian(from) : BinaryPrimitives.ReadUInt32BigEndian(from);
 
         int Short(ReadOnlySpan<byte> from) => little ? BinaryPrimitives.ReadUInt16LittleEndian(from) : BinaryPrimitives.ReadUInt16BigEndian(from);
     }
@@ -65,7 +67,8 @@ internal static class Exif
             var length = BinaryPrimitives.ReadUInt32LittleEndian(file[(at + 4)..]);
             if (length > file.Length - at - 8) break;
             if (file.Slice(at, 4).SequenceEqual("EXIF"u8)) return file.Slice(at + 8, (int)length);
-            at += 8 + (int)length + (int)(length & 1);
+            if (length + (length & 1) >= file.Length - at - 8) break;
+            at += 8 + (int)(length + (length & 1));
         }
         return default;
     }

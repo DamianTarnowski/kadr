@@ -1,0 +1,119 @@
+using System.Buffers.Binary;
+using System.Text;
+using Kadr.Codecs;
+using SkiaSharp;
+using Xunit;
+
+namespace Kadr.Tests;
+
+public sealed class DecoderTests
+{
+    private static readonly SKColorSpacePrimaries AdobeRgb = new(0.64f, 0.33f, 0.21f, 0.71f, 0.15f, 0.06f, 0.3127f, 0.3290f);
+
+    [Theory]
+    [InlineData("P3", SKEncodedImageFormat.Png), InlineData("P3", SKEncodedImageFormat.Jpeg)]
+    [InlineData("Adobe", SKEncodedImageFormat.Png), InlineData("Adobe", SKEncodedImageFormat.Jpeg)]
+    [InlineData("Rec2020", SKEncodedImageFormat.Png), InlineData("Linear", SKEncodedImageFormat.Png)]
+    public void Colour_profiles_agree_with_skia(string name, SKEncodedImageFormat format)
+    {
+        using var space = name switch
+        {
+            "P3" => SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Srgb, SKColorSpaceXyz.DisplayP3),
+            "Adobe" => SKColorSpace.CreateRgb(SKColorSpaceTransferFn.TwoDotTwo, AdobeRgb.ToColorSpaceXyz()),
+            "Rec2020" => SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Rec2020, SKColorSpaceXyz.Rec2020),
+            _ => SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Linear, SKColorSpaceXyz.Srgb),
+        };
+        using var bitmap = new SKBitmap(new SKImageInfo(128, 96, SKColorType.Rgba8888, SKAlphaType.Opaque, space));
+        var pixels = bitmap.GetPixelSpan();
+        for (var i = 0; i < pixels.Length; i += 4)
+        {
+            var (x, y) = (i / 4 % 128, i / 512);
+            (pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]) = ((byte)(x * 2), (byte)(y * 255 / 95), (byte)((x / 8 * 37 + y / 8 * 11) % 256), 255);
+        }
+        var file = Samples.Encode(bitmap, format, 100);
+        var colour = Colour.Of(file, format == SKEncodedImageFormat.Png ? PhotoFormat.Png : PhotoFormat.Jpeg);
+        Assert.NotNull(colour);
+        Assert.NotSame(Colour.Unknown, colour);
+        var ours = CorpusTests.Decode(file)!;
+        colour.Apply(ours);
+        using var srgb = SKColorSpace.CreateSrgb();
+        using var codec = SKCodec.Create(new MemoryStream(file));
+        Assert.Equal(SKCodecResult.Success, codec.GetPixels(new SKImageInfo(128, 96, SKColorType.Rgba8888, SKAlphaType.Unpremul, srgb), out var skia));
+        var worst = skia.Zip(ours.Rgba, (a, b) => Math.Abs(a - b)).Max();
+        Assert.True(worst <= 2, $"differs by {worst}");
+    }
+
+    [Fact]
+    public void Colour_description_of_png_is_read_from_chunks_in_the_right_order()
+    {
+        var file = Samples.File(PhotoFormat.Png);
+        Assert.Null(Colour.Of(file, PhotoFormat.Png));
+        var p3 = Chunk("cICP", [12, 13, 0, 1]);
+        var gamma = Chunk("gAMA", [0, 0, 0x27, 0x10]); // 0.1, far from sRGB
+        Assert.NotNull(Colour.Of(With(p3), PhotoFormat.Png));
+        Assert.NotNull(Colour.Of(With(gamma), PhotoFormat.Png));
+        Assert.Null(Colour.Of(With(Chunk("sRGB", [0]), gamma), PhotoFormat.Png)); // sRGB beats bare gamma
+        Assert.Null(Colour.Of(With(Chunk("gAMA", [0, 0, 0xB1, 0x8F])), PhotoFormat.Png)); // 1/2.2, the old way to say sRGB
+        Assert.Same(Colour.Unknown, Colour.Of(With(Chunk("cICP", [9, 16, 0, 1])), PhotoFormat.Png)); // HDR
+        Assert.Same(Colour.Unknown, Colour.Of(With(Chunk("iCCP", "name\0\0garbage"u8.ToArray())), PhotoFormat.Png));
+        Assert.Null(Colour.Of([.. file, .. p3], PhotoFormat.Png)); // after the picture it means nothing
+
+        byte[] With(params byte[][] chunks) => [.. file.AsSpan(0, 33), .. chunks.SelectMany(c => c), .. file.AsSpan(33)];
+
+        static byte[] Chunk(string name, byte[] body)
+        {
+            var length = new byte[4];
+            BinaryPrimitives.WriteInt32BigEndian(length, body.Length);
+            return [.. length, .. Encoding.ASCII.GetBytes(name), .. body, 0, 0, 0, 0];
+        }
+    }
+
+    [Theory, InlineData(1), InlineData(2), InlineData(4)]
+    public void Jpeg_decoded_at_a_fraction_is_the_same_picture_smaller(int size)
+    {
+        // A smooth picture: at a fraction of the size it has to stay close to the average of the full one.
+        using var bitmap = new SKBitmap(new SKImageInfo(203, 151, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        for (var y = 0; y < 151; y++)
+            for (var x = 0; x < 203; x++)
+                bitmap.SetPixel(x, y, new((byte)(128 + 100 * Math.Sin(x / 40d)), (byte)(128 + 100 * Math.Cos(y / 35d)), (byte)(x + y >> 1)));
+        foreach (var subsampling in Enum.GetValues<SKJpegEncoderDownsample>())
+        {
+            using var pixels = bitmap.PeekPixels();
+            using var data = pixels.Encode(new SKJpegEncoderOptions(95, subsampling, SKJpegEncoderAlphaOption.Ignore));
+            var small = Jpeg.Decode(data!.AsSpan(), size / 8d)!;
+            Assert.Equal(((203 * size + 7) / 8, (151 * size + 7) / 8), (small.Width, small.Height));
+            var step = 8 / size;
+            for (var y = 0; y < 151 / step; y++)
+                for (var x = 0; x < 203 / step; x++)
+                {
+                    var centre = bitmap.GetPixel(x * step + step / 2, y * step + step / 2);
+                    var at = (y * small.Width + x) * 4;
+                    Assert.InRange(small.Rgba[at] - centre.Red, -9, 9);
+                    Assert.InRange(small.Rgba[at + 1] - centre.Green, -9, 9);
+                }
+        }
+    }
+
+    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp)]
+    public void Broken_files_give_null_and_never_throw(PhotoFormat format)
+    {
+        var random = new Random(23);
+        var files = new List<byte[]> { Samples.File(format, 40, 30) };
+        if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Path.Combine(corpus, format.ToString().ToLowerInvariant()) is var folder && Directory.Exists(folder))
+            files = [.. Directory.GetFiles(folder).Select(File.ReadAllBytes).OrderBy(f => f.Length).Take(24)];
+        var until = DateTime.UtcNow.AddSeconds(4);
+        for (var round = 0; round < 12_000 && DateTime.UtcNow < until; round++)
+        {
+            var broken = (byte[])files[round % files.Count].Clone();
+            for (var i = random.Next(1, 7); i > 0; i--) broken[random.Next(random.Next(2) == 0 ? broken.Length : Math.Min(800, broken.Length))] = (byte)random.Next(256);
+            var part = broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length);
+            _ = format switch
+            {
+                PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
+                PhotoFormat.Gif => Gif.Decode(part, 400_000),
+                _ => Bmp.Decode(part, 400_000),
+            };
+            if (format == PhotoFormat.Jpeg) Colour.Of(part, format)?.Apply(new(1, 1, new byte[4]));
+        }
+    }
+}

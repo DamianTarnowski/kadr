@@ -30,18 +30,20 @@ public static class Photo
         request.Validate();
         limits ??= PhotoLimits.Default;
         limits.Validate();
-        using var buffer = new MemoryStream();
+        var known = content.CanSeek ? Math.Max(0, content.Length - content.Position) : 0;
+        if (known > limits.MaxBytes) return TooManyBytes(limits);
+        using var buffer = new MemoryStream((int)known);
         var chunk = ArrayPool<byte>.Shared.Rent(81_920);
         try
         {
             int read;
-            var looked = false;
+            long look = HeaderBytes; // a JPEG may hide its size behind a long EXIF, so look again each time the data has doubled
             while ((read = await content.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
             {
                 if (buffer.Length + read > limits.MaxBytes) return TooManyBytes(limits);
                 buffer.Write(chunk, 0, read);
-                if (looked || buffer.Length < HeaderBytes) continue;
-                looked = true;
+                if (buffer.Length < look) continue;
+                look = buffer.Length * 2;
                 if (CheckStart(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), limits) is { } no) return no;
             }
         }

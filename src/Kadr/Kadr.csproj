@@ -10,5 +10,6 @@
     <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" />
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <InternalsVisibleTo Include="Kadr.Tests" />
+    <InternalsVisibleTo Include="Kadr.Bench" />
   </ItemGroup>
 </Project>

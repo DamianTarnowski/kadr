@@ -1,5 +1,9 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace Kadr.Codecs;
 
@@ -7,8 +11,8 @@ namespace Kadr.Codecs;
 internal sealed record Pixels(int Width, int Height, byte[] Rgba);
 
 /// <summary>
-/// PNG in managed code without <c>unsafe</c>: a damaged file ends in null, never in memory it should not touch. Colour
-/// profiles are not applied; <see cref="HasColourProfile"/> tells when they would matter.
+/// PNG in managed code without <c>unsafe</c>: a damaged file ends in null, never in memory it should not touch. Colours
+/// come out as stored; <see cref="Colour"/> converts them.
 /// </summary>
 internal static class Png
 {
@@ -18,29 +22,13 @@ internal static class Png
     // Adam7: first column, first row, column step, row step.
     private static readonly (int X, int Y, int StepX, int StepY)[] Passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
 
-    /// <summary>Looks at the chunks before the picture data, where every colour description has to be.</summary>
-    public static bool HasColourProfile(ReadOnlySpan<byte> file)
-    {
-        bool plain = false, described = false;
-        for (var at = 8; file.Length - at >= 12;)
-        {
-            var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
-            var type = file.Slice(at + 4, 4);
-            if (length > file.Length - at - 12 || type.SequenceEqual("IDAT"u8)) break;
-            if (type.SequenceEqual("iCCP"u8) || type.SequenceEqual("cICP"u8)) return true;
-            plain |= type.SequenceEqual("sRGB"u8);
-            described |= type.SequenceEqual("gAMA"u8) || type.SequenceEqual("cHRM"u8);
-            at += 12 + (int)length;
-        }
-        return described && !plain;
-    }
-
-    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000)
+    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
         if (!file.StartsWith(Signature)) return null;
         Header? header = null;
         ReadOnlySpan<byte> palette = default, transparency = default;
-        using var packed = new MemoryStream();
+        byte[] packed = [];
+        var used = 0;
         var ended = false;
         for (var at = 8; !ended;)
         {
@@ -59,15 +47,21 @@ internal static class Png
             }
             else if (type.SequenceEqual("PLTE"u8)) { if (length is 0 or > 768 || length % 3 != 0) return null; palette = body; }
             else if (type.SequenceEqual("tRNS"u8)) transparency = body;
-            else if (type.SequenceEqual("IDAT"u8)) packed.Write(body);
+            else if (type.SequenceEqual("IDAT"u8))
+            {
+                if (packed.Length == 0) packed = GC.AllocateUninitializedArray<byte>(file.Length - at + body.Length); // room for all that can follow
+                body.CopyTo(packed.AsSpan(used));
+                used += body.Length;
+            }
             else if (type.SequenceEqual("IEND"u8)) ended = true;
             else if (critical) return null;
         }
         if (header is not { } h || (h.Colour == 3 && palette.IsEmpty)) return null;
-        packed.Position = 0;
+        // Deflate never packs better than 1032 to 1. A file too short for its picture is turned away before any memory is taken for it.
+        if ((long)h.Width * h.Height * h.BitsPerPixel / 8 > used * 1032L) return null;
         try
         {
-            return Unpack(h, palette, transparency, packed);
+            return Unpack(h, palette, transparency, new MemoryStream(packed, 0, used), ct);
         }
         catch (InvalidDataException)
         {
@@ -75,11 +69,17 @@ internal static class Png
         }
     }
 
-    private static Pixels? Unpack(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency, Stream packed)
+    private static Pixels? Unpack(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency, Stream packed, CancellationToken ct)
     {
         var lookup = Lookup(h, palette, transparency);
-        var result = new byte[h.Width * h.Height * 4];
+        var result = GC.AllocateUninitializedArray<byte>(h.Width * h.Height * 4); // every pixel is written, or null returned
         using var data = new ZLibStream(packed, CompressionMode.Decompress);
+        if (h is { Depth: 8, Colour: 6, Interlaced: false } or { Depth: 8, Colour: 2, Interlaced: false } && (h.Colour == 6 || transparency.Length < 6))
+        {
+            if (!UnpackPhoto(h.Width, h.Height, h.Colour == 6, data, MemoryMarshal.Cast<byte, uint>(result.AsSpan()), ct)) return null;
+            Finish(data);
+            return new(h.Width, h.Height, result);
+        }
         foreach (var (x, y, stepX, stepY) in h.Interlaced ? Passes : [(0, 0, 1, 1)])
         {
             var width = (h.Width - x + stepX - 1) / stepX;
@@ -88,6 +88,7 @@ internal static class Png
             byte[] row = new byte[stride + 1], above = new byte[stride + 1];
             for (var line = y; line < h.Height; line += stepY)
             {
+                ct.ThrowIfCancellationRequested();
                 if (data.ReadAtLeast(row, row.Length, throwOnEndOfStream: false) < row.Length) return null; // only as much as the picture needs
                 if (!Unfilter(row[0], row.AsSpan(1), above.AsSpan(1), Math.Max(1, h.BitsPerPixel / 8))) return null;
                 var target = result.AsSpan(line * h.Width * 4, h.Width * 4);
@@ -95,9 +96,108 @@ internal static class Png
                 (row, above) = (above, row);
             }
         }
-        // The checksum of the whole picture is verified only when the stream is read to its end. Extra data after the picture is harmless.
-        _ = data.ReadByte();
+        Finish(data);
         return new(h.Width, h.Height, result);
+    }
+
+    /// <summary>
+    /// The checksum of the whole picture is verified only when the stream is read to its end. A little extra data after the picture is
+    /// harmless; the limit is there for files that hide a flood of it.
+    /// </summary>
+    private static void Finish(Stream data)
+    {
+        Span<byte> rest = stackalloc byte[4096];
+        for (var i = 0; i < 16 && data.Read(rest) > 0; i++) { }
+    }
+
+    /// <summary>
+    /// Plain 8-bit RGB and RGBA, which is nearly every photo. A row is first spread into the picture and then unfiltered there, whole pixels at
+    /// a time. Without an alpha channel everything around the picture counts as opaque, and so the filters keep alpha at 255 by themselves.
+    /// </summary>
+    private static bool UnpackPhoto(int width, int height, bool alpha, Stream data, Span<uint> picture, CancellationToken ct)
+    {
+        var size = alpha ? 4 : 3;
+        var row = new byte[1 + width * size + 1]; // the spare byte lets the last RGB pixel be read as four
+        var edge = alpha ? 0 : 0xFF000000;
+        var first = new uint[width];
+        first.AsSpan().Fill(edge);
+        ReadOnlySpan<uint> above = first;
+        for (var y = 0; y < height; y++)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (data.ReadAtLeast(row.AsSpan(0, row.Length - 1), row.Length - 1, throwOnEndOfStream: false) < row.Length - 1) return false;
+            var line = picture.Slice(y * width, width);
+            if (alpha) MemoryMarshal.Cast<byte, uint>(row.AsSpan(1, width * 4)).CopyTo(line);
+            else Spread(row.AsSpan(1), line, row[0] == 0 ? edge : 0);
+            switch (row[0])
+            {
+                case 0: break;
+                case 1: Sub(line, edge); break;
+                case 2: Up(line, above); break;
+                case 3: Average(line, above, edge); break;
+                case 4: Paeth(line, above, edge); break;
+                default: return false;
+            }
+            above = line;
+        }
+        return true;
+
+        static void Spread(ReadOnlySpan<byte> row, Span<uint> line, uint alpha)
+        {
+            var x = 0;
+            if (Vector128.IsHardwareAccelerated)
+            {
+                var (order, opaque) = (Vector128.Create((byte)0, 1, 2, 255, 3, 4, 5, 255, 6, 7, 8, 255, 9, 10, 11, 255), Vector128.Create(alpha));
+                for (; x + 4 <= line.Length && x * 3 + 16 <= row.Length; x += 4)
+                    (Vector128.Shuffle(Vector128.Create(row.Slice(x * 3, 16)), order).AsUInt32() | opaque).CopyTo(line[x..]);
+            }
+            for (; x < line.Length; x++) line[x] = BinaryPrimitives.ReadUInt32LittleEndian(row[(x * 3)..]) & 0xFFFFFF | alpha;
+        }
+
+        static void Sub(Span<uint> line, uint left)
+        {
+            for (var x = 0; x < line.Length; x++) line[x] = left = Add(line[x], left);
+        }
+
+        static void Up(Span<uint> line, ReadOnlySpan<uint> above)
+        {
+            var to = MemoryMarshal.AsBytes(line);
+            var from = MemoryMarshal.AsBytes(above);
+            var i = 0;
+            for (; i + Vector<byte>.Count <= to.Length && i + Vector<byte>.Count <= from.Length; i += Vector<byte>.Count)
+                (new Vector<byte>(to[i..]) + new Vector<byte>(from[i..])).CopyTo(to[i..]);
+            for (; i < to.Length; i++) to[i] += from[i];
+        }
+
+        static void Average(Span<uint> line, ReadOnlySpan<uint> above, uint left)
+        {
+            for (var x = 0; x < line.Length && x < above.Length; x++)
+            {
+                var up = above[x];
+                line[x] = left = Add(line[x], (left & up) + (((left ^ up) & 0xFEFEFEFE) >> 1));
+            }
+        }
+
+        static void Paeth(Span<uint> line, ReadOnlySpan<uint> above, uint edge)
+        {
+            Vector128<short> left = Wide(edge), corner = left;
+            for (var x = 0; x < line.Length && x < above.Length; x++)
+            {
+                var up = Wide(above[x]);
+                Vector128<short> byLeft = up - corner, byUp = left - corner, byCorner = Vector128.Abs(byLeft + byUp);
+                (byLeft, byUp) = (Vector128.Abs(byLeft), Vector128.Abs(byUp));
+                var least = Vector128.Min(byCorner, Vector128.Min(byLeft, byUp));
+                var guess = Vector128.ConditionalSelect(Vector128.Equals(least, byLeft), left, Vector128.ConditionalSelect(Vector128.Equals(least, byUp), up, corner));
+                left = (Wide(line[x]).AsByte() + guess.AsByte()).AsInt16(); // as bytes, so the sum wraps the way the format wants
+                corner = up;
+                line[x] = Vector128.Narrow(left, left).AsUInt32().ToScalar();
+            }
+        }
+
+        static Vector128<short> Wide(uint pixel) => Vector128.WidenLower(Vector128.CreateScalar(pixel).AsByte()).AsInt16();
+
+        // Four bytes added at once, with nothing carried from one to the next.
+        static uint Add(uint a, uint b) => (a & 0x7F7F7F7F) + (b & 0x7F7F7F7F) ^ (a ^ b) & 0x80808080;
     }
 
     /// <summary>Grey and palette pictures of up to 8 bits: every possible sample as RGBA.</summary>
@@ -130,11 +230,6 @@ internal static class Png
                 if (sample >= lookup.Length) return false; // points outside the palette
                 BinaryPrimitives.WriteUInt32LittleEndian(target[to..], lookup[sample]);
             }
-            return true;
-        }
-        if (h.Depth == 8 && h.Colour == 6 && step == 4)
-        {
-            row[..(width * 4)].CopyTo(target);
             return true;
         }
         var wide = h.Depth == 16;
@@ -194,7 +289,7 @@ internal static class Png
     }
 
     /// <summary>Writes the smallest layout that loses nothing: a palette for up to 256 colours, RGB when nothing is transparent, RGBA otherwise.</summary>
-    public static byte[] Encode(Pixels picture, CompressionLevel level = CompressionLevel.Optimal)
+    public static byte[] Encode(Pixels picture, CompressionLevel level = CompressionLevel.Optimal, CancellationToken ct = default)
     {
         var (width, height, rgba) = picture;
         ArgumentOutOfRangeException.ThrowIfNotEqual(rgba.Length, width * height * 4);
@@ -212,50 +307,117 @@ internal static class Png
         WriteChunk(file, "IHDR"u8, header);
         if (palette is not null) WritePalette(file, palette);
 
-        using var packed = new MemoryStream();
-        using (var data = new ZLibStream(packed, level, leaveOpen: true))
+        var start = (int)file.Length;
+        file.Write("\0\0\0\0IDAT"u8); // the length is filled in when it is known
+        using (var data = new ZLibStream(file, level, leaveOpen: true))
         {
-            byte[] row = new byte[stride], above = new byte[stride], best = new byte[stride + 1], attempt = new byte[stride + 1];
+            // One pixel of zeros in front of each row stands for what lies left of the picture.
+            byte[] row = new byte[size + stride], above = new byte[size + stride], best = new byte[1 + stride], attempt = new byte[1 + stride];
             for (var y = 0; y < height; y++)
             {
+                ct.ThrowIfCancellationRequested();
                 var source = rgba.AsSpan(y * width * 4, width * 4);
+                var now = row.AsSpan(size);
                 if (palette is not null)
                 {
-                    row.AsSpan().Clear();
-                    for (var x = 0; x < width; x++) row[x * depth >> 3] |= (byte)(palette[BinaryPrimitives.ReadUInt32LittleEndian(source[(x * 4)..])] << 8 - depth - (x * depth & 7));
+                    now.Clear();
+                    for (var x = 0; x < width; x++) now[x * depth >> 3] |= (byte)(palette[BinaryPrimitives.ReadUInt32LittleEndian(source[(x * 4)..])] << 8 - depth - (x * depth & 7));
                     data.WriteByte(0); // neighbouring palette numbers mean nothing to each other, so filters only get in the way
-                    data.Write(row);
+                    data.Write(now);
                     continue;
                 }
-                if (opaque) for (int x = 0, to = 0; to < stride; x += 4, to += 3) (row[to], row[to + 1], row[to + 2]) = (source[x], source[x + 1], source[x + 2]);
-                else source.CopyTo(row);
+                if (opaque) for (int x = 0, to = 0; to + 2 < now.Length; x += 4, to += 3) (now[to], now[to + 1], now[to + 2]) = (source[x], source[x + 1], source[x + 2]);
+                else source.CopyTo(now);
                 // The usual rule of thumb: the filter whose output stays closest to zero packs best.
                 var lowest = long.MaxValue;
                 for (byte filter = 0; filter <= 4; filter++)
                 {
-                    var cost = Filter(filter, row, above, size, attempt, lowest);
+                    attempt[0] = filter;
+                    var cost = filter switch
+                    {
+                        0 => Filter<None>(row, above, size, attempt.AsSpan(1)),
+                        1 => Filter<Sub>(row, above, size, attempt.AsSpan(1)),
+                        2 => Filter<Up>(row, above, size, attempt.AsSpan(1)),
+                        3 => Filter<Average>(row, above, size, attempt.AsSpan(1)),
+                        _ => Filter<PaethFilter>(row, above, size, attempt.AsSpan(1)),
+                    };
                     if (cost < lowest) (lowest, best, attempt) = (cost, attempt, best);
                 }
                 data.Write(best);
                 (row, above) = (above, row);
             }
         }
-        WriteChunk(file, "IDAT"u8, packed.GetBuffer().AsSpan(0, (int)packed.Length));
+        var written = file.GetBuffer().AsSpan(start, (int)file.Length - start);
+        BinaryPrimitives.WriteInt32BigEndian(written, written.Length - 8);
+        Span<byte> checksum = stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(checksum, Crc(written[4..]));
+        file.Write(checksum);
         WriteChunk(file, "IEND"u8, []);
         return file.ToArray();
     }
 
-    private static long Filter(byte filter, ReadOnlySpan<byte> row, ReadOnlySpan<byte> above, int size, Span<byte> into, long stopAt)
+    /// <summary>What a filter expects a byte to be, given the bytes to the left, above, and above to the left.</summary>
+    private interface IGuess
     {
-        into[0] = filter;
-        long cost = 0;
-        for (var i = 0; i < row.Length; i++)
+        static abstract Vector<byte> Of(Vector<byte> left, Vector<byte> up, Vector<byte> corner);
+    }
+
+    private readonly struct None : IGuess { public static Vector<byte> Of(Vector<byte> left, Vector<byte> up, Vector<byte> corner) => Vector<byte>.Zero; }
+
+    private readonly struct Sub : IGuess { public static Vector<byte> Of(Vector<byte> left, Vector<byte> up, Vector<byte> corner) => left; }
+
+    private readonly struct Up : IGuess { public static Vector<byte> Of(Vector<byte> left, Vector<byte> up, Vector<byte> corner) => up; }
+
+    private readonly struct Average : IGuess
+    {
+        public static Vector<byte> Of(Vector<byte> left, Vector<byte> up, Vector<byte> corner) =>
+            (left & up) + (((left ^ up) & new Vector<byte>(0xFE)).As<byte, ushort>() >> 1).As<ushort, byte>();
+    }
+
+    private readonly struct PaethFilter : IGuess
+    {
+        public static Vector<byte> Of(Vector<byte> left, Vector<byte> up, Vector<byte> corner)
         {
-            int left = i < size ? 0 : row[i - size], up = above[i];
-            var value = (byte)(row[i] - filter switch { 0 => 0, 1 => left, 2 => up, 3 => left + up >> 1, _ => Paeth(left, up, i < size ? 0 : above[i - size]) });
-            into[i + 1] = value;
-            cost += value < 128 ? value : 256 - value;
-            if (cost >= stopAt) return cost;
+            var byLeft = Vector.Max(up, corner) - Vector.Min(up, corner);
+            var byUp = Vector.Max(left, corner) - Vector.Min(left, corner);
+            // When both lie on the same side of the corner, the corner is the farthest of the three and cannot win.
+            var sameSide = Vector.Equals(Vector.GreaterThanOrEqual(up, corner), Vector.GreaterThanOrEqual(left, corner));
+            var byCorner = (Vector.Max(byLeft, byUp) - Vector.Min(byLeft, byUp)) | sameSide;
+            var least = Vector.Min(byCorner, Vector.Min(byLeft, byUp));
+            return Vector.ConditionalSelect(Vector.Equals(least, byLeft), left, Vector.ConditionalSelect(Vector.Equals(least, byUp), up, corner));
+        }
+    }
+
+    /// <summary>Returns the sum of distances from zero.</summary>
+    private static long Filter<T>(ReadOnlySpan<byte> row, ReadOnlySpan<byte> above, int size, Span<byte> into) where T : IGuess
+    {
+        long cost = 0;
+        var i = 0;
+        while (i + Vector<byte>.Count <= into.Length)
+        {
+            var sums = Vector<ushort>.Zero;
+            for (var round = 0; round < 255 && i + Vector<byte>.Count <= into.Length; round++, i += Vector<byte>.Count)
+            {
+                var value = new Vector<byte>(row[(i + size)..]) - T.Of(new(row[i..]), new(above[(i + size)..]), new(above[i..]));
+                value.CopyTo(into[i..]);
+                Vector.Widen(Vector.Min(value, Vector<byte>.Zero - value), out var low, out var high);
+                sums += low + high;
+            }
+            Vector.Widen(sums, out var few, out var rest);
+            cost += Vector.Sum(few + rest);
+        }
+        if (i == into.Length) return cost;
+        // The last few bytes go through the same code, padded with zeros.
+        Span<byte> now = stackalloc byte[Vector<byte>.Count], left = stackalloc byte[Vector<byte>.Count], up = stackalloc byte[Vector<byte>.Count], corner = stackalloc byte[Vector<byte>.Count];
+        row[(i + size)..].CopyTo(now);
+        row[i..into.Length].CopyTo(left);
+        above[(i + size)..].CopyTo(up);
+        above[i..into.Length].CopyTo(corner);
+        (new Vector<byte>(now) - T.Of(new(left), new(up), new(corner))).CopyTo(now);
+        for (var x = 0; i < into.Length; x++, i++)
+        {
+            into[i] = now[x];
+            cost += now[x] < 128 ? now[x] : 256 - now[x];
         }
         return cost;
     }
@@ -304,8 +466,29 @@ internal static class Png
     private static uint Crc(ReadOnlySpan<byte> data, uint previous = 0)
     {
         var crc = ~previous;
-        foreach (var value in data) crc = CrcTable[(byte)(crc ^ value)] ^ crc >> 8;
-        return ~crc;
+        if (Pclmulqdq.IsSupported && data.Length >= 64)
+        {
+            // Carry-less multiplication folds 64 bytes at a time into 16 that leave the same remainder (Gopal et al., Intel, 2009).
+            var (four, one) = (Vector128.Create(0x1_5444_2BD4ul, 0x1_C6E4_1596ul), Vector128.Create(0x1_7519_97D0ul, 0x0_CCAA_009Eul));
+            var (a, b, c, d) = (Load(data) ^ Vector128.CreateScalar((ulong)crc), Load(data[16..]), Load(data[32..]), Load(data[48..]));
+            for (data = data[64..]; data.Length >= 64; data = data[64..])
+                (a, b, c, d) = (Fold(a, four) ^ Load(data), Fold(b, four) ^ Load(data[16..]), Fold(c, four) ^ Load(data[32..]), Fold(d, four) ^ Load(data[48..]));
+            a = Fold(Fold(Fold(a, one) ^ b, one) ^ c, one) ^ d;
+            for (; data.Length >= 16; data = data[16..]) a = Fold(a, one) ^ Load(data);
+            Span<byte> rest = stackalloc byte[16];
+            a.AsByte().CopyTo(rest);
+            crc = Plain(rest, 0);
+        }
+        return ~Plain(data, crc);
+
+        static uint Plain(ReadOnlySpan<byte> data, uint crc)
+        {
+            foreach (var value in data) crc = CrcTable[(byte)(crc ^ value)] ^ crc >> 8;
+            return crc;
+        }
+
+        static Vector128<ulong> Load(ReadOnlySpan<byte> from) => Vector128.Create(from[..16]).AsUInt64();
+        static Vector128<ulong> Fold(Vector128<ulong> value, Vector128<ulong> by) => Pclmulqdq.CarrylessMultiply(value, by, 0x00) ^ Pclmulqdq.CarrylessMultiply(value, by, 0x11);
     }
 
     private static uint[] BuildCrcTable()

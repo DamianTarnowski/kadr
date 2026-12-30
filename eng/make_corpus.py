@@ -1,0 +1,41 @@
+"""Builds the comparison corpus from a folder of lossless photos (for example the Kodak set). Usage: make_corpus.py SOURCE TARGET. Needs Pillow."""
+import pathlib
+import sys
+
+from PIL import Image, ImageCms
+
+source, target = map(pathlib.Path, sys.argv[1:3])
+for folder in ("jpeg", "bmp", "gif"):
+    (target / folder).mkdir(parents=True, exist_ok=True)
+
+srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+for number, path in enumerate(sorted(source.glob("*.png"))):
+    photo = Image.open(path).convert("RGB")
+    # Odd sizes find mistakes at the edges.
+    photo = photo.crop((0, 0, photo.width - number % 17, photo.height - number % 13))
+    jpeg = target / "jpeg" / path.stem
+    for name, options in {
+        "444": dict(quality=92, subsampling=0),
+        "422": dict(quality=85, subsampling=1),
+        "420": dict(quality=80, subsampling=2),
+        "420-progressive": dict(quality=80, subsampling=2, progressive=True),
+        "444-progressive": dict(quality=95, subsampling=0, progressive=True, optimize=True),
+        "420-restart": dict(quality=75, subsampling=2, restart_marker_blocks=5),
+        "progressive-restart": dict(quality=70, subsampling=2, progressive=True, restart_marker_rows=1),
+        "profile": dict(quality=85, icc_profile=srgb),
+        "low": dict(quality=8, subsampling=2),
+    }.items():
+        photo.save(f"{jpeg}-{name}.jpg", **options)
+    photo.convert("L").save(f"{jpeg}-grey.jpg", quality=85)
+    photo.convert("L").save(f"{jpeg}-grey-progressive.jpg", quality=85, progressive=True)
+    photo.convert("CMYK").save(f"{jpeg}-cmyk.jpg", quality=90)
+    if number < 6:
+        small = photo.crop((40, 40, 40 + 101 + number, 40 + 67 + number))
+        small.save(target / "bmp" / f"{path.stem}-24.bmp")
+        small.convert("RGBA").save(target / "bmp" / f"{path.stem}-32.bmp")
+        small.quantize(256).save(target / "bmp" / f"{path.stem}-8.bmp")
+        small.convert("1").save(target / "bmp" / f"{path.stem}-1.bmp")
+        small.quantize(255).save(target / "gif" / f"{path.stem}.gif")
+        small.quantize(7).save(target / "gif" / f"{path.stem}-7.gif", interlace=1)
+        small.quantize(40).save(target / "gif" / f"{path.stem}-clear.gif", transparency=3)

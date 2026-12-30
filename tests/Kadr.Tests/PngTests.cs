@@ -4,11 +4,9 @@ using Xunit;
 
 namespace Kadr.Tests;
 
-/// <summary>Our PNG against Skia as the judge. Set KADR_PNGSUITE to the unpacked PngSuite folder to run the public test pictures as well.</summary>
+/// <summary>Our PNG against Skia as the judge.</summary>
 public sealed class PngTests
 {
-    private static readonly string? Suite = Environment.GetEnvironmentVariable("KADR_PNGSUITE");
-
     [Fact]
     public void What_we_write_reads_back_exactly_in_both_decoders()
     {
@@ -22,7 +20,7 @@ public sealed class PngTests
                     for (var i = 0; i < rgba.Length; i += 4) BitConverter.TryWriteBytes(rgba.AsSpan(i), set[random.Next(colours)]);
                     var file = Png.Encode(new(width, height, rgba));
                     Assert.Equal(rgba, Png.Decode(file)!.Rgba);
-                    Assert.Equal(rgba, BySkia(file));
+                    Assert.Equal(rgba, CorpusTests.BySkia(file).Rgba);
                 }
     }
 
@@ -41,34 +39,22 @@ public sealed class PngTests
         }
     }
 
-    [Fact]
-    public void Colour_description_is_read_from_chunks_and_not_from_the_picture_data()
-    {
-        var file = Samples.File(PhotoFormat.Png);
-        Assert.False(Png.HasColourProfile(file));
-        foreach (var name in new[] { "iCCP", "cICP", "gAMA", "cHRM" })
-        {
-            byte[] chunk = [0, 0, 0, 4, .. System.Text.Encoding.ASCII.GetBytes(name), 1, 2, 3, 4, 0, 0, 0, 0];
-            Assert.True(Png.HasColourProfile([.. file.AsSpan(0, 33), .. chunk, .. file.AsSpan(33)]));
-            Assert.False(Png.HasColourProfile([.. file, .. chunk])); // after the picture it means nothing
-        }
-    }
-
     [Theory]
     [InlineData("untouched", true)]
     [InlineData("wrong checksum", false)]
     [InlineData("extra rows", true)]
-    public void The_end_of_the_picture_data_is_judged_as_skia_judges_it(string change, bool accepted)
+    [InlineData("extra rows, wrong checksum", false)]
+    public void The_end_of_the_picture_data_is_checked(string change, bool accepted)
     {
         const int Width = 30, Height = 20;
         var random = new Random(5);
-        var rows = new byte[(Width * 4 + 1) * (Height + (change == "extra rows" ? 3 : 0))];
+        var rows = new byte[(Width * 4 + 1) * (Height + (change.StartsWith("extra") ? 3 : 0))];
         random.NextBytes(rows);
         for (var at = 0; at < rows.Length; at += Width * 4 + 1) rows[at] = 0; // no filter
         using var packed = new MemoryStream();
         using (var zlib = new System.IO.Compression.ZLibStream(packed, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true)) zlib.Write(rows);
         var data = packed.ToArray();
-        if (change == "wrong checksum") data[^2] ^= 0x5A;
+        if (change.EndsWith("wrong checksum")) data[^2] ^= 0x5A;
         byte[] file =
         [
             0x89, .. "PNG\r\n"u8, 0x1A, 0x0A,
@@ -79,41 +65,11 @@ public sealed class PngTests
         FixChecksums(file);
         using var codec = SKCodec.Create(new MemoryStream(file));
         var skia = codec.GetPixels(new SKImageInfo(Width, Height, SKColorType.Rgba8888, SKAlphaType.Unpremul), out _);
-        Assert.Equal((accepted, accepted), (skia == SKCodecResult.Success, Png.Decode(file) is not null));
+        Assert.Equal(accepted, Png.Decode(file) is not null);
+        if (!change.Contains(',')) Assert.Equal(accepted, skia == SKCodecResult.Success); // with both at once Skia never gets to the checksum
     }
 
-    [Fact]
-    public void Public_test_pictures_match_skia()
-    {
-        if (Suite is null) Assert.Skip("KADR_PNGSUITE is not set.");
-        var problems = new List<string>();
-        var good = 0;
-        foreach (var path in Directory.GetFiles(Suite, "*.png").Order())
-        {
-            var name = Path.GetFileNameWithoutExtension(path);
-            var file = File.ReadAllBytes(path);
-            var ours = Png.Decode(file);
-            if (name.StartsWith('x')) { if (ours is not null) problems.Add($"{name}: damaged on purpose, but accepted"); continue; }
-            if (ours is null) { problems.Add($"{name}: refused"); continue; }
-            var skia = BySkia(file);
-            var worst = skia.Length != ours.Rgba.Length ? 999 : Enumerable.Range(0, skia.Length / 4)
-                .Where(i => skia[i * 4 + 3] != 0 || ours.Rgba[i * 4 + 3] != 0) // colour under full transparency does not matter
-                .SelectMany(i => Enumerable.Range(i * 4, 4)).Select(i => Math.Abs(skia[i] - ours.Rgba[i])).DefaultIfEmpty().Max();
-            if (worst > 1) problems.Add($"{name}: differs by {worst}"); else good++; // 16-bit samples may round the other way
-        }
-        Assert.True(problems.Count == 0, $"{good} good; {string.Join("; ", problems)}");
-        Assert.True(good > 150, $"only {good} pictures");
-    }
-
-    private static byte[] BySkia(byte[] file)
-    {
-        using var codec = SKCodec.Create(new MemoryStream(file));
-        var info = new SKImageInfo(codec.Info.Width, codec.Info.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul); // no colour space: raw values
-        Assert.Equal(SKCodecResult.Success, codec.GetPixels(info, out var pixels));
-        return pixels;
-    }
-
-    private static void FixChecksums(Span<byte> file)
+    internal static void FixChecksums(Span<byte> file)
     {
         for (var at = 8; at + 12 <= file.Length;)
         {

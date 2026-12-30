@@ -1,4 +1,7 @@
+using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Kadr.Codecs;
 
 namespace Kadr;
@@ -33,41 +36,77 @@ internal static class Resizer
                     Across(source.Rgba.AsSpan((first + i) * source.Width * 4, source.Width * 4), line, across, kept[slot]);
                     keptRow[slot] = first + i;
                 }
-                var weight = weights[i];
-                ReadOnlySpan<Vector4> row = kept[slot];
-                for (var x = 0; x < sum.Length && x < row.Length; x++) sum[x] += row[x] * weight;
+                Add(kept[slot], weights[i], sum);
             }
             Store(sum, result.AsSpan(y * width * 4, width * 4));
         }
         return new(width, height, result);
     }
 
+    private static void Add(ReadOnlySpan<Vector4> row, float weight, Span<Vector4> sum)
+    {
+        var from = MemoryMarshal.Cast<Vector4, float>(row);
+        var to = MemoryMarshal.Cast<Vector4, float>(sum);
+        var i = 0;
+        for (; i + Vector<float>.Count <= to.Length && i + Vector<float>.Count <= from.Length; i += Vector<float>.Count)
+            (new Vector<float>(to[i..]) + new Vector<float>(from[i..]) * weight).CopyTo(to[i..]);
+        for (; i < to.Length; i++) to[i] += from[i] * weight;
+    }
+
     private static void Across(ReadOnlySpan<byte> row, Span<Vector4> line, Weights across, Span<Vector4> into)
+    {
+        Load(row, line);
+        var values = MemoryMarshal.Cast<Vector4, float>(line);
+        for (var x = 0; x < into.Length; x++)
+        {
+            var (first, weights) = across.FourTimes(x);
+            var pixels = values.Slice(first * 4, weights.Length);
+            // Even and odd pixels are summed apart on every processor, so the result does not depend on how wide its registers are.
+            Vector128<float> even, odd;
+            var i = 0;
+            if (Vector256.IsHardwareAccelerated)
+            {
+                var both = Vector256<float>.Zero;
+                for (; i + 8 <= pixels.Length; i += 8) both += Vector256.Create(pixels.Slice(i, 8)) * Vector256.Create(weights.Slice(i, 8));
+                (even, odd) = (both.GetLower(), both.GetUpper());
+            }
+            else
+            {
+                (even, odd) = (Vector128<float>.Zero, Vector128<float>.Zero);
+                for (; i + 8 <= pixels.Length; i += 8)
+                {
+                    even += Vector128.Create(pixels.Slice(i, 4)) * Vector128.Create(weights.Slice(i, 4));
+                    odd += Vector128.Create(pixels.Slice(i + 4, 4)) * Vector128.Create(weights.Slice(i + 4, 4));
+                }
+            }
+            if (i < pixels.Length) even += Vector128.Create(pixels.Slice(i, 4)) * Vector128.Create(weights.Slice(i, 4));
+            into[x] = (even + odd).AsVector4();
+        }
+    }
+
+    private static void Load(ReadOnlySpan<byte> row, Span<Vector4> line)
     {
         for (int x = 0, from = 0; x < line.Length && from + 3 < row.Length; x++, from += 4)
         {
-            float alpha = row[from + 3];
-            line[x] = new Vector4(row[from], row[from + 1], row[from + 2], 255) * (alpha / 255);
-        }
-        for (var x = 0; x < into.Length; x++)
-        {
-            var (first, weights) = across[x];
-            var pixels = line.Slice(first, weights.Length);
-            var sum = Vector4.Zero;
-            for (var i = 0; i < pixels.Length; i++) sum += pixels[i] * weights[i];
-            into[x] = sum;
+            var pixel = BinaryPrimitives.ReadUInt32LittleEndian(row[from..]);
+            var colour = Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalar(pixel).AsByte())).AsInt32());
+            if (pixel < 0xFF000000) colour = colour.WithElement(3, 255) * ((pixel >> 24) / 255f);
+            line[x] = colour.AsVector4();
         }
     }
 
     private static void Store(ReadOnlySpan<Vector4> line, Span<byte> row)
     {
+        var (full, half) = (Vector128.Create(255f), Vector128.Create(0.5f));
         for (int x = 0, to = 0; x < line.Length && to + 3 < row.Length; x++, to += 4)
         {
-            var pixel = line[x];
-            var alpha = Math.Clamp(pixel.W, 0, 255);
+            var alpha = Math.Clamp(line[x].W, 0, 255);
             if (alpha < 0.5f) continue;
-            pixel = Vector4.Clamp(pixel * (255 / alpha), Vector4.Zero, new(255)) + new Vector4(0.5f);
-            (row[to], row[to + 1], row[to + 2], row[to + 3]) = ((byte)pixel.X, (byte)pixel.Y, (byte)pixel.Z, (byte)(alpha + 0.5f));
+            var pixel = Vector128.Min(Vector128.Max(line[x].AsVector128() * (255 / alpha), Vector128<float>.Zero), full);
+            var whole = Vector128.ConvertToInt32(pixel + half);
+            var words = Vector128.Narrow(whole, whole);
+            var colour = Vector128.Narrow(words.AsUInt16(), words.AsUInt16()).AsUInt32().ToScalar();
+            BinaryPrimitives.WriteUInt32LittleEndian(row[to..], colour & 0xFFFFFF | (uint)(alpha + 0.5f) << 24);
         }
     }
 
@@ -83,7 +122,7 @@ internal static class Resizer
     /// <summary>For every target position: the first source position and the weights from there on. They add up to one.</summary>
     private sealed class Weights
     {
-        private readonly float[] _values;
+        private readonly float[] _values, _fourTimes;
         private readonly (int First, int Start, int Count)[] _spans;
 
         public Weights(double start, double length, int target, int source)
@@ -104,11 +143,16 @@ internal static class Resizer
                 Most = Math.Max(Most, last - first + 1);
             }
             _values = [.. values];
+            _fourTimes = new float[_values.Length * 4];
+            for (var i = 0; i < _fourTimes.Length; i++) _fourTimes[i] = _values[i / 4];
         }
 
         public int Most { get; }
 
         public Row this[int i] => new(_spans[i].First, _values.AsSpan(_spans[i].Start, _spans[i].Count));
+
+        /// <summary>The same with every weight repeated for red, green, blue and alpha.</summary>
+        public Row FourTimes(int i) => new(_spans[i].First, _fourTimes.AsSpan(_spans[i].Start * 4, _spans[i].Count * 4));
 
         /// <summary>Catmull-Rom.</summary>
         private static double Cubic(double x)

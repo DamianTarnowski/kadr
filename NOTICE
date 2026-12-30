@@ -1,0 +1,6 @@
+Kadr
+Copyright 2026 Damian Tarnowski
+
+This software is based in part on the work of the Independent JPEG Group.
+The inverse DCT and the chroma upsampling in src/Kadr/Codecs/Jpeg.cs follow the
+arithmetic of the IJG reference decoder, so that decoded pixels agree with it.

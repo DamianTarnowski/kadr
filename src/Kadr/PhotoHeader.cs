@@ -110,9 +110,9 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
             if (marker is 0x01 or (>= 0xD0 and <= 0xD7)) { at += 2; continue; }
             if (marker is 0xD8 or 0xD9 or 0xDA) return null;              // the scan started and there was no frame header
             var length = BinaryPrimitives.ReadUInt16BigEndian(data[(at + 2)..]);
-            if (length < 2) return null;
+            if (length < 2 || length > data.Length - at - 2) return null;
             if (marker is >= 0xC0 and <= 0xCF and not (0xC4 or 0xC8 or 0xCC))
-                return length < 8 || at + 9 > data.Length ? null
+                return length < 8 ? null
                     : (BinaryPrimitives.ReadUInt16BigEndian(data[(at + 7)..]), BinaryPrimitives.ReadUInt16BigEndian(data[(at + 5)..]));
             at += 2 + length;
         }

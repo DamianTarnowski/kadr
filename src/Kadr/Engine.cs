@@ -20,19 +20,30 @@ internal static class Engine
 
         // Twice the target keeps the detail that the final resize needs.
         var scale = Math.Max(targetWidth / part.Width, targetHeight / part.Height) * 2;
-        var ours = header.Format == PhotoFormat.Png && !Png.HasColourProfile(data);
-        var picture = ours ? Png.Decode(data, header.Pixels) : SkiaCodecs.Decode(data, header, scale);
+        var colour = Colour.Of(data, header.Format);
+        // Skia still reads WebP and applies the colour tables we do not understand; its answer is already sRGB.
+        var picture = header.Format == PhotoFormat.WebP || colour == Colour.Unknown ? SkiaCodecs.Decode(data, header, scale) : null;
+        if (picture is not null || colour == Colour.Unknown) colour = null;
+        picture ??= header.Format switch
+        {
+            PhotoFormat.Jpeg => Jpeg.Decode(data, scale, header.Pixels, ct),
+            PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
+            PhotoFormat.Gif => Gif.Decode(data, header.Pixels),
+            PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels),
+            _ => null,
+        };
         if (picture is null) return new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
         ct.ThrowIfCancellationRequested();
 
         var stored = Turn.Back(part, orientation, header.Width, header.Height)
             .Scale((double)picture.Width / header.Width, (double)picture.Height / header.Height);
         picture = orientation >= 5 ? Resizer.Resize(picture, stored, targetHeight, targetWidth, ct) : Resizer.Resize(picture, stored, targetWidth, targetHeight, ct);
+        colour?.Apply(picture);
         picture = Turn.Upright(picture, orientation);
         if (request.Output == PhotoOutput.Jpeg) picture = Flatten(picture, request.Background);
         ct.ThrowIfCancellationRequested();
 
-        var file = request.Output == PhotoOutput.Png ? Png.Encode(picture) : SkiaCodecs.Encode(picture, request.Output, request.Quality);
+        var file = request.Output == PhotoOutput.Png ? Png.Encode(picture, ct: ct) : SkiaCodecs.Encode(picture, request.Output, request.Quality);
         return file is null
             ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} cannot be saved as {request.Output}.")
             : new PhotoResult.Done(file, request.Output, targetWidth, targetHeight, header);
