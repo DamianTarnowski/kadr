@@ -62,6 +62,7 @@ public sealed class WholeWayTests
     [InlineData("cut and small, WebP", "FC4515AE1CF22114")]
     [InlineData("clear, WebP", "B1832964A424CD56")]
     [InlineData("clear and small, lossless", "F72E980D2C31BC63")]
+    [InlineData("small beside the whole JPEG, lossless", "28627339DC10841D")]
     public void Files_are_the_same_everywhere(string what, string expected)
     {
         const int Width = 333, Height = 250;
@@ -82,7 +83,10 @@ public sealed class WholeWayTests
             Quality = what.EndsWith("95") ? 95 : 80,
             Output = what.EndsWith("lossless") ? PhotoOutput.WebPLossless : what.Contains("JPEG") ? PhotoOutput.Jpeg : PhotoOutput.WebP,
         };
-        var file = Done(Photo.Process(Png.Encode(new(Width, Height, rgba)), request, cancellationToken: TestContext.Current.CancellationToken));
+        var picture = new Pixels(Width, Height, rgba);
+        var file = what.Contains("beside") // of the rows of a JPEG, halved three times for this one
+            ? Done(Photo.ProcessMany(JpegWriter.Encode(picture, 95, fullChroma: true), [new(), request with { Width = 10 }], cancellationToken: TestContext.Current.CancellationToken)[1])
+            : Done(Photo.Process(Png.Encode(picture), request, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(file))[..16]);
     }
 
