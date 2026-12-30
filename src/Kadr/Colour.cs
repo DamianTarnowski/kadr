@@ -30,6 +30,7 @@ internal sealed class Colour
     {
         PhotoFormat.Png => OfPng(file),
         PhotoFormat.Jpeg => OfJpeg(file),
+        PhotoFormat.WebP => WebP.Profile(file) is { IsEmpty: false } profile ? OfProfile(profile) : null,
         _ => null,
     };
 

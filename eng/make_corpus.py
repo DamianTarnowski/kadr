@@ -1,16 +1,18 @@
 """Builds the comparison corpus from a folder of lossless photos (for example the Kodak set). Usage: make_corpus.py SOURCE TARGET. Needs Pillow."""
 import pathlib
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageCms
 
 source, target = map(pathlib.Path, sys.argv[1:3])
-for folder in ("jpeg", "bmp", "gif"):
+for folder in ("jpeg", "bmp", "gif", "webp"):
     (target / folder).mkdir(parents=True, exist_ok=True)
 
 srgb = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
 
-for number, path in enumerate(sorted(source.glob("*.png"))):
+
+def make(number, path):
     photo = Image.open(path).convert("RGB")
     # Odd sizes find mistakes at the edges.
     photo = photo.crop((0, 0, photo.width - number % 17, photo.height - number % 13))
@@ -30,6 +32,22 @@ for number, path in enumerate(sorted(source.glob("*.png"))):
     photo.convert("L").save(f"{jpeg}-grey.jpg", quality=85)
     photo.convert("L").save(f"{jpeg}-grey-progressive.jpg", quality=85, progressive=True)
     photo.convert("CMYK").save(f"{jpeg}-cmyk.jpg", quality=90)
+    webp = target / "webp" / path.stem
+    ramp = Image.linear_gradient("L").resize(photo.size)
+    clear = photo.copy()
+    clear.putalpha(ramp)
+    for name, picture, options in (
+        ("low", photo, dict(quality=5, method=number % 7)),
+        ("medium", photo, dict(quality=60, method=number % 7)),
+        ("high", photo, dict(quality=96, method=number % 7)),
+        ("alpha", clear, dict(quality=70, alpha_quality=100)),
+        ("alpha-low", clear, dict(quality=30, alpha_quality=20)),
+        ("lossless", photo.crop((0, 0, 301 + number, 203 + number)), dict(lossless=True, quality=number * 4, method=number % 7)),
+        ("lossless-alpha", clear.crop((9, 90, 201 + number, 203 + number)), dict(lossless=True, exact=True, quality=100, method=6)),
+        ("palette", photo.crop((0, 0, 200, 100)).quantize(2 + number * number // 3).convert("RGB"), dict(lossless=True, method=4)),
+        ("animation", photo.crop((0, 0, 160, 120)), dict(quality=50, save_all=True, append_images=[photo.crop((40, 40, 200, 160))])),
+    ):
+        picture.save(f"{webp}-{name}.webp", **options)
     if number < 6:
         small = photo.crop((40, 40, 40 + 101 + number, 40 + 67 + number))
         small.save(target / "bmp" / f"{path.stem}-24.bmp")
@@ -39,3 +57,7 @@ for number, path in enumerate(sorted(source.glob("*.png"))):
         small.quantize(255).save(target / "gif" / f"{path.stem}.gif")
         small.quantize(7).save(target / "gif" / f"{path.stem}-7.gif", interlace=1)
         small.quantize(40).save(target / "gif" / f"{path.stem}-clear.gif", transparency=3)
+
+
+with ThreadPoolExecutor(4) as pool:
+    list(pool.map(make, *zip(*enumerate(sorted(source.glob("*.png"))))))

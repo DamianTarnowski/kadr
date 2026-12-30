@@ -12,7 +12,7 @@ internal static class Exif
         {
             PhotoFormat.Jpeg => InJpeg(file),
             PhotoFormat.Png => InPng(file),
-            PhotoFormat.WebP => InWebP(file),
+            PhotoFormat.WebP => Codecs.WebP.Find(file, "EXIF"u8),
             _ => default,
         };
         if (block.StartsWith("Exif\0\0"u8)) block = block[6..];
@@ -56,19 +56,6 @@ internal static class Exif
             if (length > file.Length - at - 12) break;
             if (file.Slice(at + 4, 4).SequenceEqual("eXIf"u8)) return file.Slice(at + 8, (int)length);
             at += 12 + (int)length;
-        }
-        return default;
-    }
-
-    private static ReadOnlySpan<byte> InWebP(ReadOnlySpan<byte> file)
-    {
-        for (var at = 12; file.Length - at >= 8;)
-        {
-            var length = BinaryPrimitives.ReadUInt32LittleEndian(file[(at + 4)..]);
-            if (length > file.Length - at - 8) break;
-            if (file.Slice(at, 4).SequenceEqual("EXIF"u8)) return file.Slice(at + 8, (int)length);
-            if (length + (length & 1) >= file.Length - at - 8) break;
-            at += 8 + (int)(length + (length & 1));
         }
         return default;
     }

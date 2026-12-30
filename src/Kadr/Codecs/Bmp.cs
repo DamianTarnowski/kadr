@@ -89,7 +89,7 @@ internal static class Bmp
         if (mask == 0) return 0;
         var shift = BitOperations.TrailingZeroCount(mask);
         ulong highest = mask >> shift;
-        return (byte)(((value & mask) >> shift) * 255ul / highest);
+        return (byte)((((value & mask) >> shift) * 255ul + highest / 2) / highest);
     }
 
     /// <summary>Run-length rows. Pixels that the file skips stay transparent.</summary>

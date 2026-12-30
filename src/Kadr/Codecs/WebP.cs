@@ -1,0 +1,135 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using System.Runtime.InteropServices;
+
+namespace Kadr.Codecs;
+
+/// <summary>The WebP container (RFC 9649): a lossy or lossless picture, with transparency kept apart for the lossy one, or the first frame of an animation.</summary>
+internal static class WebP
+{
+    private const byte HasProfile = 0x20;
+
+    /// <summary>Null for a damaged file and for one with more than <paramref name="maxPixels"/> pixels.</summary>
+    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = long.MaxValue, CancellationToken ct = default)
+    {
+        if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.WebP || header.Pixels > maxPixels || header.Pixels > Array.MaxLength / 4) return null;
+        ReadOnlySpan<byte> alpha = default;
+        for (var rest = Content(file); Next(ref rest, out var type, out var body);)
+        {
+            if (type.SequenceEqual("ALPH"u8)) alpha = body;
+            else if (type.SequenceEqual("VP8 "u8) || type.SequenceEqual("VP8L"u8)) return Picture(type, body, alpha, header.Width, header.Height, ct);
+            else if (type.SequenceEqual("ANMF"u8)) return Frame(body, header.Width, header.Height, ct);
+        }
+        return null;
+    }
+
+    /// <summary>The body of the first chunk of this type, or nothing.</summary>
+    public static ReadOnlySpan<byte> Find(ReadOnlySpan<byte> file, ReadOnlySpan<byte> wanted)
+    {
+        for (var rest = Content(file); Next(ref rest, out var type, out var body);) if (type.SequenceEqual(wanted)) return body;
+        return default;
+    }
+
+    /// <summary>The colour profile, when the header says that there is one.</summary>
+    public static ReadOnlySpan<byte> Profile(ReadOnlySpan<byte> file) =>
+        Find(file, "VP8X"u8) is { Length: >= 10 } header && (header[0] & HasProfile) != 0 ? Find(file, "ICCP"u8) : default;
+
+    // What the file says about its own length counts only when there is more.
+    private static ReadOnlySpan<byte> Content(ReadOnlySpan<byte> file) =>
+        file.Length < 12 ? default : file[12..(int)Math.Clamp(BinaryPrimitives.ReadUInt32LittleEndian(file[4..]) + 8L, 12, file.Length)];
+
+    /// <summary>Takes one whole chunk off the front.</summary>
+    private static bool Next(scoped ref ReadOnlySpan<byte> rest, out ReadOnlySpan<byte> type, out ReadOnlySpan<byte> body)
+    {
+        type = body = default;
+        if (rest.Length < 8) return false;
+        var length = BinaryPrimitives.ReadUInt32LittleEndian(rest[4..]);
+        if (length > rest.Length - 8) return false;
+        type = rest[..4];
+        body = rest.Slice(8, (int)length);
+        rest = rest[Math.Min(8 + (int)length + (int)(length & 1), rest.Length)..];
+        return true;
+    }
+
+    /// <summary>The first frame, on a transparent canvas when it does not fill it.</summary>
+    private static Pixels? Frame(ReadOnlySpan<byte> data, int canvasWidth, int canvasHeight, CancellationToken ct)
+    {
+        if (data.Length < 16) return null;
+        var (left, top, width, height) = (Three(data) * 2, Three(data[3..]) * 2, Three(data[6..]) + 1, Three(data[9..]) + 1);
+        if (left + width > canvasWidth || top + height > canvasHeight) return null;
+        ReadOnlySpan<byte> alpha = default;
+        for (var rest = data[16..]; Next(ref rest, out var type, out var body);)
+        {
+            if (type.SequenceEqual("ALPH"u8)) alpha = body;
+            else if (type.SequenceEqual("VP8 "u8) || type.SequenceEqual("VP8L"u8))
+            {
+                if (Picture(type, body, alpha, width, height, ct) is not { } picture) return null;
+                if (width == canvasWidth && height == canvasHeight) return picture;
+                var canvas = new byte[canvasWidth * canvasHeight * 4];
+                for (var y = 0; y < height; y++) picture.Rgba.AsSpan(y * width * 4, width * 4).CopyTo(canvas.AsSpan(((top + y) * canvasWidth + left) * 4));
+                return new(canvasWidth, canvasHeight, canvas);
+            }
+        }
+        return null;
+
+        static int Three(ReadOnlySpan<byte> from) => from[0] | from[1] << 8 | from[2] << 16;
+    }
+
+    private static Pixels? Picture(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data, ReadOnlySpan<byte> alpha, int width, int height, CancellationToken ct)
+    {
+        if (type[3] != 'L')
+        {
+            if (!Vp8.Fits(data, width, height)) return null; // before any memory is taken
+            var rgba = GC.AllocateUninitializedArray<byte>(width * height * 4); // whoever returns it has filled it
+            if (!alpha.IsEmpty && !Alpha(alpha, width, height, rgba, ct)) return null;
+            return Vp8.Decode(data, width, height, rgba, alpha.IsEmpty, ct) ? new(width, height, rgba) : null;
+        }
+        if (data.Length < 5 || data[0] != 0x2F) return null;
+        var size = BinaryPrimitives.ReadUInt32LittleEndian(data[1..]);
+        if ((size & 0x3FFF) + 1 != width || (size >> 14 & 0x3FFF) + 1 != height || size >> 29 != 0) return null;
+        var whole = GC.AllocateUninitializedArray<byte>(width * height * 4);
+        var pixels = MemoryMarshal.Cast<byte, uint>(whole);
+        if (!Vp8L.Decode(data[5..], width, height, pixels, ct)) return null;
+        // Blue and red change places.
+        var x = 0;
+        for (; x <= pixels.Length - Vector<uint>.Count; x += Vector<uint>.Count)
+        {
+            var some = new Vector<uint>(pixels[x..]);
+            (some & new Vector<uint>(0xFF00FF00) | some >> 16 & new Vector<uint>(0xFF) | (some & new Vector<uint>(0xFF)) << 16).CopyTo(pixels[x..]);
+        }
+        for (; x < pixels.Length; x++) pixels[x] = pixels[x] & 0xFF00FF00 | pixels[x] >> 16 & 0xFF | (pixels[x] & 0xFF) << 16;
+        return new(width, height, whole);
+    }
+
+    /// <summary>Fills in the fourth byte of every pixel.</summary>
+    private static bool Alpha(ReadOnlySpan<byte> data, int width, int height, Span<byte> rgba, CancellationToken ct)
+    {
+        var (packing, filter) = (data[0] & 3, data[0] >> 2 & 3);
+        data = data[1..];
+        if (packing > 1) return false;
+        if (packing == 0)
+        {
+            if (data.Length < width * height) return false;
+            for (var i = 0; i < width * height; i++) rgba[i * 4 + 3] = data[i];
+        }
+        else
+        {
+            var pixels = MemoryMarshal.Cast<byte, uint>(rgba);
+            if (!Vp8L.Decode(data, width, height, pixels, ct)) return false;
+            foreach (ref var pixel in pixels) pixel = pixel << 16 & 0xFF000000; // it was stored as green
+        }
+        if (filter == 0) return true;
+
+        // Differences from the pixel to the left, above, or both less the one across.
+        for (var y = 0; y < height; y++)
+        {
+            var row = rgba.Slice(y * width * 4, width * 4);
+            var above = y > 0 ? rgba.Slice((y - 1) * width * 4, width * 4) : default;
+            if (y > 0) row[3] += above[3];
+            if (y == 0 || filter == 1) for (var x = 7; x < row.Length; x += 4) row[x] += row[x - 4];
+            else if (filter == 2) for (var x = 7; x < row.Length; x += 4) row[x] += above[x];
+            else for (var x = 7; x < row.Length; x += 4) row[x] += (byte)Math.Clamp(row[x - 4] + above[x] - above[x - 4], 0, 255);
+        }
+        return true;
+    }
+}

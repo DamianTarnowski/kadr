@@ -12,18 +12,18 @@ Goal: no native dependencies, and better than ImageSharp at the one thing Kadr d
 | Colours: ICC with primaries and curves, `cICP`, `gAMA`, `cHRM` | ours |
 | Colours: ICC with tables, mostly print profiles | Skia |
 | JPEG, write (4:2:0, from quality 90 up 4:4:4, fitted Huffman tables) | ours |
-| WebP, read and write | Skia |
+| WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
+| WebP, write | Skia |
 
 ## Order
 
-1. **WebP lossless (VP8L):** read, then write.
-2. **WebP lossy (VP8), read:** bit-exact with RFC 6386, transparency from `ALPH`.
-3. **WebP lossy, write.** The hardest and least certain. It goes in when files of the same quality are at most 10% larger than those of libwebp.
-4. Skia leaves `src`. First package on NuGet.
+1. **WebP lossless (VP8L), write.** Lossy files need it too, for their transparency.
+2. **WebP lossy (VP8), write.** The hardest and least certain. It goes in when files of the same quality are at most 10% larger than those of libwebp.
+3. Skia leaves `src`. First package on NuGet.
 
 ## Agreement with Skia
 
-354 files made from the 24 Kodak photos (see `eng/make_corpus.py`): every pixel of JPEG, BMP, GIF and photographic PNG is the same. PngSuite: at most 1 per channel, from 16-bit samples; the damaged files are refused. Display P3, Adobe RGB, Rec. 2020 and linear profiles: at most 2 per channel. The result is the same on x64 processors with and without AVX2. ARM has not been tried yet.
+570 files made from the 24 Kodak photos (see `eng/make_corpus.py`): every pixel of JPEG, WebP, BMP, GIF and photographic PNG is the same. So it is in the 131 WebP files with which libwebp itself is tested. PngSuite: at most 1 per channel, from 16-bit samples; the damaged files are refused. Display P3, Adobe RGB, Rec. 2020 and linear profiles: at most 2 per channel. The result is the same on x64 processors with and without AVX2 and on ARM64 (Apple M2, macOS), where all tests pass too.
 
 ## Speed
 
@@ -35,6 +35,8 @@ Milliseconds on one thread, best of several runs. ImageSharp is 3.1.12, the last
 | Progressive JPEG, 8 photos of 0.4 Mpx, read | 36 / 34 / 34 | 84 / 114 / 81 |
 | PNG 12 Mpx, read | 147 / 248 / 149 | 331 / 596 / 303 |
 | PNG, 8 photos of 0.4 Mpx, read | 39 / 49 / 37 | 98 / 105 / 74 |
+| WebP 12 Mpx, read | 210 / 278 / 171 | 468 / 697 / 440 |
+| Lossless WebP, 4 photos of 0.4 Mpx, read | 26 / 44 / 24 | 94 / 133 / 47 |
 | PNG 0.4 Mpx, write | 25 / 109 / 40 | 106 / 193 / 81 |
 | JPEG 12 Mpx to WebP 480 px | 66 / 132 / – | 166 / 525 / – |
 | JPEG 12 Mpx to WebP 1920 px | 361 / 874 / – | 1038 / 2241 / – |
@@ -45,9 +47,9 @@ The PNG written by all three: 738 / 768 / 762 KB on Windows. In the WebP rows Ka
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
-Where there is work left: progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG faster on an old one, and resizing takes most of the time of a large JPEG-to-JPEG photo.
+Where there is work left: progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG and reads lossless WebP faster on an old one, it reads lossy WebP a little faster on both, and resizing takes most of the time of a large JPEG-to-JPEG photo.
 
-Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception.
+Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11.
 
 ## JPEG files we write
 
@@ -65,8 +67,8 @@ At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing 
 ## What a hostile file may cost
 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
-- A PNG or JPEG too short for the size it claims is refused before memory is taken for the picture.
-- A GIF or BMP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
+- A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
+- A GIF, BMP or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
 - A JPEG may have at most 100 scans. Work can be cancelled at every row.
 
 ## Later

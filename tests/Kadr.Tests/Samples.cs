@@ -18,6 +18,32 @@ internal static class Samples
         return bitmap;
     }
 
+    /// <summary>Waves of colour with noise, always the same.</summary>
+    public static SKBitmap Rough(int width, int height)
+    {
+        var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        var random = new Random(5);
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+                bitmap.SetPixel(x, y, new(Wave(x / 9d), Wave(y / 7d + 1), Wave((x + y) / 13d + 2)));
+        return bitmap;
+
+        byte Wave(double at) => (byte)(128 + 100 * Math.Sin(at) + random.Next(-20, 21));
+    }
+
+    /// <summary>A rough picture that fades out to the given alpha, lossless without a quality.</summary>
+    public static byte[] WebP(int width, int height, byte alpha, int? quality)
+    {
+        using var rough = Rough(width, height);
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+                bitmap.SetPixel(x, y, rough.GetPixel(x, y).WithAlpha((byte)(255 - (255 - alpha) * x / width)));
+        using var pixels = bitmap.PeekPixels();
+        using var file = pixels.Encode(quality is { } lossy ? new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossy, lossy) : new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, 60));
+        return file!.ToArray();
+    }
+
     public static byte[] Encode(SKBitmap bitmap, SKEncodedImageFormat format, int quality = 95)
     {
         using var data = bitmap.Encode(format, quality);

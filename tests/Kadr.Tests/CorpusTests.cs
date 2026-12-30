@@ -6,7 +6,8 @@ namespace Kadr.Tests;
 
 /// <summary>
 /// Every file of a folder against Skia, pixel by pixel. Set KADR_CORPUS to a folder with PngSuite in <c>pngsuite</c> and the output of
-/// <c>eng/make_corpus.py</c> next to it. Set KADR_REPORT to a file to get the numbers of every group.
+/// <c>eng/make_corpus.py</c> next to it.
+/// The files of libwebp-test-data can join the <c>webp</c> folder. Set KADR_REPORT to a file to get the numbers of every group.
 /// </summary>
 public sealed class CorpusTests
 {
@@ -14,13 +15,13 @@ public sealed class CorpusTests
 
     // The largest difference of one channel that rounding alone can explain.
     [Theory]
-    [InlineData("pngsuite", 1), InlineData("kodak", 0), InlineData("bmp", 0), InlineData("gif", 0), InlineData("jpeg", 0)]
+    [InlineData("pngsuite", 1), InlineData("kodak", 0), InlineData("bmp", 0), InlineData("gif", 0), InlineData("jpeg", 0), InlineData("webp", 0)]
     public void Decoders_agree_with_skia(string folder, int allowed)
     {
         if (Corpus is null || !Directory.Exists(Path.Combine(Corpus, folder))) Assert.Skip("KADR_CORPUS is not set.");
         var groups = new System.Collections.Concurrent.ConcurrentDictionary<string, (int Files, int Worst, double Mean)>();
         var problems = new System.Collections.Concurrent.ConcurrentBag<string>();
-        Parallel.ForEach(Directory.GetFiles(Path.Combine(Corpus, folder)).Where(p => Path.GetExtension(p) is ".png" or ".jpg" or ".bmp" or ".gif"),
+        Parallel.ForEach(Directory.GetFiles(Path.Combine(Corpus, folder)).Where(p => Path.GetExtension(p) is ".png" or ".jpg" or ".bmp" or ".gif" or ".webp"),
             new ParallelOptions { MaxDegreeOfParallelism = 4 }, path =>
         {
             var name = Path.GetFileNameWithoutExtension(path);
@@ -53,6 +54,7 @@ public sealed class CorpusTests
         PhotoFormat.Png => Png.Decode(file),
         PhotoFormat.Bmp => Bmp.Decode(file),
         PhotoFormat.Gif => Gif.Decode(file),
+        PhotoFormat.WebP => WebP.Decode(file),
         _ => null,
     };
 

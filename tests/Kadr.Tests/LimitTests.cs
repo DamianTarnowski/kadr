@@ -9,7 +9,7 @@ public sealed class LimitTests
 {
     private static readonly PhotoRequest Small = new() { Width = 32 };
 
-    [Theory, InlineData(PhotoFormat.Png), InlineData(PhotoFormat.Jpeg)]
+    [Theory, InlineData(PhotoFormat.Png), InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP)]
     public void A_tiny_file_that_claims_to_be_huge_takes_no_memory(PhotoFormat format)
     {
         var file = Samples.File(format);
@@ -18,6 +18,11 @@ public sealed class LimitTests
             BinaryPrimitives.WriteInt32BigEndian(file.AsSpan(16), 8000);
             BinaryPrimitives.WriteInt32BigEndian(file.AsSpan(20), 8000);
             PngTests.FixChecksums(file);
+        }
+        else if (format == PhotoFormat.WebP)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(26), 8000);
+            BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(28), 8000);
         }
         else
         {
@@ -52,13 +57,18 @@ public sealed class LimitTests
         Assert.Equal(expected, Exif.Orientation(Samples.WithExif(PhotoFormat.Jpeg, tiff, 40, 30), PhotoFormat.Jpeg));
     }
 
-    [Theory, InlineData(PhotoFormat.Png), InlineData(PhotoFormat.Jpeg)]
+    [Theory, InlineData(PhotoFormat.Png), InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP)]
     public void Work_stops_in_the_middle_of_a_photo(PhotoFormat format)
     {
         var file = Samples.File(format, 64, 64);
         using var stop = new CancellationTokenSource();
         stop.Cancel();
-        Assert.Throws<OperationCanceledException>(() => format == PhotoFormat.Png ? Png.Decode(file, ct: stop.Token) : Jpeg.Decode(file, ct: stop.Token));
+        Assert.Throws<OperationCanceledException>(() => format switch
+        {
+            PhotoFormat.Png => Png.Decode(file, ct: stop.Token),
+            PhotoFormat.WebP => WebP.Decode(file, ct: stop.Token),
+            _ => Jpeg.Decode(file, ct: stop.Token),
+        });
         Assert.Throws<OperationCanceledException>(() => Png.Encode(new(8, 8, new byte[256]), ct: stop.Token));
     }
 

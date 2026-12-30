@@ -1,4 +1,4 @@
-// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality]. Every figure is the best of several runs on one thread.
+// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --only TEXT]. Every figure is the best of several runs on one thread.
 using System.Diagnostics;
 using Kadr;
 using Kadr.Codecs;
@@ -12,6 +12,7 @@ using SkiaSharp;
 Configuration.Default.MaxDegreeOfParallelism = 1;
 var corpus = args[0];
 if (args.Contains("--quality")) { Quality(); return; }
+var only = args.Length > 2 && args[1] == "--only" ? args[2] : "";
 var kodak = Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Take(8).Select(File.ReadAllBytes).ToArray();
 
 // Twelve megapixels, the size of a phone photo, stitched from the test photos.
@@ -32,12 +33,21 @@ Row("JPEG 12 Mpx, decode", () => Kadr.Codecs.Jpeg.Decode(baseline), () => Load(b
 Row("JPEG progressive, 8 photos, decode", () => Each(progressive, f => Kadr.Codecs.Jpeg.Decode(f)), () => Each(progressive, Load), () => Each(progressive, Skia));
 Row("PNG 12 Mpx, decode", () => Png.Decode(bigPng), () => Load(bigPng), () => Skia(bigPng));
 Row("PNG, 8 photos, decode", () => Each(kodak, f => Png.Decode(f)), () => Each(kodak, Load), () => Each(kodak, Skia));
+var lossy = big.Encode(SKEncodedImageFormat.Webp, 80).ToArray();
+var lossless = Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Take(4).Select(p =>
+{
+    using var bitmap = SKBitmap.Decode(p);
+    using var pixels = bitmap.PeekPixels();
+    return pixels.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, 60))!.ToArray();
+}).ToArray();
+Row("WebP 12 Mpx, decode", () => WebP.Decode(lossy), () => Load(lossy), () => Skia(lossy));
+Row("WebP lossless, 4 photos, decode", () => Each(lossless, f => WebP.Decode(f)), () => Each(lossless, Load), () => Each(lossless, Skia));
 var raw = Png.Decode(kodak[0])!;
 using var same = Image.LoadPixelData<Rgba32>(raw.Rgba, raw.Width, raw.Height);
 using var sameSkia = SKBitmap.Decode(kodak[0]);
 int ours = 0, theirs = 0, skias = 0;
 Row("PNG 0.4 Mpx, encode", () => ours = Png.Encode(raw).Length, () => { using var to = new MemoryStream(); same.Save(to, new PngEncoder()); theirs = (int)to.Length; }, () => skias = sameSkia.Encode(SKEncodedImageFormat.Png, 100).ToArray().Length);
-Console.WriteLine($"{"  its size, KB",-42}{ours / 1024,10}{theirs / 1024,12}{skias / 1024,10}");
+if (ours > 0) Console.WriteLine($"{"  its size, KB",-42}{ours / 1024,10}{theirs / 1024,12}{skias / 1024,10}");
 Row("JPEG 0.4 Mpx, encode", () => JpegWriter.Encode(raw, 80), () => { using var to = new MemoryStream(); same.Save(to, new SixLabors.ImageSharp.Formats.Jpeg.JpegEncoder { Quality = 80 }); }, () => sameSkia.Encode(SKEncodedImageFormat.Jpeg, 80).ToArray());
 Row("Thumbnail: JPEG 12 Mpx to JPEG 1920", () => Photo.Process(baseline, new() { Width = 1920, Quality = 80, Output = PhotoOutput.Jpeg }), () => Thumbnail(baseline, 1920, new SixLabors.ImageSharp.Formats.Jpeg.JpegEncoder { Quality = 80 }), null);
 Row("Thumbnail: JPEG 12 Mpx to WebP 480", () => Photo.Process(baseline, new() { Width = 480, Height = 480, Quality = 78 }), () => Thumbnail(baseline, 480, new WebpEncoder { Quality = 78 }), null);
@@ -88,8 +98,10 @@ static void Thumbnail(byte[] file, int side, SixLabors.ImageSharp.Formats.IImage
     using var to = new MemoryStream();
     image.Save(to, encoder);
 }
-static void Row(string name, Action kadr, Action imageSharp, Action? skia) =>
-    Console.WriteLine($"{name + ", ms",-42}{Best(kadr),10:F0}{Best(imageSharp),12:F0}{(skia is null ? "" : Best(skia).ToString("F0")),10}");
+void Row(string name, Action kadr, Action imageSharp, Action? skia)
+{
+    if (name.Contains(only)) Console.WriteLine($"{name + ", ms",-42}{Best(kadr),10:F0}{Best(imageSharp),12:F0}{(skia is null ? "" : Best(skia).ToString("F0")),10}");
+}
 static double Best(Action run)
 {
     var best = double.MaxValue;

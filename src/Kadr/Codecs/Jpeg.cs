@@ -302,8 +302,10 @@ internal sealed class Jpeg
         var plane = c.Samples;
         if (timesX > 2 || timesY > 2 || timesX == 0 || timesY == 0)
         {
-            var line = plane.AsSpan(Math.Min((int)((long)y * ownHeight / height), ownHeight - 1) * stride, ownWidth);
-            for (var x = 0; x < width; x++) into[x] = line[(int)((long)x * ownWidth / width)];
+            // Rare samplings are repeated. The sampling says which sample belongs to a pixel, not the sizes, which are rounded up.
+            var (ownX, fullX, ownY, fullY) = (c.H * c.Size, _hMax * _size, c.V * c.Size, _vMax * _size);
+            var line = plane.AsSpan(Math.Min(y * ownY / fullY, ownHeight - 1) * stride, ownWidth);
+            for (var x = 0; x < width; x++) into[x] = line[Math.Min(x * ownX / fullX, ownWidth - 1)];
             return;
         }
         var at = y / timesY;

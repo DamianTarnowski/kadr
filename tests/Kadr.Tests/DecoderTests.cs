@@ -94,6 +94,30 @@ public sealed class DecoderTests
         }
     }
 
+    [Theory, InlineData(0x41, 137, 89), InlineData(0x41, 131, 90), InlineData(0x14, 150, 72), InlineData(0x14, 145, 65)]
+    public void Rare_chroma_samplings_agree_with_skia(byte sampling, int width, int height)
+    {
+        // Four luma blocks to one of each colour, as in 4:2:0, but in one row or one column. The scrambled picture is as good as any.
+        var file = Samples.Encode(Samples.Rough(160, 96), SKEncodedImageFormat.Jpeg, 80);
+        var frame = file.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]);
+        Assert.Equal(0x22, file[frame + 11]);
+        file[frame + 11] = sampling;
+        BinaryPrimitives.WriteUInt16BigEndian(file.AsSpan(frame + 5), (ushort)height);
+        BinaryPrimitives.WriteUInt16BigEndian(file.AsSpan(frame + 7), (ushort)width);
+        Assert.Equal(CorpusTests.BySkia(file).Rgba, Jpeg.Decode(file)!.Rgba);
+    }
+
+    [Theory, InlineData(0xF800, 0x7E0, 0x1F), InlineData(0x7C00, 0x3E0, 0x1F)]
+    public void Every_16_bit_colour_of_bmp_agrees_with_skia(int red, int green, int blue)
+    {
+        var file = new byte[66 + 256 * 256 * 2];
+        "BM"u8.CopyTo(file);
+        foreach (var (at, value) in new[] { (2, file.Length), (10, 66), (14, 40), (18, 256), (22, 256), (26, 1 | 16 << 16), (30, 3), (54, red), (58, green), (62, blue) })
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at), value);
+        for (var i = 0; i < 256 * 256; i++) BinaryPrimitives.WriteUInt16LittleEndian(file.AsSpan(66 + i * 2), (ushort)i);
+        Assert.Equal(CorpusTests.BySkia(file).Rgba, Bmp.Decode(file)!.Rgba);
+    }
+
     [Fact]
     public void Progressive_scans_have_to_fit_together()
     {
@@ -161,16 +185,23 @@ public sealed class DecoderTests
         Assert.Equal(CorpusTests.BySkia(file).Rgba, Gif.Decode(file)!.Rgba);
     }
 
-    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp)]
+    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp)]
     public void Broken_files_give_null_and_never_throw(PhotoFormat format)
     {
-        // KADR_FUZZ is the number of seconds for a long run, each time with other damage.
-        var seconds = int.TryParse(Environment.GetEnvironmentVariable("KADR_FUZZ"), out var given) ? given : 0;
-        var seed = seconds > 0 ? Environment.TickCount : 23;
+        // KADR_FUZZ is the number of seconds for a long run, each time with other damage. A format may follow: "60 WebP".
+        var wanted = Environment.GetEnvironmentVariable("KADR_FUZZ")?.Split(' ') ?? [];
+        if (wanted.Length > 1 && wanted[1] != format.ToString()) Assert.Skip("Another format was asked for.");
+        var seconds = wanted.Length > 0 ? int.Parse(wanted[0]) : 0;
+        var seed = seconds > 0 ? Random.Shared.Next() : 23;
         var random = new Random(seed);
-        var files = new List<byte[]> { format == PhotoFormat.Gif ? Samples.Gif(200, 150) : Samples.File(format, 40, 30) };
+        List<byte[]> files = format switch
+        {
+            PhotoFormat.Gif => [Samples.Gif(200, 150)],
+            PhotoFormat.WebP => [Samples.WebP(60, 40, 255, 80), Samples.WebP(60, 40, 90, 30), Samples.WebP(60, 40, 90, null)],
+            _ => [Samples.File(format, 40, 30)],
+        };
         if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Path.Combine(corpus, format.ToString().ToLowerInvariant()) is var folder && Directory.Exists(folder))
-            files = [.. Directory.GetFiles(folder).Select(File.ReadAllBytes).OrderBy(f => f.Length).Take(24)];
+            files = [.. Directory.GetFiles(folder).Select(File.ReadAllBytes).OrderBy(f => f.Length).Take(format == PhotoFormat.WebP ? 90 : 24)];
         var until = DateTime.UtcNow.AddSeconds(Math.Max(seconds, 4));
         var (round, read) = (0, 0);
         for (; (seconds > 0 || round < 12_000) && DateTime.UtcNow < until; round++)
@@ -181,11 +212,12 @@ public sealed class DecoderTests
             var picture = format switch
             {
                 PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
+                PhotoFormat.WebP => WebP.Decode(part, 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),
                 _ => Bmp.Decode(part, 400_000),
             };
             if (picture is not null) read++;
-            if (format == PhotoFormat.Jpeg && Colour.Of(part, format) is { } colour && colour != Colour.Unknown) colour.Apply(new(1, 1, new byte[4]));
+            if (Colour.Of(part, format) is { } colour && colour != Colour.Unknown) colour.Apply(new(1, 1, new byte[4]));
         }
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{format}: {round} files, {read} still readable, seed {seed}");
     }
