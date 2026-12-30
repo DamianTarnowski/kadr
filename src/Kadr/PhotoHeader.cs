@@ -1,0 +1,121 @@
+using System.Buffers.Binary;
+
+namespace Kadr;
+
+/// <summary>Image formats Kadr recognises. Everything else, TIFF and SVG included, is an unknown format.</summary>
+public enum PhotoFormat
+{
+    /// <summary>JPEG.</summary>
+    Jpeg,
+
+    /// <summary>PNG.</summary>
+    Png,
+
+    /// <summary>WebP.</summary>
+    WebP,
+
+    /// <summary>GIF; only the first frame is used.</summary>
+    Gif,
+
+    /// <summary>Windows bitmap.</summary>
+    Bmp,
+}
+
+/// <summary>
+/// Format and size read from the first bytes, in managed code and without decoding. The declared content type and the file
+/// extension play no part, so a TIFF named <c>photo.png</c> is not recognised at all.
+/// </summary>
+/// <param name="Format">Format found in the bytes.</param>
+/// <param name="Width">Stored width in pixels, before EXIF orientation.</param>
+/// <param name="Height">Stored height in pixels, before EXIF orientation.</param>
+public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Height)
+{
+    /// <summary>Total number of pixels.</summary>
+    public long Pixels => (long)Width * Height;
+
+    /// <summary>Recognises the format by its signature only.</summary>
+    public static PhotoFormat? DetectFormat(ReadOnlySpan<byte> data)
+    {
+        if (data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8, 0xFF])) return PhotoFormat.Jpeg;
+        if (data.StartsWith((ReadOnlySpan<byte>)[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])) return PhotoFormat.Png;
+        if (data.Length >= 12 && data.StartsWith("RIFF"u8) && data[8..12].SequenceEqual("WEBP"u8)) return PhotoFormat.WebP;
+        if (data.StartsWith("GIF87a"u8) || data.StartsWith("GIF89a"u8)) return PhotoFormat.Gif;
+        // "BM" alone is two letters of ordinary text, so the info header size has to make sense as well.
+        if (data.Length >= 26 && data.StartsWith("BM"u8)
+            && BinaryPrimitives.ReadUInt32LittleEndian(data[14..]) is 12 or 40 or 52 or 56 or 64 or 108 or 124) return PhotoFormat.Bmp;
+        return null;
+    }
+
+    /// <summary>Reads the format and size. False for an unknown format and for a header that is cut short or has no size.</summary>
+    public static bool TryRead(ReadOnlySpan<byte> data, out PhotoHeader header)
+    {
+        header = default;
+        if (DetectFormat(data) is not { } format) return false;
+        (int Width, int Height)? size = format switch
+        {
+            PhotoFormat.Jpeg => Jpeg(data),
+            PhotoFormat.Png => Png(data),
+            PhotoFormat.WebP => WebP(data),
+            PhotoFormat.Gif => data.Length < 10 ? null
+                : (BinaryPrimitives.ReadUInt16LittleEndian(data[6..]), BinaryPrimitives.ReadUInt16LittleEndian(data[8..])),
+            _ => Bmp(data),
+        };
+        if (size is not { Width: > 0, Height: > 0 } found) return false;
+        header = new(format, found.Width, found.Height);
+        return true;
+    }
+
+    private static (int, int)? Png(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 24 || !data[12..16].SequenceEqual("IHDR"u8)) return null;
+        var width = BinaryPrimitives.ReadUInt32BigEndian(data[16..]);
+        var height = BinaryPrimitives.ReadUInt32BigEndian(data[20..]);
+        return width > int.MaxValue || height > int.MaxValue ? null : ((int)width, (int)height);
+    }
+
+    private static (int, int)? Bmp(ReadOnlySpan<byte> data)
+    {
+        if (BinaryPrimitives.ReadUInt32LittleEndian(data[14..]) == 12)
+            return (BinaryPrimitives.ReadUInt16LittleEndian(data[18..]), BinaryPrimitives.ReadUInt16LittleEndian(data[20..]));
+        var width = BinaryPrimitives.ReadInt32LittleEndian(data[18..]);
+        var height = BinaryPrimitives.ReadInt32LittleEndian(data[22..]);
+        return height == int.MinValue ? null : (width, Math.Abs(height)); // a negative height means rows stored top to bottom
+    }
+
+    private static (int, int)? WebP(ReadOnlySpan<byte> data)
+    {
+        if (data.Length < 30) return null;
+        var chunk = data[12..16];
+        if (chunk.SequenceEqual("VP8X"u8)) return (1 + UInt24(data[24..]), 1 + UInt24(data[27..]));
+        if (chunk.SequenceEqual("VP8L"u8))
+        {
+            if (data[20] != 0x2F) return null;
+            var bits = BinaryPrimitives.ReadUInt32LittleEndian(data[21..]);
+            return ((int)(bits & 0x3FFF) + 1, (int)((bits >> 14) & 0x3FFF) + 1);
+        }
+        if (!chunk.SequenceEqual("VP8 "u8) || !data[23..26].SequenceEqual((ReadOnlySpan<byte>)[0x9D, 0x01, 0x2A])) return null;
+        return (BinaryPrimitives.ReadUInt16LittleEndian(data[26..]) & 0x3FFF, BinaryPrimitives.ReadUInt16LittleEndian(data[28..]) & 0x3FFF);
+
+        static int UInt24(ReadOnlySpan<byte> bytes) => bytes[0] | bytes[1] << 8 | bytes[2] << 16;
+    }
+
+    private static (int, int)? Jpeg(ReadOnlySpan<byte> data)
+    {
+        // Every turn moves forward by at least one byte, so a crafted file cannot keep the loop alive.
+        for (var at = 2; at + 4 <= data.Length;)
+        {
+            if (data[at] != 0xFF) return null;
+            var marker = data[at + 1];
+            if (marker == 0xFF) { at++; continue; }                       // padding
+            if (marker is 0x01 or (>= 0xD0 and <= 0xD7)) { at += 2; continue; }
+            if (marker is 0xD8 or 0xD9 or 0xDA) return null;              // the scan started and there was no frame header
+            var length = BinaryPrimitives.ReadUInt16BigEndian(data[(at + 2)..]);
+            if (length < 2) return null;
+            if (marker is >= 0xC0 and <= 0xCF and not (0xC4 or 0xC8 or 0xCC))
+                return length < 8 || at + 9 > data.Length ? null
+                    : (BinaryPrimitives.ReadUInt16BigEndian(data[(at + 7)..]), BinaryPrimitives.ReadUInt16BigEndian(data[(at + 5)..]));
+            at += 2 + length;
+        }
+        return null;
+    }
+}

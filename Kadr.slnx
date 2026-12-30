@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Kadr/Kadr.csproj" />
+  <Project Path="tests/Kadr.Tests/Kadr.Tests.csproj" />
+</Solution>
