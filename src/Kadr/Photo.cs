@@ -5,6 +5,8 @@ namespace Kadr;
 /// <summary>Turns an uploaded file into a photo that is safe to store and show.</summary>
 public static class Photo
 {
+    private const int HeaderBytes = 64; // enough to recognise every format and to size all of them except JPEG
+
     /// <summary>Checks the file against the limits, then orients, crops, resizes and encodes it.</summary>
     /// <exception cref="ArgumentException">The request itself makes no sense. A bad file never throws.</exception>
     public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoRequest request, PhotoLimits? limits = null, CancellationToken ct = default)
@@ -12,7 +14,9 @@ public static class Photo
         ArgumentNullException.ThrowIfNull(request);
         request.Validate();
         ct.ThrowIfCancellationRequested();
-        return Check(data, limits ?? PhotoLimits.Default, out var header) ?? SkiaEngine.Process(data, header, request, ct);
+        limits ??= PhotoLimits.Default;
+        limits.Validate();
+        return Check(data, limits, out var header) ?? SkiaEngine.Process(data, header, request, ct);
     }
 
     /// <summary>
@@ -25,15 +29,20 @@ public static class Photo
         ArgumentNullException.ThrowIfNull(request);
         request.Validate();
         limits ??= PhotoLimits.Default;
+        limits.Validate();
         using var buffer = new MemoryStream();
         var chunk = ArrayPool<byte>.Shared.Rent(81_920);
         try
         {
             int read;
+            var looked = false;
             while ((read = await content.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
             {
                 if (buffer.Length + read > limits.MaxBytes) return TooManyBytes(limits);
                 buffer.Write(chunk, 0, read);
+                if (looked || buffer.Length < HeaderBytes) continue;
+                looked = true;
+                if (CheckStart(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), limits) is { } no) return no;
             }
         }
         finally
@@ -51,10 +60,20 @@ public static class Photo
         if (PhotoHeader.DetectFormat(data) is not { } format) return new(PhotoRejection.UnknownFormat, "Not a JPEG, PNG, WebP, GIF or BMP file.");
         if (!limits.Formats.Contains(format)) return new(PhotoRejection.FormatNotAllowed, $"{format} files are not accepted here.");
         if (!PhotoHeader.TryRead(data, out header)) return new(PhotoRejection.Damaged, $"The {format} header is damaged.");
-        return header.Width > limits.MaxSide || header.Height > limits.MaxSide || header.Pixels > limits.MaxPixels
+        return CheckSize(header, limits);
+    }
+
+    /// <summary>Turns a hopeless file away after its first bytes, so the rest is never read. A header that is not complete yet passes.</summary>
+    private static PhotoResult.Rejected? CheckStart(ReadOnlySpan<byte> start, PhotoLimits limits)
+    {
+        if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header, limits);
+        return Check(start, limits, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
+    }
+
+    private static PhotoResult.Rejected? CheckSize(PhotoHeader header, PhotoLimits limits) =>
+        header.Width > limits.MaxSide || header.Height > limits.MaxSide || header.Pixels > limits.MaxPixels
             ? new(PhotoRejection.TooLarge, $"{header.Width}×{header.Height} is over the limit of {limits.MaxPixels} pixels and {limits.MaxSide} a side.")
             : null;
-    }
 
     private static PhotoResult.Rejected TooManyBytes(PhotoLimits limits) => new(PhotoRejection.TooManyBytes, $"The file is over {limits.MaxBytes} bytes.");
 }

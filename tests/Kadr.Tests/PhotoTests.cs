@@ -107,6 +107,7 @@ public sealed class PhotoTests
             var text = Encoding.Latin1.GetString(Done(Photo.Process(file, new() { Output = output })).Bytes);
             Assert.DoesNotContain("TAJNY-APARAT", text);
             Assert.DoesNotContain("Exif", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("ICC", text);
         }
     }
 
@@ -151,9 +152,19 @@ public sealed class PhotoTests
     public async Task Stream_is_read_only_up_to_the_limit()
     {
         var ct = TestContext.Current.CancellationToken;
-        using var endless = new MemoryStream(new byte[5_000_000]);
+        using var endless = new MemoryStream([.. Samples.File(PhotoFormat.Jpeg), .. new byte[5_000_000]]);
         Assert.Equal(PhotoRejection.TooManyBytes, Rejected(await Photo.ProcessAsync(endless, Same, new() { MaxBytes = 100_000 }, ct)));
         Assert.True(endless.Position < 300_000);
+        // A hopeless file is turned away after the first read, long before its end.
+        var bomb = new byte[5_000_000];
+        Samples.File(PhotoFormat.Png).AsSpan(0, 33).CopyTo(bomb);
+        BinaryPrimitives.WriteUInt32BigEndian(bomb.AsSpan(16), 60_000);
+        foreach (var (file, reason) in new[] { (new byte[5_000_000], PhotoRejection.UnknownFormat), (bomb, PhotoRejection.TooLarge) })
+        {
+            using var stream = new MemoryStream(file);
+            Assert.Equal(reason, Rejected(await Photo.ProcessAsync(stream, Same, ct: ct)));
+            Assert.True(stream.Position < 200_000); // one read
+        }
         using var good = new MemoryStream(Samples.File(PhotoFormat.WebP));
         Done(await Photo.ProcessAsync(good, Same, ct: ct));
     }
@@ -166,6 +177,43 @@ public sealed class PhotoTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Quality = 101 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Cover, Width = 10 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Crop = new(0, 0, 0, 5) }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { MaxPixels = 0 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { Formats = null! }));
+    }
+
+    [Fact]
+    public void A_side_too_long_for_webp_is_refused_and_still_fits_png()
+    {
+        using var strip = new SKBitmap(new SKImageInfo(16_384, 1));
+        var file = Samples.Encode(strip, SKEncodedImageFormat.Png);
+        Assert.Contains("WebP", Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new())).Message);
+        Assert.Equal(16_384, Done(Photo.Process(file, Same)).Width);
+        Assert.Equal(8_000, Done(Photo.Process(file, new() { Width = 8_000 })).Width);
+    }
+
+    [Fact]
+    public void Wide_gamut_colours_become_srgb()
+    {
+        using var p3 = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Srgb, SKColorSpaceXyz.DisplayP3);
+        using var bitmap = new SKBitmap(new SKImageInfo(16, 16, SKColorType.Rgba8888, SKAlphaType.Opaque, p3));
+        bitmap.GetPixelSpan().Fill(0xFF);
+        for (var i = 0; i < 16 * 16; i++) (bitmap.GetPixelSpan()[i * 4], bitmap.GetPixelSpan()[i * 4 + 1], bitmap.GetPixelSpan()[i * 4 + 2]) = (200, 120, 80);
+        using var result = SKBitmap.Decode(Done(Photo.Process(Samples.Encode(bitmap, SKEncodedImageFormat.Png), Same)).Bytes);
+        // Display P3 (200,120,80) in sRGB, from the published matrices; ignoring the profile would leave 200,120,80.
+        AssertClose((213, 115, 70), result.GetPixel(8, 8));
+    }
+
+    [Fact]
+    public void Animation_gives_its_first_frame()
+    {
+        var one = Samples.Gif();
+        // The same 1×1 frame twice, the second one in the other colour of the palette.
+        byte[] second = one[19..^1];
+        Assert.Equal(0x44, second[20]);
+        second[20] = 0x4C;
+        byte[] animated = [.. one[..^1], .. second, 0x3B];
+        var done = Done(Photo.Process(animated, Same));
+        Assert.Equal(Done(Photo.Process(one, Same)).Bytes, done.Bytes);
     }
 
     private static PhotoResult.Done Done(PhotoResult result) => Assert.IsType<PhotoResult.Done>(result);
@@ -181,6 +229,10 @@ public sealed class PhotoTests
         AssertNear(expected[2], bitmap.GetPixel(left, bottom));
         AssertNear(expected[3], bitmap.GetPixel(right, bottom));
     }
+
+    private static void AssertClose((int Red, int Green, int Blue) expected, SKColor actual) =>
+        Assert.True(Math.Abs(expected.Red - actual.Red) <= 2 && Math.Abs(expected.Green - actual.Green) <= 2 && Math.Abs(expected.Blue - actual.Blue) <= 2,
+            $"expected {expected}, got {actual}");
 
     private static void AssertNear(SKColor expected, SKColor actual) =>
         Assert.True(Math.Abs(expected.Red - actual.Red) <= 12 && Math.Abs(expected.Green - actual.Green) <= 12 && Math.Abs(expected.Blue - actual.Blue) <= 12,

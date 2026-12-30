@@ -84,16 +84,16 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
 
     private static (int, int)? WebP(ReadOnlySpan<byte> data)
     {
-        if (data.Length < 30) return null;
+        if (data.Length < 25) return null; // a tiny lossless file ends before byte 30
         var chunk = data[12..16];
-        if (chunk.SequenceEqual("VP8X"u8)) return (1 + UInt24(data[24..]), 1 + UInt24(data[27..]));
+        if (chunk.SequenceEqual("VP8X"u8)) return data.Length < 30 ? null : (1 + UInt24(data[24..]), 1 + UInt24(data[27..]));
         if (chunk.SequenceEqual("VP8L"u8))
         {
             if (data[20] != 0x2F) return null;
             var bits = BinaryPrimitives.ReadUInt32LittleEndian(data[21..]);
             return ((int)(bits & 0x3FFF) + 1, (int)((bits >> 14) & 0x3FFF) + 1);
         }
-        if (!chunk.SequenceEqual("VP8 "u8) || !data[23..26].SequenceEqual((ReadOnlySpan<byte>)[0x9D, 0x01, 0x2A])) return null;
+        if (data.Length < 30 || !chunk.SequenceEqual("VP8 "u8) || !data[23..26].SequenceEqual((ReadOnlySpan<byte>)[0x9D, 0x01, 0x2A])) return null;
         return (BinaryPrimitives.ReadUInt16LittleEndian(data[26..]) & 0x3FFF, BinaryPrimitives.ReadUInt16LittleEndian(data[28..]) & 0x3FFF);
 
         static int UInt24(ReadOnlySpan<byte> bytes) => bytes[0] | bytes[1] << 8 | bytes[2] << 16;

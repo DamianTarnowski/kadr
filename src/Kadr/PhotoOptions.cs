@@ -19,6 +19,14 @@ public sealed record PhotoLimits
 
     /// <summary>Accepted formats.</summary>
     public IReadOnlySet<PhotoFormat> Formats { get; init; } = Enum.GetValues<PhotoFormat>().ToFrozenSet();
+
+    internal void Validate()
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxBytes);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxSide);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPixels);
+        ArgumentNullException.ThrowIfNull(Formats);
+    }
 }
 
 /// <summary>Format of the saved photo.</summary>

@@ -5,6 +5,8 @@ namespace Kadr;
 /// <summary>The only file that knows about Skia, so a codec of our own can replace it one format at a time.</summary>
 internal static class SkiaEngine
 {
+    private const int WebPMaxSide = 16_383;
+
     public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoHeader header, PhotoRequest request, CancellationToken ct)
     {
         using var encoded = SKData.CreateCopy(data);
@@ -21,6 +23,8 @@ internal static class SkiaEngine
 
         var part = request.Crop is { } crop ? SKRectI.Create(crop.X, crop.Y, crop.Width, crop.Height) : SKRectI.Create(width, height);
         var (source, target) = Plan(part, request);
+        if (request.Output == PhotoOutput.WebP && Math.Max(target.Width, target.Height) > WebPMaxSide)
+            return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{target.Width}×{target.Height} does not fit in WebP, which ends at {WebPMaxSide} pixels a side.");
 
         // JPEG can be decoded at a fraction of its size. Twice the target keeps the detail that the final resize needs.
         var stored = codec.Info.Size;
@@ -39,6 +43,15 @@ internal static class SkiaEngine
         ct.ThrowIfCancellationRequested();
 
         var opaque = request.Output == PhotoOutput.Jpeg;
+        // Nothing to draw: encode the decoded pixels as they are and save the memory of a second full-size picture.
+        if (origin == SKEncodedOrigin.TopLeft && target == stored && source == SKRect.Create(stored.Width, stored.Height)
+            && (!opaque || codec.Info.AlphaType == SKAlphaType.Opaque))
+        {
+            using var decoded = bitmap.PeekPixels();
+            using var plain = decoded.WithColorSpace(null!);
+            return Encode(plain, request, header);
+        }
+
         // No colour space on the output: the pixels are already sRGB and the encoders would add a profile to every thumbnail.
         using var surface = SKSurface.Create(new SKImageInfo(target.Width, target.Height, SKColorType.Rgba8888, SKAlphaType.Premul));
         if (surface is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, "Not enough memory for this photo.");
@@ -51,10 +64,16 @@ internal static class SkiaEngine
         bitmap.SetImmutable();
         using var image = SKImage.FromBitmap(bitmap);
         using var paint = new SKPaint { BlendMode = opaque ? SKBlendMode.SrcOver : SKBlendMode.Src };
+        // Measured against Lanczos: a cubic filter wins by 1 dB at 75% of the size and loses by 4 dB at 51%, so this one stays.
         canvas.DrawImage(image, 0, 0, new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), paint);
         ct.ThrowIfCancellationRequested();
 
         using var pixels = surface.PeekPixels();
+        return Encode(pixels, request, header);
+    }
+
+    private static PhotoResult Encode(SKPixmap pixels, PhotoRequest request, PhotoHeader header)
+    {
         using var file = request.Output switch
         {
             PhotoOutput.Jpeg => pixels.Encode(new SKJpegEncoderOptions(request.Quality, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore)),
@@ -62,8 +81,8 @@ internal static class SkiaEngine
             _ => pixels.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossy, request.Quality)),
         };
         return file is null
-            ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{target.Width}×{target.Height} cannot be saved as {request.Output}.")
-            : new PhotoResult.Done(file.ToArray(), request.Output, target.Width, target.Height, header);
+            ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{pixels.Width}×{pixels.Height} cannot be saved as {request.Output}.")
+            : new PhotoResult.Done(file.ToArray(), request.Output, pixels.Width, pixels.Height, header);
     }
 
     /// <summary>Which part of the photo is read and how big the result is. Never larger than the part itself.</summary>
