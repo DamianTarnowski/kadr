@@ -21,8 +21,8 @@ public sealed record PhotoLimits
 
     /// <summary>
     /// Most accepted pixels, at most about 536 million. The picture takes 4 bytes a pixel, so about 256 MB at the default. A progressive JPEG or a GIF of that
-    /// size takes up to two and a half times as much to read, and saving a result as large as the original two to four times as much. Lower the limit where many
-    /// photos are processed at once.
+    /// size takes up to two and a half times as much to read, and saving a result as large as the original two to four times as much, or up to eight times
+    /// for a transparent WebP and for a grey or smooth photo as a lossless WebP. Lower the limit where many photos are processed at once.
     /// </summary>
     public long MaxPixels { get; init; } = 64_000_000;
 

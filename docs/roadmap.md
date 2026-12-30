@@ -67,7 +67,9 @@ How much memory a photo takes, as the highest of the whole process, for 8000×80
 | JPEG to a JPEG in full size | 457 MB | 454 MB |
 | JPEG to a WebP in full size | 1222 MB | 658 MB |
 | The same, turned by EXIF | 1478 MB | 911 MB |
-| JPEG to a lossless WebP in full size | 3586 MB | 935 MB |
+| JPEG to a lossless WebP in full size | 3586 MB | 937 MB |
+| The same, smooth or grey | not measured | 1627 and 1537 MB |
+| PNG with soft transparency to a WebP in full size | not measured | 1836 MB |
 
 Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11 and 390,000 damaged colour profiles with tables on both.
 
@@ -134,10 +136,10 @@ The next gain would be choosing coefficients by what they cost in bits (trellis 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
 - A GIF, BMP or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
-- The most memory for a photo at the default limit is in the table under Speed: about 600 MB for a thumbnail, 935 MB when a photo is saved in its full size.
+- The most memory for a photo at the default limit is in the table under Speed: about 600 MB for a thumbnail, 1.8 GB when a photo is saved in its full size.
 - Code tables of a lossless WebP take at most 64 MB.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
-- A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them it can take about a second for the largest photo.
+- A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them the largest photo took at most 0.4 s as a JPEG, 1.1 s as a lossy WebP and 1.7 s as a lossless one, on a busy old processor.
 
 ## Later
 
