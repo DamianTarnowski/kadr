@@ -53,15 +53,15 @@ public sealed class WholeWayTests
     /// </summary>
     [Theory]
     [InlineData("whole, WebP", "AA70ED3160261E8E")]
-    [InlineData("whole, lossless", "7BEE203BADD5F852")]
+    [InlineData("whole, lossless", "B52EA5F0861EFF6A")]
     [InlineData("whole, JPEG 80", "8EDF032A46F223AF")]
     [InlineData("whole, JPEG 95", "E30CF14887B3BBE3")]
     [InlineData("small, WebP", "4321B1155D466F18")]
-    [InlineData("small, lossless", "970A8F01D6F6EE43")]
+    [InlineData("small, lossless", "43982EA6E72BFFAE")]
     [InlineData("small, JPEG 80", "6127540BE2F02440")]
     [InlineData("cut and small, WebP", "FC4515AE1CF22114")]
-    [InlineData("clear, WebP", "B1832964A424CD56")]
-    [InlineData("clear and small, lossless", "F72E980D2C31BC63")]
+    [InlineData("clear, WebP", "EEF0373BEFAF1802")]
+    [InlineData("clear and small, lossless", "20D12DB518F10260")]
     [InlineData("small beside the whole JPEG, lossless", "28627339DC10841D")]
     public void Files_are_the_same_everywhere(string what, string expected)
     {
