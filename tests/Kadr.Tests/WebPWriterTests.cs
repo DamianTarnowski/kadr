@@ -81,6 +81,35 @@ public sealed class WebPWriterTests
     }
 
     [Fact]
+    public void Lossless_files_hold_long_repeats_that_break_off_anywhere()
+    {
+        // Such as screens are made of. The writer passes over the inside of long repeats, so they begin and end at every distance from each other here.
+        var random = new Random(13);
+        var tile = Enumerable.Range(0, 5000).Select(_ => 0xFF000000 | (uint)random.Next(1 << 24)).ToArray();
+        var few = tile[..200];
+        foreach (var (width, height) in new[] { (640, 330), (1021, 70), (90, 90) })
+            foreach (var rare in new[] { 30, 70, 900, 9000 })
+            {
+                var (shift, colour) = (0, 0);
+                Same(new(width, height, Fill(width, height, _ => random.Next(rare) == 0 ? tile[colour = random.Next(200)] : tile[colour])), $"runs, {rare}");
+                Same(new(width, height, Fill(width, height, i => few[(i + (random.Next(rare) == 0 ? ++shift : shift)) % 200])), $"200 colours, {rare}");
+                Same(new(width, height, Fill(width, height, i => random.Next(rare) == 0 ? (uint)random.Next() : tile[i % 5000])), $"far repeats, {rare}");
+                Same(new(width, height, Fill(width, height, i => random.Next(rare) == 0 ? tile[1] : tile[i % width / 50])), $"columns, {rare}");
+            }
+    }
+
+    [Fact]
+    public void Lossless_files_of_what_nearly_repeats_are_small()
+    {
+        // Many colours, but the same ones again and again. Prediction alone would leave all of it.
+        const int Width = 700, Height = 500;
+        var random = new Random(17);
+        var tile = Enumerable.Range(0, 1000).Select(_ => 0xFF000000 | (uint)random.Next(1 << 24)).ToArray();
+        var file = WebP.EncodeLossless(new(Width, Height, Fill(Width, Height, i => i % 1009 == 0 ? tile[random.Next(1000)] : tile[i % 1000])))!;
+        Assert.InRange(file.Length, 0, 20_000);
+    }
+
+    [Fact]
     public void Lossless_files_hold_repeats_from_as_far_as_the_format_reaches_and_farther()
     {
         const int Width = 1024, Height = 2100;
