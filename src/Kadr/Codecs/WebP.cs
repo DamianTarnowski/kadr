@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Kadr.Codecs;
 
@@ -21,6 +22,28 @@ internal static class WebP
             else if (type.SequenceEqual("ANMF"u8)) return Frame(body, header.Width, header.Height, ct);
         }
         return null;
+    }
+
+    /// <summary>A lossless file. Null when a side is longer than the format can hold.</summary>
+    public static byte[]? EncodeLossless(Pixels picture, CancellationToken ct = default) => Vp8LWriter.Encode(picture, ct) is { } body ? File(("VP8L", body)) : null;
+
+    private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks)
+    {
+        var length = 12;
+        foreach (var (_, body) in chunks) length += 8 + body.Length + (body.Length & 1);
+        var file = new byte[length];
+        "RIFF"u8.CopyTo(file);
+        BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(4), length - 8);
+        "WEBP"u8.CopyTo(file.AsSpan(8));
+        var at = 12;
+        foreach (var (type, body) in chunks)
+        {
+            Encoding.ASCII.GetBytes(type, file.AsSpan(at));
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 4), body.Length);
+            body.CopyTo(file, at + 8);
+            at += 8 + body.Length + (body.Length & 1);
+        }
+        return file;
     }
 
     /// <summary>The body of the first chunk of this type, or nothing.</summary>

@@ -13,12 +13,13 @@ Goal: no native dependencies, and better than ImageSharp at the one thing Kadr d
 | Colours: ICC with tables, mostly print profiles | Skia |
 | JPEG, write (4:2:0, from quality 90 up 4:4:4, fitted Huffman tables) | ours |
 | WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
-| WebP, write | Skia |
+| WebP, write, lossless | ours |
+| WebP, write, lossy | Skia |
 
 ## Order
 
-1. **WebP lossless (VP8L), write.** Lossy files need it too, for their transparency.
-2. **WebP lossy (VP8), write.** The hardest and least certain. It goes in when files of the same quality are at most 10% larger than those of libwebp.
+1. **WebP lossy (VP8), write.** The hardest and least certain. It goes in when files of the same quality are at most 10% larger than those of libwebp.
+2. **ICC profiles with tables,** three and four channels.
 3. Skia leaves `src`. First package on NuGet.
 
 ## Agreement with Skia
@@ -50,6 +51,21 @@ Resize quality, as distance from a Lanczos reference in dB (higher is closer), S
 Where there is work left: on ARM Skia reads everything faster, progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG and reads lossless WebP faster on an old one, it reads lossy WebP a little faster on both, and resizing takes most of the time of a large JPEG-to-JPEG photo.
 
 Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11.
+
+## Lossless WebP files we write
+
+Total KB and milliseconds, the old Xeon, every file checked to be exact. The screen is a drawn window with text, 1280×800.
+
+| | 24 Kodak photos | A screen |
+|---|---|---|
+| Kadr | 11,084 / 11,088 ms | 20.0 / 414 ms |
+| ImageSharp | 11,080 / 19,557 ms | 19.9 / 202 ms |
+| Skia, effort 100 | 11,954 / 3,125 ms | 82.9 / 46 ms |
+| libwebp, method 4, quality 75 (its defaults) | 11,071 | 19.9 |
+| libwebp, method 6, quality 100 | 10,941 | 19.0 |
+| Kadr, PNG | 15,457 / 3,076 ms | 98.6 / 41 ms |
+
+What could still be better: Skia is much faster, ImageSharp is twice as fast on screens, and the slowest setting of libwebp saves another 1 to 5%.
 
 ## JPEG files we write
 

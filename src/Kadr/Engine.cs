@@ -15,7 +15,7 @@ internal static class Engine
         if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new PhotoResult.Rejected(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Plan(crop, request);
-        if (request.Output == PhotoOutput.WebP && Math.Max(targetWidth, targetHeight) > WebPMaxSide)
+        if (request.Output is PhotoOutput.WebP or PhotoOutput.WebPLossless && Math.Max(targetWidth, targetHeight) > WebPMaxSide)
             return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} does not fit in WebP, which ends at {WebPMaxSide} pixels a side.");
 
         // Twice the target keeps the detail that the final resize needs.
@@ -57,6 +57,7 @@ internal static class Engine
         {
             PhotoOutput.Png => Png.Encode(picture, ct: ct),
             PhotoOutput.Jpeg => JpegWriter.Encode(picture, request.Quality, fullChroma: request.Quality >= 90, ct),
+            PhotoOutput.WebPLossless => WebP.EncodeLossless(picture, ct),
             _ => SkiaCodecs.EncodeWebP(picture, request.Quality),
         };
         return file is null

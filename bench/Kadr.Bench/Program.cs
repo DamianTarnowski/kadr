@@ -1,4 +1,4 @@
-// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --only TEXT]. Every figure is the best of several runs on one thread.
+// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --lossless | --only TEXT]. Every figure is the best of several runs on one thread.
 using System.Diagnostics;
 using Kadr;
 using Kadr.Codecs;
@@ -12,6 +12,7 @@ using SkiaSharp;
 Configuration.Default.MaxDegreeOfParallelism = 1;
 var corpus = args[0];
 if (args.Contains("--quality")) { Quality(); return; }
+if (args.Contains("--lossless")) { Lossless(); return; }
 var only = args.Length > 2 && args[1] == "--only" ? args[2] : "";
 var kodak = Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Take(8).Select(File.ReadAllBytes).ToArray();
 
@@ -81,6 +82,64 @@ void Quality()
             }
             Console.WriteLine($"{quality} {name,-18}{bytes / 1024,5}{noise / photos.Length,8:F2}{time,8:F0}");
         }
+}
+
+// Lossless files of all encoders: size and time, for photos and for a drawn screen with text.
+void Lossless()
+{
+    var photos = Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Select(p => Png.Decode(File.ReadAllBytes(p))!).ToArray();
+    foreach (var (what, pictures) in new[] { ("24 photos", photos), ("a screen", [File.Exists(Path.Combine(corpus, "screen.png")) ? Png.Decode(File.ReadAllBytes(Path.Combine(corpus, "screen.png")))! : Screen()]) })
+    {
+        Console.WriteLine($"{what,-22}{"KB",8}{"ms",8}");
+        foreach (var (name, encode) in new (string, Func<Pixels, byte[]>)[]
+        {
+            ("Kadr WebP", p => WebP.EncodeLossless(p)!),
+            ("libwebp, effort 0", p => BySkia(p, 0)),
+            ("libwebp, effort 60", p => BySkia(p, 60)),
+            ("libwebp, effort 100", p => BySkia(p, 100)),
+            ("ImageSharp WebP", p => { using var image = Image.LoadPixelData<Rgba32>(p.Rgba, p.Width, p.Height); using var to = new MemoryStream(); image.Save(to, new WebpEncoder { FileFormat = WebpFileFormatType.Lossless }); return to.ToArray(); }),
+            ("Kadr PNG", p => Png.Encode(p)),
+        })
+        {
+            if (args.Contains("--ours") && !name.StartsWith("Kadr WebP")) continue;
+            encode(pictures[0]);
+            var from = Stopwatch.GetTimestamp();
+            var files = Array.ConvertAll(pictures, p => encode(p));
+            var time = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+            var exact = files.Zip(pictures).All(f => (name.EndsWith("PNG") ? Png.Decode(f.First) : WebP.Decode(f.First))!.Rgba.AsSpan().SequenceEqual(f.Second.Rgba));
+            Console.WriteLine($"{name,-22}{files.Sum(f => (long)f.Length) / 1024.0,8:F1}{time,8:F0}{(exact ? "" : "  not lossless!")}");
+        }
+    }
+
+    static byte[] BySkia(Pixels p, int effort)
+    {
+        using var image = SKImage.FromPixelCopy(new SKImageInfo(p.Width, p.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul), p.Rgba);
+        using var pixels = image.PeekPixels();
+        return pixels.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, effort))!.ToArray();
+    }
+
+    static Pixels Screen()
+    {
+        using var bitmap = new SKBitmap(new SKImageInfo(1280, 800, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        using var canvas = new SKCanvas(bitmap);
+        canvas.Clear(new SKColor(246, 247, 249));
+        using var paint = new SKPaint { IsAntialias = true };
+        using var font = new SKFont(SKTypeface.Default, 15);
+        paint.Shader = SKShader.CreateLinearGradient(new(0, 0), new(1280, 0), [new(30, 60, 120), new(60, 140, 200)], SKShaderTileMode.Clamp);
+        canvas.DrawRect(0, 0, 1280, 56, paint);
+        paint.Shader = null;
+        for (var i = 0; i < 12; i++)
+        {
+            paint.Color = SKColors.White;
+            canvas.DrawRoundRect(24 + i % 3 * 416, 80 + i / 3 * 178, 392, 160, 10, 10, paint);
+            for (var line = 0; line < 6; line++)
+            {
+                paint.Color = line == 0 ? new(20, 24, 32) : new(90, 96, 110);
+                canvas.DrawText($"Row {i * 7 + line}: amount {i * 137 % 991 + line * 13},{line}5 for item {(char)('A' + i)}{line}", 40 + i % 3 * 416, 108 + i / 3 * 178 + line * 22, SKTextAlign.Left, font, paint);
+            }
+        }
+        return new(1280, 800, bitmap.GetPixelSpan().ToArray());
+    }
 }
 
 static byte[] Jpeg(SKBitmap bitmap, int quality) => bitmap.Encode(SKEncodedImageFormat.Jpeg, quality).ToArray();

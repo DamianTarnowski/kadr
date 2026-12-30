@@ -10,7 +10,7 @@ else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}"
 ```
 
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
-- **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP, JPEG or PNG.
+- **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
 An animated GIF or WebP gives its first frame, an animated PNG the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
@@ -23,7 +23,8 @@ The goal is plain C# with no native dependencies and no `unsafe`.
 |---|---|---|
 | PNG | Kadr | Kadr |
 | JPEG | Kadr | Kadr |
-| WebP, lossy and lossless | Kadr | SkiaSharp |
+| WebP, lossless | Kadr | Kadr |
+| WebP, lossy | Kadr | SkiaSharp |
 | GIF, BMP | Kadr | – |
 | ICC profiles with primaries and curves | Kadr | – |
 | ICC profiles with tables (CMYK and other print profiles) | SkiaSharp | – |
