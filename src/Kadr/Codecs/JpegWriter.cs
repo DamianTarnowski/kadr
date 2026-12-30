@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
@@ -141,7 +142,7 @@ internal static class JpegWriter
     private sealed class Component(byte[] table, int kind)
     {
         private readonly float[] _factors = Factors(table);
-        private readonly short[] _plain = new short[64], _ordered = new short[64];
+        private readonly short[] _plain = new short[64];
         private int _previous;
 
         private static float[] Factors(byte[] table)
@@ -154,42 +155,42 @@ internal static class JpegWriter
         public void Block(ReadOnlySpan<float> samples, int stride, Symbols symbols)
         {
             Transform(samples, stride, _factors, _plain);
-            // Most coefficients are zero, so only the others are put in order.
             ReadOnlySpan<short> plain = _plain;
-            ReadOnlySpan<byte> places = Places;
-            var ordered = _ordered.AsSpan(0, 64);
-            ulong used = 0;
+            ReadOnlySpan<byte> places = Places, origins = Origins;
+            ulong used = 0; // most coefficients are zero, so only the others are looked at, in the order of the zigzag
             for (var row = 0; row < 64; row += 16)
             {
                 var empty = Vector128.Narrow(Vector128.Equals(Vector128.Create(plain.Slice(row, 8)), Vector128<short>.Zero), Vector128.Equals(Vector128.Create(plain.Slice(row + 8, 8)), Vector128<short>.Zero));
-                for (var rest = ~empty.ExtractMostSignificantBits() & 0xFFFF; rest != 0; rest &= rest - 1)
-                {
-                    var from = row + BitOperations.TrailingZeroCount(rest);
-                    var k = places[from];
-                    ordered[k] = plain[from];
-                    used |= 1ul << k;
-                }
+                for (var rest = ~empty.ExtractMostSignificantBits() & 0xFFFF; rest != 0; rest &= rest - 1) used |= 1ul << places[row + BitOperations.TrailingZeroCount(rest)];
             }
 
-            symbols.Add(kind * 2, 0, plain[0] - _previous);
+            var list = symbols.Room(65);
+            var counts = symbols.Counts.AsSpan(kind * 512, 512);
+            var length = 0;
+            list[length++] = Symbols.Item(counts, 0, plain[0] - _previous) + First;
             _previous = plain[0];
             var last = 0;
             for (used &= ~1ul; used != 0; used &= used - 1)
             {
                 var k = BitOperations.TrailingZeroCount(used);
                 var zeros = k - last - 1;
-                for (; zeros > 15; zeros -= 16) symbols.Add(kind * 2 + 1, 15, 0);
-                symbols.Add(kind * 2 + 1, zeros, ordered[k]);
+                for (; zeros > 15; zeros -= 16) list[length++] = Symbols.Item(counts, 256 + 0xF0, 0) + First;
+                list[length++] = Symbols.Item(counts, 256 + (zeros << 4), plain[origins[k]]) + First;
                 last = k;
             }
-            if (last < 63) symbols.Add(kind * 2 + 1, 0, 0);
+            if (last < 63) list[length++] = Symbols.Item(counts, 256, 0) + First;
+            symbols.Took(length);
         }
+
+        /// <summary>What sets the symbols of this component apart in the list.</summary>
+        private uint First => (uint)kind << 9 + Symbols.Below;
     }
 
     /// <summary>Everything that will be written, in the order of the file: which code, which symbol, and the bits of the value after it.</summary>
     private sealed class Symbols
     {
         private const int ValueBits = 11, SizeBits = 4;
+        public const int Below = ValueBits + SizeBits; // bits below the symbol
         private uint[] _list = [];
         private int _length;
 
@@ -215,22 +216,50 @@ internal static class JpegWriter
             }
         }
 
-        public void Add(int code, int zeros, int value)
+        /// <summary>Where the next symbols go. <see cref="Reserve"/> has made sure that there is room for a whole row.</summary>
+        public Span<uint> Room(int most) => _list.AsSpan(_length, most);
+
+        public void Took(int count) => _length += count;
+
+        /// <summary>One more use of the symbol, which lacks the size of its value.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static uint Item(Span<int> counts, int symbol, int value)
         {
-            var size = 32 - BitOperations.LeadingZeroCount((uint)Math.Abs(value));
-            var symbol = code << 8 | zeros << 4 | size;
-            Counts[symbol]++;
-            if (value < 0) value += (1 << size) - 1;
-            _list[_length++] = (uint)(symbol << ValueBits + SizeBits | size << ValueBits | value);
+            var sign = value >> 31;
+            var size = 32 - BitOperations.LeadingZeroCount((uint)((value ^ sign) - sign));
+            symbol |= size;
+            counts[symbol]++;
+            return (uint)(symbol << Below | size << ValueBits | value + (sign & (1 << size) - 1));
         }
 
         public void Write(ReadOnlySpan<int> words, Output file)
         {
-            foreach (var item in _list.AsSpan(0, _length))
+            var list = _list.AsSpan(0, _length);
+            while (!list.IsEmpty)
             {
-                var word = words[(int)(item >> ValueBits + SizeBits)];
-                var size = (int)(item >> ValueBits) & (1 << SizeBits) - 1;
-                file.Bits(word >> 8 << size | (int)item & (1 << ValueBits) - 1, (word & 255) + size);
+                var some = list[..Math.Min(list.Length, 4096)];
+                var room = file.Room(some.Length * 8);
+                var (bits, count, at) = (file.Waiting, file.Count, 0); // kept in registers
+                foreach (var item in some)
+                {
+                    var word = words[(int)(item >> Below)];
+                    var size = (int)(item >> ValueBits) & (1 << SizeBits) - 1;
+                    var length = (word & 255) + size;
+                    bits = bits << length | (uint)(word >> 8 << size | (int)item & (1 << ValueBits) - 1);
+                    count += length;
+                    if (count < 32) continue;
+                    count -= 32;
+                    var four = (uint)(bits >> count);
+                    if (((~four - 0x01010101) & four & 0x80808080) == 0) // no byte is 0xFF
+                    {
+                        BinaryPrimitives.WriteUInt32BigEndian(room[at..], four);
+                        at += 4;
+                    }
+                    else
+                        for (var shift = 24; shift >= 0; shift -= 8) at += Output.Stuffed((byte)(four >> shift), room[at..]);
+                }
+                file.Took(at, bits, count);
+                list = list[some.Length..];
             }
             _length = 0;
         }
@@ -245,6 +274,9 @@ internal static class JpegWriter
         for (var k = 0; k < 64; k++) places[Jpeg.ZigZag[k] & ~7 | (Jpeg.ZigZag[k] & 7) >> 1 | (Jpeg.ZigZag[k] & 1) << 2] = (byte)k;
         return places;
     }
+
+    // And where each place of the zigzag is found in those rows.
+    private static readonly byte[] Origins = [.. Enumerable.Range(0, 64).Select(k => (byte)Array.IndexOf(Places, (byte)k))];
 
     // The cosines of the 8-point DCT for its even and odd frequencies: [frequency / 2 * 4 + distance from the edge].
     private static readonly float[] Even = Waves(0), Odd = Waves(1);
@@ -261,6 +293,11 @@ internal static class JpegWriter
     /// <summary>Forward DCT and quantisation of one block. Sums and differences of mirrored samples halve the work in both directions.</summary>
     private static void Transform(ReadOnlySpan<float> samples, int stride, ReadOnlySpan<float> factors, Span<short> into)
     {
+        if (Avx.IsSupported)
+        {
+            TransformWide(samples, stride, factors, into);
+            return;
+        }
         ReadOnlySpan<float> even = Even, odd = Odd;
         Span<float> middle = stackalloc float[64];
         for (var side = 0; side < 8; side += 4)
@@ -299,6 +336,38 @@ internal static class JpegWriter
         {
             var away = values + (values & Vector128.Create(-0f) | half);
             return Vector128.Min(Vector128.Max(Vector128.ConvertToInt32(away), Vector128.Create(-1023)), Vector128.Create(1023));
+        }
+    }
+
+    // Every even and odd frequency of the DCT at one distance from the edge.
+    private static readonly Vector256<float>[] Both = [.. Enumerable.Range(0, 4).Select(x => Vector256.Create(Even[x], Even[4 + x], Even[8 + x], Even[12 + x], Odd[x], Odd[4 + x], Odd[8 + x], Odd[12 + x]))];
+
+    /// <summary>The same sums in the same order, eight at a time. Processors have had this for numbers with a point since before AVX2.</summary>
+    private static void TransformWide(ReadOnlySpan<float> samples, int stride, ReadOnlySpan<float> factors, Span<short> into)
+    {
+        ReadOnlySpan<float> even = Even, odd = Odd;
+        Span<float> middle = stackalloc float[64];
+        var (r0, r1, r2, r3) = (Vector256.Create(samples[..8]), Vector256.Create(samples.Slice(stride, 8)), Vector256.Create(samples.Slice(stride * 2, 8)), Vector256.Create(samples.Slice(stride * 3, 8)));
+        var (r4, r5, r6, r7) = (Vector256.Create(samples.Slice(stride * 4, 8)), Vector256.Create(samples.Slice(stride * 5, 8)), Vector256.Create(samples.Slice(stride * 6, 8)), Vector256.Create(samples.Slice(stride * 7, 8)));
+        var (s0, s1, s2, s3) = (r0 + r7, r1 + r6, r2 + r5, r3 + r4);
+        var (d0, d1, d2, d3) = (r0 - r7, r1 - r6, r2 - r5, r3 - r4);
+        for (var u = 0; u < 4; u++)
+        {
+            (s0 * even[u * 4] + s1 * even[u * 4 + 1] + s2 * even[u * 4 + 2] + s3 * even[u * 4 + 3]).CopyTo(middle.Slice(u * 16, 8));
+            (d0 * odd[u * 4] + d1 * odd[u * 4 + 1] + d2 * odd[u * 4 + 2] + d3 * odd[u * 4 + 3]).CopyTo(middle.Slice(u * 16 + 8, 8));
+        }
+        ReadOnlySpan<Vector256<float>> both = Both;
+        var (b0, b1, b2, b3) = (both[0], both[1], both[2], both[3]);
+        for (var v = 0; v < 64; v += 8)
+        {
+            var left = Vector128.Create((ReadOnlySpan<float>)middle.Slice(v, 4));
+            var right = Vector128.Shuffle(Vector128.Create((ReadOnlySpan<float>)middle.Slice(v + 4, 4)), Vector128.Create(3, 2, 1, 0));
+            var sides = Vector256.Create(left + right, left - right);
+            var values = (Avx.Permute(sides, 0b00_00_00_00) * b0 + Avx.Permute(sides, 0b01_01_01_01) * b1 + Avx.Permute(sides, 0b10_10_10_10) * b2 + Avx.Permute(sides, 0b11_11_11_11) * b3) * Vector256.Create(factors.Slice(v, 8));
+            // To the nearest, and never outside what a baseline file can hold.
+            values = Avx.Min(Avx.Max(values + (values & Vector256.Create(-0f) | Vector256.Create(0.5f)), Vector256.Create(-1023f)), Vector256.Create(1023f));
+            var whole = Avx.ConvertToVector256Int32WithTruncation(values);
+            Vector128.Narrow(whole.GetLower(), whole.GetUpper()).CopyTo(into[v..]);
         }
     }
 
@@ -358,8 +427,7 @@ internal static class JpegWriter
     private sealed class Output(int capacity)
     {
         private byte[] _file = new byte[capacity];
-        private int _length, _count;
-        private ulong _bits;
+        private int _length;
 
         public void Bytes(ReadOnlySpan<byte> bytes)
         {
@@ -368,43 +436,43 @@ internal static class JpegWriter
             _length += bytes.Length;
         }
 
-        /// <summary>A code of up to 16 bits together with the value that follows it, up to 11.</summary>
-        public void Bits(int bits, int length)
+        /// <summary>Bits that do not fill four bytes yet, and how many of them.</summary>
+        public ulong Waiting { get; private set; }
+
+        /// <inheritdoc cref="Waiting"/>
+        public int Count { get; private set; }
+
+        public Span<byte> Room(int bytes)
         {
-            _bits = _bits << length | (uint)bits;
-            _count += length;
-            if (_count >= 32) Four();
+            if (_file.Length - _length < bytes) Array.Resize(ref _file, Math.Max(_file.Length * 2, _length + bytes));
+            return _file.AsSpan(_length, bytes);
         }
 
-        private void Four()
+        public void Took(int bytes, ulong waiting, int count)
         {
-            _count -= 32;
-            var four = (uint)(_bits >> _count);
-            if (_file.Length - _length < 8) Array.Resize(ref _file, _file.Length * 2);
-            if (((~four - 0x01010101) & four & 0x80808080) == 0) // no byte is 0xFF
-            {
-                BinaryPrimitives.WriteUInt32BigEndian(_file.AsSpan(_length), four);
-                _length += 4;
-            }
-            else
-                for (var shift = 24; shift >= 0; shift -= 8) Stuffed((byte)(four >> shift));
+            _length += bytes;
+            (Waiting, Count) = (waiting, count);
         }
 
         /// <summary>Fills the last byte with ones.</summary>
         public void Finish()
         {
-            if (_file.Length - _length < 10) Array.Resize(ref _file, _file.Length + 16);
-            var free = -_count & 7;
-            _bits = _bits << free | (1u << free) - 1;
-            for (_count += free; _count > 0;) Stuffed((byte)(_bits >> (_count -= 8)));
+            var room = Room(10);
+            var (free, at) = (-Count & 7, 0);
+            var bits = Waiting << free | (1u << free) - 1;
+            for (var count = Count + free; count > 0;) at += Stuffed((byte)(bits >> (count -= 8)), room[at..]);
+            Took(at, 0, 0);
+        }
+
+        /// <summary>One byte, and a zero after 0xFF, so that it does not look like a marker.</summary>
+        public static int Stuffed(byte value, Span<byte> into)
+        {
+            into[0] = value;
+            if (value != 0xFF) return 1;
+            into[1] = 0;
+            return 2;
         }
 
         public byte[] ToArray() => _file.AsSpan(0, _length).ToArray();
-
-        private void Stuffed(byte value)
-        {
-            _file[_length++] = value;
-            if (value == 0xFF) _file[_length++] = 0; // so that it does not look like a marker
-        }
     }
 }
