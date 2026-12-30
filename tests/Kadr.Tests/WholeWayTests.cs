@@ -247,24 +247,28 @@ public sealed class WholeWayTests
             var broken = (byte[])files[round % files.Count].Clone();
             for (var i = random.Next(1, 6); i > 0; i--) broken[random.Next(random.Next(3) > 0 ? Math.Min(400, broken.Length) : broken.Length)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
             if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
-            var request = new PhotoRequest
-            {
-                Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
-                Fit = (PhotoFit)random.Next(3), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
-                Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
-                Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
-            };
+            var requests = new PhotoRequest[random.Next(3) == 0 ? random.Next(2, 5) : 1];
+            for (var i = 0; i < requests.Length; i++) requests[i] = Any();
+            var file = broken.AsMemory(0, random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length);
             try
             {
-                if (Photo.Process(broken.AsSpan(0, random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length), request, limits, TestContext.Current.CancellationToken) is PhotoResult.Done) done++;
+                if (Photo.ProcessMany(file.Span, requests, limits, TestContext.Current.CancellationToken).Any(result => result is PhotoResult.Done)) done++;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
-                Assert.Fail($"Seed {seed}, round {round}, {request}: {e}{Environment.NewLine}{Convert.ToBase64String(broken.AsSpan(0, Math.Min(broken.Length, 3000)))}");
+                Assert.Fail($"Seed {seed}, round {round}, {string.Join("; ", requests.AsEnumerable())}: {e}{Environment.NewLine}{Convert.ToBase64String(broken.AsSpan(0, Math.Min(broken.Length, 3000)))}");
             }
         }
         Assert.InRange(done, round / 10, round);
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
+
+        PhotoRequest Any() => new()
+        {
+            Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
+            Fit = (PhotoFit)random.Next(3), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
+            Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
+            Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
+        };
     }
 
     private static byte[] Done(PhotoResult result) => Assert.IsType<PhotoResult.Done>(result).Bytes;

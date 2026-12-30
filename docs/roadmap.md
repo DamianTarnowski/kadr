@@ -20,6 +20,18 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 1. Speed where others are still ahead: lossless WebP of screens, and reading on ARM.
 2. Output to a stream.
 
+## Several sizes at once
+
+`ProcessMany` reads a JPEG once, as large as the largest result needs, and all results are resized while it is read. A result that is at least six times smaller begins with rows that have been halved, once or more, because a filter would have to go through every pixel. Milliseconds on the M2 for 96, 480, 1280 and 1920 px (the last as a JPEG, the rest as WebP):
+
+| | One call each | Together |
+|---|---|---|
+| JPEG 12 Mpx | 288 | 218 |
+| Progressive JPEG 12 Mpx | 389 | 238 |
+| PNG 3 Mpx | 321 | 183 |
+
+The small results differ a little from those made alone. Against resizing the whole photo in its full size, on a sheet of the Kodak photos from 48 to 1280 px, those made together reach 50 dB or more and those made alone the same.
+
 ## A limit on the size of the result
 
 `MaxOutputBytes` saves the picture again until it fits, and foresees each size from those before. On 27 pictures with every quality from 1 to 100 written out beforehand, 60,000 random limits took 3 to 5 files on average, and the quality found was 0.1 to 0.2 lower than the best that fits (at most 3). No limit that could be met was refused. On the Kodak photos at quality 85 with a limit of 80% of the file, a WebP takes 105 ms instead of 35 on the M2, a JPEG 12 instead of 8. When the first file fits, there is no second one.

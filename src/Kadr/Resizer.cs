@@ -118,8 +118,8 @@ internal static class Resizer
             _from = Math.Min(across.Lowest, sourceWidth - 8);
             _columns = Math.Max(across.Highest + 1 - _from, 8);
             _line = new short[(_columns + 3) * 4]; // the pairs and fours of the second pass may reach over the end, with weights of zero
-            // With some room to spare the rows have to be moved up only now and then.
-            _rows = whole?.Rgba ?? new byte[(down.Most * 2 + 8) * _stride];
+            // With some room to spare the rows have to be moved up only now and then. All of them are never too many for one array.
+            _rows = whole?.Rgba ?? new byte[Math.Min(down.Most * 2 + 8, source!.Height) * _stride];
             _seen = whole is null ? 0 : down.Lowest;
         }
 

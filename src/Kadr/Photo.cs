@@ -10,15 +10,17 @@ public static class Photo
     /// <summary>Checks the file against the limits, then orients, crops, resizes and encodes it.</summary>
     /// <exception cref="ArgumentException">The request or the limits make no sense. A bad file never throws.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        request.Validate();
-        cancellationToken.ThrowIfCancellationRequested();
-        limits ??= PhotoLimits.Default;
-        limits.Validate();
-        return Check(data, limits, out var header) ?? CheckFrame(request, limits) ?? Engine.Process(data, header, [request], cancellationToken)[0];
-    }
+    public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
+        Run(data, Checked([request]), Checked(limits), cancellationToken)[0];
+
+    /// <summary>
+    /// Makes several results of one photo, for example a thumbnail, a card and a full view. They come in the order of the requests, each of them finished or
+    /// rejected on its own. The photo is read only once, which takes less time than calling <see cref="Process"/> for each. A small result may differ from what
+    /// <see cref="Process"/> gives, though not visibly: alone it would be made from a photo that is already read smaller. The results wait in memory for each other.
+    /// </summary>
+    /// <inheritdoc cref="Process" path="/exception"/>
+    public static IReadOnlyList<PhotoResult> ProcessMany(ReadOnlySpan<byte> data, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
+        Run(data, Checked(requests), Checked(limits), cancellationToken);
 
     /// <summary>
     /// Reads the stream, but never more than one byte over <see cref="PhotoLimits.MaxBytes"/>, and processes the photo. Decoding is CPU work done on the
@@ -26,15 +28,44 @@ public static class Photo
     /// </summary>
     /// <exception cref="ArgumentException">The request or the limits make no sense. A bad file never throws, but the stream may.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static async Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
+    public static async Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
+        (await RunAsync(content, Checked([request]), Checked(limits), cancellationToken).ConfigureAwait(false))[0];
+
+    /// <summary>The same as <see cref="ProcessMany"/> for a stream, which is read as in <see cref="ProcessAsync"/>.</summary>
+    /// <inheritdoc cref="ProcessAsync" path="/exception"/>
+    public static async Task<IReadOnlyList<PhotoResult>> ProcessManyAsync(Stream content, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
+        await RunAsync(content, Checked(requests), Checked(limits), cancellationToken).ConfigureAwait(false);
+
+    private static PhotoRequest[] Checked(IEnumerable<PhotoRequest> requests)
     {
-        ArgumentNullException.ThrowIfNull(content);
-        ArgumentNullException.ThrowIfNull(request);
-        request.Validate();
+        ArgumentNullException.ThrowIfNull(requests);
+        PhotoRequest[] all = [.. requests]; // what is checked is what is used, even when the caller's list changes in the meantime
+        foreach (var request in all)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            request.Validate();
+        }
+        return all;
+    }
+
+    private static PhotoLimits Checked(PhotoLimits? limits)
+    {
         limits ??= PhotoLimits.Default;
         limits.Validate();
+        return limits;
+    }
+
+    private static PhotoResult[] Run(ReadOnlySpan<byte> data, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return Check(data, limits, out var header) is { } no ? All(no, requests) : Engine.Process(data, header, requests, limits, ct);
+    }
+
+    private static async Task<PhotoResult[]> RunAsync(Stream content, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(content);
         var known = content.CanSeek ? Math.Max(0, content.Length - content.Position) : 0;
-        if (known > limits.MaxBytes) return TooManyBytes(limits);
+        if (known > limits.MaxBytes) return All(TooManyBytes(limits), requests);
         using var buffer = new MemoryStream((int)known);
         var chunk = ArrayPool<byte>.Shared.Rent(81_920);
         try
@@ -42,20 +73,27 @@ public static class Photo
             int read;
             long look = HeaderBytes; // a JPEG may hide its size behind a long EXIF, so look again each time the data has doubled
             // One byte over the limit is enough to know, so no more is asked for.
-            while ((read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, limits.MaxBytes + 1L - buffer.Length)), cancellationToken).ConfigureAwait(false)) > 0)
+            while ((read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, limits.MaxBytes + 1L - buffer.Length)), ct).ConfigureAwait(false)) > 0)
             {
-                if (buffer.Length + read > limits.MaxBytes) return TooManyBytes(limits);
+                if (buffer.Length + read > limits.MaxBytes) return All(TooManyBytes(limits), requests);
                 buffer.Write(chunk, 0, read);
                 if (buffer.Length < look) continue;
                 look = buffer.Length * 2;
-                if (CheckStart(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), limits) is { } no) return no;
+                if (CheckStart(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), limits) is { } no) return All(no, requests);
             }
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(chunk);
         }
-        return Process(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), request, limits, cancellationToken);
+        return Run(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), requests, limits, ct);
+    }
+
+    private static PhotoResult[] All(PhotoResult.Rejected no, PhotoRequest[] requests)
+    {
+        var results = new PhotoResult[requests.Length];
+        Array.Fill(results, no);
+        return results;
     }
 
     private static PhotoResult.Rejected? Check(ReadOnlySpan<byte> data, PhotoLimits limits, out PhotoHeader header)
@@ -76,14 +114,11 @@ public static class Photo
         return Check(start, limits, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
     }
 
-    private static PhotoResult.Rejected? CheckSize(int width, int height, PhotoLimits limits) =>
+    /// <summary>Whether a picture of this size may be made at all.</summary>
+    internal static PhotoResult.Rejected? CheckSize(int width, int height, PhotoLimits limits) =>
         width > limits.MaxSide || height > limits.MaxSide || (long)width * height > limits.MaxPixels
             ? new(PhotoRejection.TooLarge, $"{width}×{height} is over the limit of {limits.MaxPixels} pixels and {limits.MaxSide} a side.")
             : null;
-
-    /// <summary>Only a frame can make the result larger than the photo, so only there the size asked for matters. It may come from outside, as the photo does.</summary>
-    private static PhotoResult.Rejected? CheckFrame(PhotoRequest request, PhotoLimits limits) =>
-        request.Fit == PhotoFit.Pad ? CheckSize(request.Width!.Value, request.Height!.Value, limits) : null;
 
     private static PhotoResult.Rejected TooManyBytes(PhotoLimits limits) => new(PhotoRejection.TooManyBytes, $"The file is over {limits.MaxBytes} bytes.");
 }

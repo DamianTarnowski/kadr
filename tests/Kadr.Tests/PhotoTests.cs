@@ -382,6 +382,74 @@ public sealed class PhotoTests
         Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(file, low with { MaxOutputBytes = small - 1 })));
     }
 
+    [Theory]
+    [InlineData(PhotoFormat.Jpeg)]
+    [InlineData(PhotoFormat.Png)]
+    [InlineData(PhotoFormat.WebP)]
+    [InlineData(PhotoFormat.Gif)]
+    [InlineData(PhotoFormat.Bmp)]
+    public async Task Many_results_are_what_each_request_gives_alone(PhotoFormat format)
+    {
+        // Full of ways to disturb one another: the same pixels with and without transparency, turned, cut, in a frame, at the original size.
+        var file = Samples.File(format, 220, 150);
+        foreach (var photo in format == PhotoFormat.Jpeg ? new[] { file, Samples.WithExif(file, 6), Samples.WithExif(file, 3) } : [file])
+        {
+            PhotoRequest[] requests =
+            [
+                new() { Output = PhotoOutput.Jpeg, Background = new(0, 0, 200) }, new() { Output = PhotoOutput.Png }, new(), new() { Output = PhotoOutput.WebPLossless },
+                new() { Width = 120, Height = 120, Output = PhotoOutput.Png }, new() { Width = 90, Height = 140, Fit = PhotoFit.Cover, Focus = new(0.9, 0.1) },
+                new() { Crop = new(20, 30, 90, 80), Width = 60, Output = PhotoOutput.Jpeg }, new() { Crop = new(1, 1, 100, 100), Output = PhotoOutput.Png }, new() { Crop = new(200, 100, 100, 100) },
+                new() { Width = 200, Height = 200, Fit = PhotoFit.Pad, Output = PhotoOutput.Png }, new() { MaxOutputBytes = 10 }, new() { Output = PhotoOutput.Png },
+            ];
+            var many = Photo.ProcessMany(photo, requests);
+            Assert.Equal(requests.Length, many.Count);
+            Assert.Equal(PhotoRejection.CropOutside, Rejected(many[8]));
+            Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(many[10]));
+            foreach (var (result, request) in many.Zip(requests)) Same(Photo.Process(photo, request), result);
+            using var stream = new MemoryStream(photo);
+            foreach (var (one, other) in many.Zip(await Photo.ProcessManyAsync(stream, requests, cancellationToken: TestContext.Current.CancellationToken))) Same(one, other);
+            Array.Reverse(requests);
+            foreach (var (one, other) in many.Reverse().Zip(Photo.ProcessMany(photo, requests))) Same(one, other);
+        }
+        Assert.Empty(Photo.ProcessMany(file, []));
+
+        static void Same(PhotoResult one, PhotoResult other)
+        {
+            Assert.Equal(one.ToString(), other.ToString());
+            if (one is PhotoResult.Done { Bytes: var bytes }) Assert.Equal(bytes, Done(other).Bytes);
+        }
+    }
+
+    [Fact]
+    public void A_small_result_beside_a_large_one_looks_as_it_does_alone()
+    {
+        using var rough = Samples.Rough(1200, 900);
+        foreach (var file in new[] { Samples.Encode(rough, SKEncodedImageFormat.Jpeg), Samples.WithExif(Samples.Encode(rough, SKEncodedImageFormat.Jpeg), 8) })
+        {
+            PhotoRequest[] requests = [Same with { Width = 50, Height = 50 }, Same, Same with { Width = 300, Height = 200, Fit = PhotoFit.Cover }, Same with { Width = 1, Height = 1 }];
+            var many = Photo.ProcessMany(file, requests);
+            Assert.Equal(Done(Photo.Process(file, Same)).Bytes, Done(many[1]).Bytes);
+            foreach (var i in new[] { 0, 2, 3 })
+            {
+                var (alone, beside) = (Codecs.Png.Decode(Done(Photo.Process(file, requests[i])).Bytes)!, Codecs.Png.Decode(Done(many[i]).Bytes)!);
+                Assert.Equal((alone.Width, alone.Height), (beside.Width, beside.Height));
+                Assert.InRange(alone.Rgba.Zip(beside.Rgba, (a, b) => (a - b) * (a - b)).Average(), 0, 4);
+            }
+        }
+    }
+
+    [Fact]
+    public void A_file_that_is_refused_is_refused_for_every_request()
+    {
+        PhotoRequest[] requests = [Same with { Width = 20 }, new() { Output = PhotoOutput.Jpeg }];
+        var (jpeg, png) = (Samples.File(PhotoFormat.Jpeg, 200, 150), Samples.File(PhotoFormat.Png, 200, 150));
+        foreach (var (file, reason) in new[] { ([], PhotoRejection.Empty), (Samples.Tiff(), PhotoRejection.UnknownFormat), (jpeg[..(jpeg.Length / 2)], PhotoRejection.Damaged), (png[..(png.Length / 2)], PhotoRejection.Damaged) })
+            Assert.All(Photo.ProcessMany(file, requests), result => Assert.Equal(reason, Rejected(result)));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.ProcessMany(jpeg, [Same, new() { Width = 0 }]));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.ProcessMany(jpeg, [Same, null!]));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.ProcessMany(jpeg, null!));
+    }
+
     /// <summary>Sizes of files that do not exist: the best quality is found with any of them, and a quality at which the format cannot hold the picture is only one more that is too high.</summary>
     [Fact]
     public void The_quality_that_fits_is_found_for_any_sizes()

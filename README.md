@@ -18,6 +18,9 @@ else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}"
 ```
 
 ```csharp
+// Several sizes from one read of the photo, faster than one after another.
+var results = Photo.ProcessMany(bytes, [new() { Width = 96, Height = 96, Fit = PhotoFit.Cover }, new() { Width = 480 }, new() { Width = 1920 }]);
+
 // The best quality that fits in 300 kB.
 new PhotoRequest { Width = 1920, MaxOutputBytes = 300_000 }
 

@@ -2,6 +2,8 @@
 
 ## Not released yet
 
+- `Photo.ProcessMany`: several sizes and formats from one read of the photo. Four typical sizes of a 12-megapixel JPEG take a quarter less time than four calls, of a progressive one 40% less.
+- A JPEG is read, shrunk and saved row by row and is never in memory whole. At 64 megapixels a full-size JPEG takes 124 MB instead of 454, a full-size WebP 419 instead of 658, a thumbnail of a progressive photo 78 instead of 266.
 - `MaxOutputBytes`: a WebP or JPEG no larger than this many bytes, saved at the best quality between `MinQuality` and `Quality` that fits, or a rejection.
 - `PhotoFit.Pad`: the whole photo in a frame of exactly the requested size.
 - `Focus`: what `PhotoFit.Cover` keeps in view, instead of always the middle.

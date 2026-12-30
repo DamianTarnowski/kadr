@@ -16,13 +16,13 @@ internal static class Engine
 
     /// <summary>One result for every request. The photo is read once, as large as the largest of them needs.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, ReadOnlySpan<PhotoRequest> requests, CancellationToken ct)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
     {
         var results = new PhotoResult[requests.Length];
         var orientation = Exif.Orientation(data, header.Format);
         var orders = new List<Order>(requests.Length);
         for (var i = 0; i < requests.Length; i++)
-            if (Plan(i, requests[i], header, orientation, out var order) is { } no) results[i] = no;
+            if (Plan(i, requests[i], header, orientation, limits, out var order) is { } no) results[i] = no;
             else orders.Add(order!);
         if (orders.Count == 0) return results;
 
@@ -48,7 +48,8 @@ internal static class Engine
 
         // Mixing pixels in a scale that differs a lot from sRGB would make the small photo lighter or darker than the large one. Otherwise colours are
         // converted after the resize, when there are fewer pixels.
-        var (early, late) = colour is { LevelsFromSrgb: > 2 } ? (colour, null) : (null, colour);
+        var early = colour is { LevelsFromSrgb: > 2 } ? colour : null;
+        var late = early is null ? colour : null;
         if (jpeg is not null) return FromRows(data, jpeg);
         if (picture is null) return Damaged();
 
@@ -71,14 +72,18 @@ internal static class Engine
             Rows large = early is null ? jpeg : new Converted(jpeg, early);
             if (orders is not [var only])
             {
-                var shared = new Shared(large);
+                // The large picture, then half of it, a quarter and so on. Small results begin with those, because a filter would have to go through all of its pixels.
+                List<Shared> sizes = [new(large)];
+                var halvings = orders.ConvertAll(Halvings);
+                while (sizes.Count <= halvings.Max()) sizes.Add(new(new Halved(sizes[^1].Add())));
+                var readers = halvings.Select(times => sizes[times].Add()).ToArray();
                 var several = new Rows[orders.Count];
                 for (var i = 0; i < several.Length; i++)
                 {
-                    if (Smaller(data, shared.Reader(), orders[i]) is not { } one) return Damaged();
+                    if (Smaller(data, readers[i], orders[i], halvings[i]) is not { } one) return Damaged();
                     several[i] = one;
                 }
-                if (shared.Collect(data, several) is not { } pictures || !jpeg.Sound(data)) return Damaged();
+                if (Shared.Collect(data, several, readers) is not { } pictures || !jpeg.Sound(data)) return Damaged();
                 for (var i = 0; i < pictures.Length; i++)
                 {
                     Finish(pictures[i], orders[i]);
@@ -106,8 +111,21 @@ internal static class Engine
             return results;
         }
 
-        Rows? Smaller(ReadOnlySpan<byte> data, Rows large, Order order) =>
-            Resizer.Resize(large, data, order.Part.Scale(shrunk), right, bottom, order.Across, order.Down, ct, frame) is not { } rows ? null : late is null ? rows : new Converted(rows, late);
+        // How often the picture can be halved for this result. The filter is left with at least three times as much as it has to give, so nothing is seen of that.
+        int Halvings(Order order)
+        {
+            var spare = Math.Min(order.Part.Width / order.Across, order.Part.Height / order.Down) * shrunk;
+            var times = 0;
+            while (spare >= 6 && ((frame.Left | frame.Top) >> times & 1) == 0) (times, spare) = (times + 1, spare / 2);
+            return times;
+        }
+
+        Rows? Smaller(ReadOnlySpan<byte> data, Rows large, Order order, int halvings = 0)
+        {
+            var size = 1d / (1 << halvings);
+            var rows = Resizer.Resize(large, data, order.Part.Scale(shrunk * size), right * size, bottom * size, order.Across, order.Down, ct, new(frame.Left >> halvings, frame.Top >> halvings, 0, 0));
+            return rows is null || late is null ? rows : new Converted(rows, late);
+        }
 
         void Finish(Pixels small, Order order) => results[order.Index] = Save(Turn.Upright(small, orientation), order, header, ct);
 
@@ -118,7 +136,7 @@ internal static class Engine
         }
     }
 
-    private static PhotoResult.Rejected? Plan(int index, PhotoRequest request, PhotoHeader header, int orientation, out Order? order)
+    private static PhotoResult.Rejected? Plan(int index, PhotoRequest request, PhotoHeader header, int orientation, PhotoLimits limits, out Order? order)
     {
         order = null;
         var (width, height) = orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
@@ -127,6 +145,8 @@ internal static class Engine
             return new(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Measure(crop, request, width, height);
         var (savedWidth, savedHeight) = request.Fit == PhotoFit.Pad ? (request.Width!.Value, request.Height!.Value) : (targetWidth, targetHeight);
+        // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
+        if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
         var maxSide = request.Output switch { PhotoOutput.WebP => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(savedWidth, savedHeight) > maxSide)
             return new(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
