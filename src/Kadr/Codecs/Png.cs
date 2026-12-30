@@ -64,7 +64,7 @@ internal static class Png
         {
             return Unpack(h, palette, transparency, new MemoryStream(packed, 0, used), ct);
         }
-        catch (InvalidDataException)
+        catch (Exception e) when (e is InvalidDataException or IOException) // the second when the data ask for a dictionary, which PNG does not have
         {
             return null;
         }

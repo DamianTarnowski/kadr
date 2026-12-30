@@ -11,7 +11,7 @@ namespace Kadr.Tests;
 /// <summary>Through <see cref="Photo.Process"/> from end to end, as an application calls it.</summary>
 public sealed class WholeWayTests
 {
-    [Theory, InlineData("PQ"), InlineData("HLG"), InlineData("video"), InlineData("packing"), InlineData("profile"), InlineData("curve")]
+    [Theory, InlineData("PQ"), InlineData("HLG"), InlineData("video"), InlineData("packing"), InlineData("dictionary"), InlineData("profile"), InlineData("curve")]
     public async Task A_colour_description_we_cannot_follow_changes_nothing(string what)
     {
         var plain = Samples.File(PhotoFormat.Png);
@@ -21,6 +21,7 @@ public sealed class WholeWayTests
             "HLG" => Chunk("cICP", [9, 18, 0, 1]),
             "video" => Chunk("cICP", [1, 1, 1, 0]),
             "packing" => Chunk("iCCP", "name\0\0garbage"u8.ToArray()),
+            "dictionary" => Chunk("iCCP", [.. "name\0\0"u8, 0x78, 0x20, 1, 2, 3, 4, 5, 6, 7, 8]),
             "profile" => Chunk("iCCP", [.. "name\0\0"u8, .. Pack(new byte[200])]),
             _ => Chunk("iCCP", [.. "name\0\0"u8, .. Pack(GreyWithOddCurve())]),
         });
@@ -33,6 +34,17 @@ public sealed class WholeWayTests
             using var stream = new MemoryStream(file);
             Assert.Equal(expected, Done(await Photo.ProcessAsync(stream, request, ct: TestContext.Current.CancellationToken)));
         }
+    }
+
+    [Fact]
+    public void A_picture_packed_with_a_dictionary_is_damaged()
+    {
+        // Allowed in zlib, not in PNG. It is reported in another way than other damage.
+        var file = Samples.File(PhotoFormat.Png);
+        var data = file.AsSpan().IndexOf("IDAT"u8) + 4;
+        (file[data], file[data + 1]) = (0x78, 0x20);
+        PngTests.FixChecksums(file);
+        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new() { Width = 20 }, ct: TestContext.Current.CancellationToken)).Reason);
     }
 
     [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP)]

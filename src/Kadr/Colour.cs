@@ -196,7 +196,7 @@ internal abstract class Colour
                     unpacked.Write(chunk, 0, read);
                 }
             }
-            catch (InvalidDataException)
+            catch (Exception e) when (e is InvalidDataException or IOException)
             {
                 return Unknown;
             }
