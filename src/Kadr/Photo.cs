@@ -38,7 +38,8 @@ public static class Photo
         {
             int read;
             long look = HeaderBytes; // a JPEG may hide its size behind a long EXIF, so look again each time the data has doubled
-            while ((read = await content.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+            // One byte over the limit is enough to know, so no more is asked for.
+            while ((read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, limits.MaxBytes + 1L - buffer.Length)), ct).ConfigureAwait(false)) > 0)
             {
                 if (buffer.Length + read > limits.MaxBytes) return TooManyBytes(limits);
                 buffer.Write(chunk, 0, read);

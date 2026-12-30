@@ -227,6 +227,8 @@ public sealed class PhotoTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Quality = 101 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Fit = PhotoFit.Cover, Width = 10 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Crop = new(0, 0, 0, 5) }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Width = 9, Height = 9, Fit = (PhotoFit)7 }));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, new() { Output = (PhotoOutput)(-1) }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { MaxPixels = 0 }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { MaxPixels = long.MaxValue }));
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same, new() { Formats = null! }));
@@ -252,6 +254,34 @@ public sealed class PhotoTests
         using var result = SKBitmap.Decode(Done(Photo.Process(Samples.Encode(bitmap, SKEncodedImageFormat.Png), Same)).Bytes);
         // Display P3 (200,120,80) in sRGB, from the published matrices; ignoring the profile would leave 200,120,80.
         AssertClose((213, 115, 70), result.GetPixel(8, 8));
+    }
+
+    [Theory, InlineData(1), InlineData(2), InlineData(3), InlineData(4), InlineData(5), InlineData(6), InlineData(7), InlineData(8)]
+    public void Nothing_outside_the_crop_shows_in_the_result(ushort orientation)
+    {
+        // Four quarters, each of one colour. A crop that ends where the colour does has to stay in that colour at every size.
+        var file = Samples.WithExif(PhotoFormat.Png, Samples.BigEndianExif(orientation), 80, 80);
+        foreach (var (x, y) in new[] { (0, 0), (40, 0), (0, 40), (40, 40) })
+            foreach (var side in new[] { 40, 39, 23, 9, 2, 1 })
+                foreach (var fit in Enum.GetValues<PhotoFit>())
+                {
+                    var small = Codecs.Png.Decode(Done(Photo.Process(file, new() { Crop = new(x, y, 40, 40), Width = side, Height = Math.Max(1, side / 2), Fit = fit, Output = PhotoOutput.Png })).Bytes)!;
+                    Assert.All(small.Rgba.Chunk(4), pixel => Assert.Equal(small.Rgba[..4], pixel));
+                }
+    }
+
+    [Fact]
+    public void Shrinking_mixes_colours_as_srgb_whatever_the_file_says()
+    {
+        // Black and white lines. With gamma 1 stored, mixing before the conversion would give 188 instead of 128.
+        var lines = new byte[64 * 64 * 4];
+        for (var i = 0; i < 64 * 64; i++) lines.AsSpan(i * 4, 4).Fill((i & 1) == 0 ? (byte)255 : (byte)0);
+        for (var i = 3; i < lines.Length; i += 4) lines[i] = 255;
+        var file = Codecs.Png.Encode(new(64, 64, lines));
+        byte[] linear = [.. file.AsSpan(0, 33), 0, 0, 0, 4, .. "gAMA"u8, 0, 1, 0x86, 0xA0, 0, 0, 0, 0, .. file.AsSpan(33)];
+        PngTests.FixChecksums(linear);
+        var request = new PhotoRequest { Width = 32, Output = PhotoOutput.Png };
+        Assert.Equal(Codecs.Png.Decode(Done(Photo.Process(file, request)).Bytes)!.Rgba, Codecs.Png.Decode(Done(Photo.Process(linear, request)).Bytes)!.Rgba);
     }
 
     [Fact]

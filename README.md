@@ -13,7 +13,7 @@ else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}"
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP, JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
-Animated files give their first frame. Drawing, text, filters and TIFF are out of scope.
+An animated GIF or WebP gives its first frame, an animated PNG the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
 
 ## How much of it is ours
 

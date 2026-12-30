@@ -91,6 +91,8 @@ public sealed record PhotoRequest
     {
         if (Width is { } width) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width, nameof(Width));
         if (Height is { } height) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height, nameof(Height));
+        if (!Enum.IsDefined(Fit)) throw new ArgumentOutOfRangeException(nameof(Fit), Fit, "There is no such way to fit.");
+        if (!Enum.IsDefined(Output)) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
         ArgumentOutOfRangeException.ThrowIfLessThan(Quality, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Quality, 100);
         if (Fit == PhotoFit.Cover && (Width is null || Height is null))

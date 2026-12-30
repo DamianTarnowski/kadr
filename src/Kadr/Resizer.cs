@@ -12,11 +12,12 @@ namespace Kadr;
 /// </summary>
 internal static class Resizer
 {
-    public static Pixels Resize(Pixels source, Area part, int width, int height, CancellationToken ct)
+    /// <summary>The part of the picture at the given size. Nothing outside <paramref name="allowed"/> leaves a trace, not even at the edges.</summary>
+    public static Pixels Resize(Pixels source, Area part, Area allowed, int width, int height, CancellationToken ct)
     {
         if (part.Width == width && part.Height == height && part.Left == Math.Floor(part.Left) && part.Top == Math.Floor(part.Top)) return Copy(source, part, width, height);
-        var across = new Weights(part.Left, part.Width, width, source.Width);
-        var down = new Weights(part.Top, part.Height, height, source.Height);
+        var across = new Weights(part.Left, part.Width, width, allowed.Left, allowed.Width, source.Width);
+        var down = new Weights(part.Top, part.Height, height, allowed.Top, allowed.Height, source.Height);
         var kept = new Vector4[down.Most][];
         var keptRow = new int[down.Most];
         for (var i = 0; i < kept.Length; i++) (kept[i], keptRow[i]) = (new Vector4[width], -1);
@@ -125,8 +126,13 @@ internal static class Resizer
         private readonly float[] _values, _fourTimes;
         private readonly (int First, int Start, int Count)[] _spans;
 
-        public Weights(double start, double length, int target, int source)
+        public Weights(double start, double length, int target, double from, double extent, int source)
         {
+            // Pixels cut by the edge of the allowed part hold colours from both sides, so they do not count, unless there is no other.
+            const double Rounding = 1e-6;
+            var (lowest, highest) = ((int)Math.Ceiling(from - Rounding), (int)Math.Floor(from + extent + Rounding) - 1);
+            if (highest < lowest) lowest = highest = (int)(from + extent / 2);
+            (lowest, highest) = (Math.Clamp(lowest, 0, source - 1), Math.Clamp(highest, 0, source - 1));
             var ratio = length / target;
             var stretch = Math.Max(1, ratio);
             _spans = new (int, int, int)[target];
@@ -134,8 +140,8 @@ internal static class Resizer
             for (var i = 0; i < target; i++)
             {
                 var centre = start + (i + 0.5) * ratio - 0.5;
-                var first = Math.Clamp((int)Math.Ceiling(centre - 2 * stretch), 0, source - 1);
-                var last = Math.Clamp((int)Math.Floor(centre + 2 * stretch), first, source - 1);
+                var first = Math.Clamp((int)Math.Ceiling(centre - 2 * stretch), lowest, highest);
+                var last = Math.Clamp((int)Math.Floor(centre + 2 * stretch), first, highest);
                 double sum = 0;
                 for (var at = first; at <= last; at++) sum += Cubic((at - centre) / stretch);
                 _spans[i] = (first, values.Count, last - first + 1);

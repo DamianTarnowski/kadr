@@ -49,6 +49,18 @@ public sealed class LimitTests
         Assert.InRange(slow.Given, 12_000, 40_000);
     }
 
+    [Fact]
+    public async Task No_more_than_the_limit_is_taken_from_a_stream()
+    {
+        using var stream = new Trickle([.. Samples.File(PhotoFormat.Png), .. new byte[200_000]]) { Most = int.MaxValue };
+        var result = await Photo.ProcessAsync(stream, Small, new() { MaxBytes = 1024 }, TestContext.Current.CancellationToken);
+        Assert.Equal(PhotoRejection.TooManyBytes, Assert.IsType<PhotoResult.Rejected>(result).Reason);
+        Assert.InRange(stream.Given, 1, 1025);
+        var file = Samples.File(PhotoFormat.Png);
+        using var exact = new Trickle(file) { Most = int.MaxValue };
+        Assert.IsType<PhotoResult.Done>(await Photo.ProcessAsync(exact, Small, new() { MaxBytes = file.Length }, TestContext.Current.CancellationToken));
+    }
+
     [Theory, InlineData(1, 6), InlineData(2, 1)]
     public void Orientation_counts_only_as_a_single_value(byte count, int expected)
     {
@@ -164,12 +176,13 @@ public sealed class LimitTests
     private sealed class Trickle(byte[] data) : MemoryStream(data)
     {
         public long Given { get; private set; }
+        public int Most { get; init; } = 1400;
         public override bool CanSeek => false;
         public override long Length => throw new NotSupportedException();
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            var read = Read(buffer.Span[..Math.Min(buffer.Length, 1400)]);
+            var read = Read(buffer.Span[..Math.Min(buffer.Length, Most)]);
             Given += read;
             return ValueTask.FromResult(read);
         }

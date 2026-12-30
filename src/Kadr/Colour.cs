@@ -34,12 +34,16 @@ internal sealed class Colour
         _ => null,
     };
 
-    public void Apply(Pixels picture)
+    /// <summary>The stored numbers grow with light in another way than in sRGB, by more than a step or two.</summary>
+    public bool FarFromSrgb => Array.Exists(_curves, curve => curve.Index().Any(p => Math.Abs(Encode(p.Item) - p.Index) > 2));
+
+    public void Apply(Pixels picture, CancellationToken ct = default)
     {
         var rgba = picture.Rgba;
         ReadOnlySpan<float> red = _curves[0], green = _curves[1], blue = _curves[2], m = _matrix;
         for (var i = 0; i + 3 < rgba.Length; i += 4)
         {
+            if ((i & 0x3FFFF) == 0) ct.ThrowIfCancellationRequested();
             float r = red[rgba[i]], g = green[rgba[i + 1]], b = blue[rgba[i + 2]];
             rgba[i] = Encode(r * m[0] + g * m[1] + b * m[2]);
             rgba[i + 1] = Encode(r * m[3] + g * m[4] + b * m[5]);

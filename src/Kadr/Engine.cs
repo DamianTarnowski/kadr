@@ -37,10 +37,18 @@ internal static class Engine
         if (picture is null) return new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
         ct.ThrowIfCancellationRequested();
 
-        var stored = Turn.Back(part, orientation, header.Width, header.Height)
-            .Scale((double)picture.Width / header.Width, (double)picture.Height / header.Height);
-        picture = orientation >= 5 ? Resizer.Resize(picture, stored, targetHeight, targetWidth, ct) : Resizer.Resize(picture, stored, targetWidth, targetHeight, ct);
-        colour?.Apply(picture);
+        if (colour is { FarFromSrgb: true })
+        {
+            // Mixing pixels in a scale that differs a lot from sRGB would make the small photo lighter or darker than the large one.
+            colour.Apply(picture, ct);
+            colour = null;
+        }
+
+        var (scaleX, scaleY) = ((double)picture.Width / header.Width, (double)picture.Height / header.Height);
+        var stored = Turn.Back(part, orientation, header.Width, header.Height).Scale(scaleX, scaleY);
+        var allowed = Turn.Back(new(crop.X, crop.Y, crop.Width, crop.Height), orientation, header.Width, header.Height).Scale(scaleX, scaleY);
+        picture = orientation >= 5 ? Resizer.Resize(picture, stored, allowed, targetHeight, targetWidth, ct) : Resizer.Resize(picture, stored, allowed, targetWidth, targetHeight, ct);
+        colour?.Apply(picture, ct); // on fewer pixels than before the resize
         picture = Turn.Upright(picture, orientation);
         if (request.Output == PhotoOutput.Jpeg) picture = Flatten(picture, request.Background);
         ct.ThrowIfCancellationRequested();
