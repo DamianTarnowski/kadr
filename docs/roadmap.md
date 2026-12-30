@@ -17,10 +17,8 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 
 ## Order
 
-1. Fewer copies: a JPEG decoded straight into the resizer, and buffers from a pool. Today every photo is a few new arrays.
-2. Speed where others are still ahead: lossless WebP of screens, and reading on ARM.
-3. Several sizes from one read of the photo.
-4. Output to a stream.
+1. Speed where others are still ahead: lossless WebP of screens, and reading on ARM.
+2. Output to a stream.
 
 ## A limit on the size of the result
 
@@ -65,16 +63,21 @@ How much memory a photo takes, as the highest of the whole process, for 8000×80
 
 | | 0.1.0-preview.1 | Now |
 |---|---|---|
-| JPEG to 480 px | 63 MB | 63 MB |
-| Progressive JPEG to 480 px | 256 MB | 266 MB |
-| GIF to 480 px | 381 MB | 379 MB |
-| Progressive CMYK JPEG to 480 px | 584 MB | 606 MB |
-| JPEG to a JPEG in full size | 457 MB | 454 MB |
-| JPEG to a WebP in full size | 1222 MB | 658 MB |
-| The same, turned by EXIF | 1478 MB | 911 MB |
-| JPEG to a lossless WebP in full size | 3586 MB | 937 MB |
+| JPEG to 480 px | 63 MB | 58 MB |
+| Progressive JPEG to 480 px | 256 MB | 78 MB |
+| GIF to 480 px | 381 MB | 381 MB |
+| Progressive CMYK JPEG to 480 px | 584 MB | 104 MB |
+| JPEG to a JPEG in full size | 457 MB | 124 MB |
+| JPEG to a WebP in full size | 1222 MB | 419 MB |
+| The same, turned by EXIF | 1478 MB | 676 MB |
+| JPEG to a lossless WebP in full size | 3586 MB | 908 MB |
 | The same, smooth or grey | not measured | 1627 and 1537 MB |
 | PNG with soft transparency to a WebP in full size | not measured | 1836 MB |
+| Progressive CMYK JPEG to a lossless WebP in full size | not measured | 1446 MB |
+
+About 50 MB of each is .NET itself and the file. A JPEG is read, shrunk and saved row by row: two rows of its blocks and the rows under the filter are in memory, never the whole picture. A lossy WebP needs the picture twice, so it keeps it as luma and chroma, 1.5 bytes a pixel, and besides that every decision until the chances for them are known. What still needs the whole picture: PNG, WebP, GIF and BMP as a source, a photo turned by EXIF once it has been shrunk, the two lossless outputs, and a JPEG in several scans, where a progressive one keeps two bytes for each sample of the size decoded.
+
+Taking arrays from a pool was considered and left out. A 12-megapixel JPEG to 480 px takes 2 MB of new arrays in all, to 1920 px 15 to 17 MB, and new arrays of 15 MB cost half a millisecond on the M2, where the whole photo takes 100 to 260. A pool hands out memory with somebody else's photo in it, which is not worth that.
 
 Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11 and 390,000 damaged colour profiles with tables on both.
 
@@ -141,7 +144,7 @@ The next gain would be choosing coefficients by what they cost in bits (trellis 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
 - A GIF, BMP or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
-- The most memory for a photo at the default limit is in the table under Speed: about 600 MB for a thumbnail, 1.8 GB when a photo is saved in its full size.
+- The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.8 GB.
 - Code tables of a lossless WebP take at most 64 MB.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
 - A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them the largest photo took at most 0.4 s as a JPEG, 1.1 s as a lossy WebP and 1.7 s as a lossless one, on a busy old processor.
