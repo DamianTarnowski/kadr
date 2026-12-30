@@ -19,7 +19,12 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 
 1. Fewer copies: a JPEG decoded straight into the resizer, and buffers from a pool. Today every photo is a few new arrays.
 2. Speed where others are still ahead: lossless WebP of screens, and reading on ARM.
-3. Output to a stream.
+3. Several sizes from one read of the photo.
+4. Output to a stream.
+
+## A limit on the size of the result
+
+`MaxOutputBytes` saves the picture again until it fits, and foresees each size from those before. On 27 pictures with every quality from 1 to 100 written out beforehand, 60,000 random limits took 3 to 5 files on average, and the quality found was 0.1 to 0.2 lower than the best that fits (at most 3). No limit that could be met was refused. On the Kodak photos at quality 85 with a limit of 80% of the file, a WebP takes 105 ms instead of 35 on the M2, a JPEG 12 instead of 8. When the first file fits, there is no second one.
 
 ## Agreement with Skia
 
