@@ -84,10 +84,10 @@ How much memory a photo takes, as the highest of the whole process, for 8000×80
 | JPEG to a JPEG in full size | 457 MB | 124 MB |
 | JPEG to a WebP in full size | 1222 MB | 419 MB |
 | The same, turned by EXIF | 1478 MB | 676 MB |
-| JPEG to a lossless WebP in full size | 3586 MB | 908 MB |
-| The same, smooth or grey | not measured | 1578 and 1473 MB |
-| PNG with soft transparency to a WebP in full size | not measured | 1824 MB |
-| Progressive CMYK JPEG to a lossless WebP in full size | not measured | 1446 MB |
+| JPEG to a lossless WebP in full size | 3586 MB | 905 MB |
+| The same, smooth or grey | not measured | 887 and 827 MB |
+| PNG with soft transparency to a WebP in full size | not measured | 1598 MB |
+| Progressive CMYK JPEG to a lossless WebP in full size | not measured | 1387 MB |
 
 About 50 MB of each is .NET itself and the file. A JPEG is read, shrunk and saved row by row: two rows of its blocks and the rows under the filter are in memory, never the whole picture. A lossy WebP needs the picture twice, so it keeps it as luma and chroma, 1.5 bytes a pixel, and besides that every decision until the chances for them are known. What still needs the whole picture: PNG, WebP, GIF and BMP as a source, a photo turned by EXIF once it has been shrunk, the two lossless outputs, and a JPEG in several scans, where a progressive one keeps two bytes for each sample of the size decoded.
 
@@ -176,7 +176,7 @@ The next gain would be choosing coefficients by what they cost in bits (trellis 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
 - A GIF, BMP or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
-- The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.8 GB.
+- The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.6 GB.
 - Code tables of a lossless WebP take at most 64 MB.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
 - A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them the largest photo took at most 0.4 s as a JPEG, 1.1 s as a lossy WebP and 1.7 s as a lossless one, on a busy old processor.

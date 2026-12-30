@@ -21,7 +21,7 @@ public sealed record PhotoLimits
 
     /// <summary>
     /// Most accepted pixels, at most about 536 million. A picture takes 4 bytes a pixel, so about 256 MB at the default, and a GIF 380. A JPEG is read row by row
-    /// and takes far less. Saving a result as large as the original may take up to eight times that of the picture in a lossless format or with transparency.
+    /// and takes far less. Saving a result as large as the original may take up to seven times that of the picture in a lossless format or with transparency.
     /// Lower the limit where many photos are processed at once.
     /// </summary>
     public long MaxPixels { get; init; } = 64_000_000;
