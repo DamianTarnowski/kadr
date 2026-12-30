@@ -31,19 +31,23 @@ Milliseconds on one thread, best of several runs. ImageSharp is 3.1.12, the last
 
 | Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux, busy machine |
 |---|---|---|
-| JPEG 12 Mpx, read | 54 / 61 / 73 | 133 / 256 / 199 |
-| Progressive JPEG, 8 photos of 0.4 Mpx, read | 36 / 34 / 34 | 88 / 98 / 79 |
-| PNG 12 Mpx, read | 147 / 248 / 149 | 334 / 528 / 278 |
-| PNG, 8 photos of 0.4 Mpx, read | 39 / 49 / 37 | 84 / 104 / 74 |
-| PNG 0.4 Mpx, write | 25 / 109 / 40 | 104 / 188 / 83 |
-| JPEG 12 Mpx to WebP 480 px | 66 / 132 / – | 161 / 477 / – |
-| JPEG 12 Mpx to WebP 1920 px | 361 / 874 / – | 1036 / 2105 / – |
+| JPEG 12 Mpx, read | 54 / 61 / 73 | 146 / 279 / 195 |
+| Progressive JPEG, 8 photos of 0.4 Mpx, read | 36 / 34 / 34 | 84 / 114 / 81 |
+| PNG 12 Mpx, read | 147 / 248 / 149 | 331 / 596 / 303 |
+| PNG, 8 photos of 0.4 Mpx, read | 39 / 49 / 37 | 98 / 105 / 74 |
+| PNG 0.4 Mpx, write | 25 / 109 / 40 | 106 / 193 / 81 |
+| JPEG 12 Mpx to WebP 480 px | 66 / 132 / – | 166 / 525 / – |
+| JPEG 12 Mpx to WebP 1920 px | 361 / 874 / – | 1038 / 2241 / – |
+| JPEG 0.4 Mpx, write | see below | 10 / 7 / 12 |
+| JPEG 12 Mpx to JPEG 1920 px | about even | 491 / 513 / – |
 
-The PNG written by all three: 738 / 768 / 762 KB on Windows. In the last two rows Kadr still writes WebP through Skia, that is with libwebp, so much of that lead is not ours.
+The PNG written by all three: 738 / 768 / 762 KB on Windows. In the WebP rows Kadr still writes through Skia, that is with libwebp, so much of that lead is not ours.
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
-Known to be slower: progressive JPEG and, on older processors, PNG compared with Skia.
+Where there is work left: progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG faster on an old one, and resizing takes most of the time of a large JPEG-to-JPEG photo.
+
+Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception.
 
 ## JPEG files we write
 
