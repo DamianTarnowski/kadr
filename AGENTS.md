@@ -23,4 +23,6 @@ The comparison with Skia needs a corpus outside the repository:
 3. Run `python eng/make_corpus.py corpus/kodak corpus`.
 4. Set `KADR_CORPUS` to the full path of `corpus`.
 
+`KADR_FUZZ=120` lets the test of broken files run for that many seconds with random damage. Do that after every change in a decoder.
+
 Benchmark: `dotnet run --project bench/Kadr.Bench -c Release -- corpus`. It uses ImageSharp 3.1.12, the last version that builds without a licence key.

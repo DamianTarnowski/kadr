@@ -124,7 +124,7 @@ internal sealed class Colour
         }
         if (codes.Length == 4)
         {
-            if (codes[1] != 13 || codes[2] != 0) return Unknown; // HDR and video curves
+            if (codes[1] != 13 || codes[2] != 0 || codes[3] != 1) return Unknown; // HDR, video curves and video range
             double[]? points = codes[0] switch { 1 => [0.64, 0.33, 0.30, 0.60, 0.15, 0.06], 9 => [0.708, 0.292, 0.170, 0.797, 0.131, 0.046], 12 => [0.680, 0.320, 0.265, 0.690, 0.150, 0.060], _ => null };
             return points is null ? Unknown : Build(Primaries(0.3127, 0.3290, points), [SrgbLight, SrgbLight, SrgbLight]);
         }
@@ -188,7 +188,7 @@ internal sealed class Colour
         return [a / d, (m[2] * m[7] - m[1] * m[8]) / d, (m[1] * m[5] - m[2] * m[4]) / d, b / d, (m[0] * m[8] - m[2] * m[6]) / d, (m[2] * m[3] - m[0] * m[5]) / d, c / d, (m[1] * m[6] - m[0] * m[7]) / d, (m[0] * m[4] - m[1] * m[3]) / d];
     }
 
-    private static Colour? OfProfile(ReadOnlySpan<byte> profile)
+    internal static Colour? OfProfile(ReadOnlySpan<byte> profile)
     {
         if (profile.Length < 132 || !profile.Slice(36, 4).SequenceEqual("acsp"u8) || !profile.Slice(20, 4).SequenceEqual("XYZ "u8)) return Unknown;
         var grey = profile.Slice(16, 4).SequenceEqual("GRAY"u8);

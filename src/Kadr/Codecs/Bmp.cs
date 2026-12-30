@@ -6,7 +6,7 @@ namespace Kadr.Codecs;
 /// <summary>Windows bitmaps: palettes of 1, 4 and 8 bits (plain and run-length), 16, 24 and 32 bits with any masks, stored either way up.</summary>
 internal static class Bmp
 {
-    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000)
+    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
         if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Bmp || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
         var (width, height) = (header.Width, header.Height);
@@ -19,7 +19,7 @@ internal static class Bmp
         var start = BinaryPrimitives.ReadUInt32LittleEndian(file[10..]);
         if (start > file.Length || depth is not (1 or 4 or 8 or 16 or 24 or 32)) return null;
         var data = file[(int)start..];
-        var rgba = new byte[width * height * 4];
+        byte[] rgba; // taken only once the file is known to be long enough
 
         if (depth <= 8)
         {
@@ -32,14 +32,17 @@ internal static class Bmp
             for (var i = 0; i < count; i++) palette[i] = (uint)(colours[i * step + 2] | colours[i * step + 1] << 8 | colours[i * step] << 16) | 0xFF000000;
             if (packing is 1 or 2)
             {
-                if (depth != (packing == 1 ? 8 : 4) || !upsideDown || !Unpack(data, depth, width, height, palette, rgba)) return null;
-                return new(width, height, rgba);
+                if (depth != (packing == 1 ? 8 : 4) || !upsideDown) return null;
+                rgba = new byte[width * height * 4];
+                return Unpack(data, depth, width, height, palette, rgba, ct) ? new(width, height, rgba) : null;
             }
             if (packing != 0) return null;
             var stride = (int)(((long)width * depth + 31) / 32 * 4);
             if (data.Length < (long)stride * (height - 1) + ((long)width * depth + 7) / 8) return null;
+            rgba = new byte[width * height * 4];
             for (var y = 0; y < height; y++)
             {
+                ct.ThrowIfCancellationRequested();
                 var row = data[(y * stride)..];
                 var to = rgba.AsSpan((upsideDown ? height - 1 - y : y) * width * 4, width * 4);
                 for (var x = 0; x < width; x++)
@@ -61,8 +64,10 @@ internal static class Bmp
         var bytes = depth / 8;
         var line = (width * (long)bytes + 3) / 4 * 4;
         if (data.Length < line * (height - 1) + width * (long)bytes) return null;
+        rgba = new byte[width * height * 4];
         for (var y = 0; y < height; y++)
         {
+            ct.ThrowIfCancellationRequested();
             var row = data.Slice((int)(y * line), width * bytes);
             var to = rgba.AsSpan((upsideDown ? height - 1 - y : y) * width * 4, width * 4);
             for (int x = 0, from = 0; x < to.Length; x += 4, from += bytes)
@@ -88,7 +93,7 @@ internal static class Bmp
     }
 
     /// <summary>Run-length rows. Pixels that the file skips stay transparent.</summary>
-    private static bool Unpack(ReadOnlySpan<byte> data, int depth, int width, int height, uint[] palette, Span<byte> rgba)
+    private static bool Unpack(ReadOnlySpan<byte> data, int depth, int width, int height, uint[] palette, Span<byte> rgba, CancellationToken ct)
     {
         int x = 0, y = 0;
         for (var at = 0; at + 1 < data.Length;)
@@ -97,34 +102,34 @@ internal static class Bmp
             at += 2;
             if (count > 0)
             {
-                for (var i = 0; i < count; i++) if (!Put(rgba, depth == 8 ? value : (i & 1) == 0 ? value >> 4 : value & 15)) return false;
+                if (y >= height) return false;
+                count = Math.Min(count, width - x); // some files pad the last run past the edge
+                for (var i = 0; i < count; i++) Put(rgba, depth == 8 ? value : (i & 1) == 0 ? value >> 4 : value & 15);
                 continue;
             }
             switch (value)
             {
-                case 0: (x, y) = (0, Math.Min(y + 1, height)); break;
+                case 0:
+                    ct.ThrowIfCancellationRequested();
+                    (x, y) = (0, Math.Min(y + 1, height));
+                    break;
                 case 1: return true;
                 case 2:
                     if (at + 1 >= data.Length) return false;
-                    // Skips only ever go right and down, so past the edge the exact place no longer matters. Without this a long file could count past int.
+                    // Skips only ever go right and down, so past the edge the exact place no longer matters.
                     (x, y, at) = (Math.Min(x + data[at], width), Math.Min(y + data[at + 1], height), at + 2);
                     break;
                 default:
                     var length = depth == 8 ? value : (value + 1) / 2;
-                    if (data.Length - at < length) return false;
-                    for (var i = 0; i < value; i++) if (!Put(rgba, depth == 8 ? data[at + i] : (i & 1) == 0 ? data[at + (i >> 1)] >> 4 : data[at + (i >> 1)] & 15)) return false;
+                    if (data.Length - at < length || y >= height) return false;
+                    value = Math.Min(value, width - x);
+                    for (var i = 0; i < value; i++) Put(rgba, depth == 8 ? data[at + i] : (i & 1) == 0 ? data[at + (i >> 1)] >> 4 : data[at + (i >> 1)] & 15);
                     at += length + (length & 1);
                     break;
             }
         }
         return y >= height; // no end mark: fine only when every row has arrived
 
-        bool Put(Span<byte> rgba, int colour)
-        {
-            if (y >= height) return false;
-            if (x < width) BinaryPrimitives.WriteUInt32LittleEndian(rgba[(((height - 1 - y) * width + x) * 4)..], palette[colour]);
-            x++; // some files pad the last run past the edge
-            return true;
-        }
+        void Put(Span<byte> rgba, int colour) => BinaryPrimitives.WriteUInt32LittleEndian(rgba[(((height - 1 - y) * width + x++) * 4)..], palette[colour]);
     }
 }

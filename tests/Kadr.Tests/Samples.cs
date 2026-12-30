@@ -40,6 +40,52 @@ internal static class Samples
     /// <summary>The classic 1×1 GIF.</summary>
     public static byte[] Gif() => Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
 
+    /// <summary>A GIF of four colours with a pattern that fills the whole LZW table.</summary>
+    public static byte[] Gif(int width, int height)
+    {
+        const int Reset = 4, Stop = 5;
+        var data = new List<byte>();
+        var known = new Dictionary<(int, int), int>();
+        var (bits, count, next, size, text) = (0, 0, Stop + 1, 3, -1);
+        Emit(Reset);
+        for (var i = 0; i < width * height; i++)
+        {
+            var (x, y) = (i % width, i / width);
+            var colour = (x * x / 7 + y * 3 + x * y / 5) & 3;
+            if (text < 0) text = colour;
+            else if (known.TryGetValue((text, colour), out var longer)) text = longer;
+            else
+            {
+                Emit(text);
+                known[(text, colour)] = next++;
+                if (next > 1 << size && size < 12) size++;
+                if (next == 4096)
+                {
+                    Emit(Reset);
+                    known.Clear();
+                    (next, size) = (Stop + 1, 3);
+                }
+                text = colour;
+            }
+        }
+        Emit(text);
+        Emit(Stop);
+        if (count > 0) data.Add((byte)bits);
+        return
+        [
+            .. "GIF89a"u8, (byte)width, (byte)(width >> 8), (byte)height, (byte)(height >> 8), 0x81, 0, 0,
+            220, 30, 30, 30, 180, 30, 30, 30, 220, 230, 220, 40,
+            0x2C, 0, 0, 0, 0, (byte)width, (byte)(width >> 8), (byte)height, (byte)(height >> 8), 0,
+            2, .. data.Chunk(255).SelectMany(part => (byte[])[(byte)part.Length, .. part]), 0, 0x3B,
+        ];
+
+        void Emit(int code)
+        {
+            bits |= code << count;
+            for (count += size; count >= 8; count -= 8, bits >>= 8) data.Add((byte)bits);
+        }
+    }
+
     public static byte[] Bmp(SKBitmap bitmap)
     {
         var stride = (bitmap.Width * 3 + 3) & ~3;

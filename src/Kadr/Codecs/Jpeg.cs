@@ -173,7 +173,12 @@ internal sealed class Jpeg
             if (Array.Find(_components, c => c.Id == id) is not { } c || Array.IndexOf(scan, c) >= 0) return false;
             if (tables >> 4 > 3 || (tables & 15) > 3 || _quantisation[c.Quantisation] is not { } quantisation) return false;
             (c.Dc, c.Ac, c.Previous) = (_dc[tables >> 4], _ac[tables & 15], 0);
-            if (c.Table is null) (c.Table, c.Steps) = (quantisation, Array.ConvertAll(quantisation, x => (short)x)); // a later table with the same number does not matter
+            if (c.Table is null) // a later table with the same number does not matter
+            {
+                c.Table = quantisation;
+                // Steps beyond these are legal and pointless, and would not fit the 16-bit transform.
+                if (Array.TrueForAll(quantisation, step => step < 4096)) c.Steps = Array.ConvertAll(quantisation, step => (short)step);
+            }
             if ((first == 0 && before == 0 && c.Dc is null) || (last > 0 && c.Ac is null)) return false;
             for (var k = first; k <= last; k++) c.Missing[k] = (sbyte)shift;
             blocks += c.H * c.V;
@@ -440,7 +445,7 @@ internal sealed class Jpeg
             var flat = (byte)Clamp((block[0] * table[0] + 4 >> 3) + 128);
             for (var y = 0; y < size; y++) into.Slice(y * stride, size).Fill(flat);
         }
-        else if (size == 8 && Sse2.IsSupported) Quick(block, c.Steps, into, stride);
+        else if (size == 8 && Sse2.IsSupported && c.Steps.Length > 0) Quick(block, c.Steps, into, stride);
         else if (size == 8) Full(block, table, into, stride);
         else Reduced(block, table, into, stride, size);
     }
@@ -798,7 +803,7 @@ internal sealed class Jpeg
                     bits <<= entry & 255;
                     count -= entry & 255;
                     k += entry >> 8 & 255;
-                    if (k > 63) return false;
+                    if (k > last) return false;
                     block[ZigZag[k]] = (short)((entry >> 16) << shift);
                     continue;
                 }
@@ -818,7 +823,7 @@ internal sealed class Jpeg
                 else
                 {
                     k += run;
-                    if (k > 63) return false;
+                    if (k > last) return false;
                     block[ZigZag[k]] = (short)(Signed(size) << shift);
                 }
                 (bits, count) = (_bits, _count);

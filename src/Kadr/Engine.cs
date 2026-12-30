@@ -22,14 +22,15 @@ internal static class Engine
         var scale = Math.Max(targetWidth / part.Width, targetHeight / part.Height) * 2;
         var colour = Colour.Of(data, header.Format);
         // Skia still reads WebP and applies the colour tables we do not understand; its answer is already sRGB.
+        // Should Skia refuse such a file, ours is tried without the profile: slightly wrong colours are better than calling the photo damaged.
         var picture = header.Format == PhotoFormat.WebP || colour == Colour.Unknown ? SkiaCodecs.Decode(data, header, scale) : null;
         if (picture is not null || colour == Colour.Unknown) colour = null;
         picture ??= header.Format switch
         {
             PhotoFormat.Jpeg => Jpeg.Decode(data, scale, header.Pixels, ct),
             PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
-            PhotoFormat.Gif => Gif.Decode(data, header.Pixels),
-            PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels),
+            PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
+            PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
             _ => null,
         };
         if (picture is null) return new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");

@@ -5,7 +5,7 @@ namespace Kadr.Codecs;
 /// <summary>The first frame of a GIF, placed on its canvas. What the frame leaves uncovered is transparent.</summary>
 internal static class Gif
 {
-    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000)
+    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
         if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Gif || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4) || file.Length < 13) return null;
         var (width, height) = (header.Width, header.Height);
@@ -28,11 +28,12 @@ internal static class Gif
                     if (!ReadPalette(file, frame[8], ref at, out var own) || (own.IsEmpty && shared.IsEmpty) || at >= file.Length) return null;
                     var (left, top) = (BinaryPrimitives.ReadUInt16LittleEndian(frame), BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]));
                     var (wide, high) = (BinaryPrimitives.ReadUInt16LittleEndian(frame[4..]), BinaryPrimitives.ReadUInt16LittleEndian(frame[6..]));
-                    if (wide == 0 || high == 0 || (long)wide * high > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
+                    // A frame may reach outside the canvas and is then cut, but one many times larger is no picture.
+                    if (wide == 0 || high == 0 || (long)wide * high > Math.Min(header.Pixels * 4, Array.MaxLength / 4)) return null;
                     // The longest text a 12-bit code can stand for has just under 4096 pixels. A file too short for its frame takes no memory.
                     if ((long)wide * high > (file.Length - at) * 2731L) return null;
                     var numbers = new byte[wide * high];
-                    if (!Unpack(file, ref at, numbers)) return null;
+                    if (!Unpack(file, ref at, numbers, ct)) return null;
                     var rgba = new byte[width * height * 4];
                     Place(numbers, wide, high, left, top, (frame[8] & 0x40) != 0, own.IsEmpty ? shared : own, clear, rgba, width, height);
                     return new(width, height, rgba);
@@ -81,10 +82,10 @@ internal static class Gif
     }
 
     /// <summary>LZW. Fills <paramref name="into"/> completely or fails.</summary>
-    private static bool Unpack(ReadOnlySpan<byte> file, ref int at, Span<byte> into)
+    private static bool Unpack(ReadOnlySpan<byte> file, ref int at, Span<byte> into, CancellationToken ct)
     {
         int start = file[at++];
-        if (start is < 1 or > 11) return false;
+        if (start is < 1 or > 8) return false;
         // Every code is an earlier code plus one byte. Its text is copied from where that earlier code was last written.
         Span<int> position = stackalloc int[4096], length = stackalloc int[4096];
         int reset = 1 << start, stop = reset + 1, next = stop + 1, size = start + 1, previous = -1;
@@ -107,6 +108,7 @@ internal static class Gif
             count -= size;
             if (code == reset)
             {
+                ct.ThrowIfCancellationRequested();
                 (next, size, previous) = (stop + 1, start + 1, -1);
                 continue;
             }
@@ -128,7 +130,7 @@ internal static class Gif
             {
                 var before = LengthOf(previous, reset, length);
                 (position[next], length[next]) = (began - before, before + 1);
-                if (++next == 1 << size && size < 12) size++;
+                if (++next >= 1 << size && size < 12) size++;
             }
             previous = code;
         }

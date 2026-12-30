@@ -94,26 +94,39 @@ public sealed class DecoderTests
         }
     }
 
+    [Theory, InlineData(1, 1), InlineData(5, 3), InlineData(64, 64), InlineData(700, 300)]
+    public void Gif_agrees_with_skia(int width, int height)
+    {
+        var file = Samples.Gif(width, height);
+        Assert.Equal(CorpusTests.BySkia(file).Rgba, Gif.Decode(file)!.Rgba);
+    }
+
     [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp)]
     public void Broken_files_give_null_and_never_throw(PhotoFormat format)
     {
-        var random = new Random(23);
-        var files = new List<byte[]> { Samples.File(format, 40, 30) };
+        // KADR_FUZZ is the number of seconds for a long run, each time with other damage.
+        var seconds = int.TryParse(Environment.GetEnvironmentVariable("KADR_FUZZ"), out var given) ? given : 0;
+        var seed = seconds > 0 ? Environment.TickCount : 23;
+        var random = new Random(seed);
+        var files = new List<byte[]> { format == PhotoFormat.Gif ? Samples.Gif(200, 150) : Samples.File(format, 40, 30) };
         if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Path.Combine(corpus, format.ToString().ToLowerInvariant()) is var folder && Directory.Exists(folder))
             files = [.. Directory.GetFiles(folder).Select(File.ReadAllBytes).OrderBy(f => f.Length).Take(24)];
-        var until = DateTime.UtcNow.AddSeconds(4);
-        for (var round = 0; round < 12_000 && DateTime.UtcNow < until; round++)
+        var until = DateTime.UtcNow.AddSeconds(Math.Max(seconds, 4));
+        var (round, read) = (0, 0);
+        for (; (seconds > 0 || round < 12_000) && DateTime.UtcNow < until; round++)
         {
             var broken = (byte[])files[round % files.Count].Clone();
             for (var i = random.Next(1, 7); i > 0; i--) broken[random.Next(random.Next(2) == 0 ? broken.Length : Math.Min(800, broken.Length))] = (byte)random.Next(256);
             var part = broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length);
-            _ = format switch
+            var picture = format switch
             {
                 PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),
                 _ => Bmp.Decode(part, 400_000),
             };
-            if (format == PhotoFormat.Jpeg) Colour.Of(part, format)?.Apply(new(1, 1, new byte[4]));
+            if (picture is not null) read++;
+            if (format == PhotoFormat.Jpeg && Colour.Of(part, format) is { } colour && colour != Colour.Unknown) colour.Apply(new(1, 1, new byte[4]));
         }
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{format}: {round} files, {read} still readable, seed {seed}");
     }
 }
