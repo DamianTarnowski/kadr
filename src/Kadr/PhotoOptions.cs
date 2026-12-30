@@ -81,7 +81,7 @@ public sealed record PhotoRequest
     /// <summary>Output format.</summary>
     public PhotoOutput Output { get; init; } = PhotoOutput.WebP;
 
-    /// <summary>Quality from 1 to 100 for WebP (always lossy) and JPEG. PNG ignores it.</summary>
+    /// <summary>Quality from 1 to 100 for WebP (always lossy) and JPEG, which keeps colour at full resolution from 90 up. PNG ignores it.</summary>
     public int Quality { get; init; } = 80;
 
     /// <summary>Background for JPEG, which has no transparency.</summary>

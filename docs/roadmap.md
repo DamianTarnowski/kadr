@@ -1,0 +1,73 @@
+# Roadmap and measurements
+
+Goal: no native dependencies, and better than ImageSharp at the one thing Kadr does. Skia stays in the tests as the judge.
+
+| Part | State |
+|---|---|
+| Format, size and limits | ours |
+| EXIF orientation, crop, resize, background under transparency | ours |
+| PNG, read and write | ours |
+| JPEG, read (baseline, progressive, CMYK, YCCK, restart markers, 1/2, 1/4 and 1/8 size) | ours |
+| GIF (first frame) and BMP, read | ours |
+| Colours: ICC with primaries and curves, `cICP`, `gAMA`, `cHRM` | ours |
+| Colours: ICC with tables, mostly print profiles | Skia |
+| JPEG, write (4:2:0, from quality 90 up 4:4:4, fitted Huffman tables) | ours |
+| WebP, read and write | Skia |
+
+## Order
+
+1. **WebP lossless (VP8L):** read, then write.
+2. **WebP lossy (VP8), read:** bit-exact with RFC 6386, transparency from `ALPH`.
+3. **WebP lossy, write.** The hardest and least certain. It goes in when files of the same quality are at most 10% larger than those of libwebp.
+4. Skia leaves `src`. First package on NuGet.
+
+## Agreement with Skia
+
+354 files made from the 24 Kodak photos (see `eng/make_corpus.py`): every pixel of JPEG, BMP, GIF and photographic PNG is the same. PngSuite: at most 1 per channel, from 16-bit samples; the damaged files are refused. Display P3, Adobe RGB, Rec. 2020 and linear profiles: at most 2 per channel. The result is the same on x64 processors with and without AVX2. ARM has not been tried yet.
+
+## Speed
+
+Milliseconds on one thread, best of several runs. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
+
+| Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux, busy machine |
+|---|---|---|
+| JPEG 12 Mpx, read | 54 / 61 / 73 | 133 / 256 / 199 |
+| Progressive JPEG, 8 photos of 0.4 Mpx, read | 36 / 34 / 34 | 88 / 98 / 79 |
+| PNG 12 Mpx, read | 147 / 248 / 149 | 334 / 528 / 278 |
+| PNG, 8 photos of 0.4 Mpx, read | 39 / 49 / 37 | 84 / 104 / 74 |
+| PNG 0.4 Mpx, write | 25 / 109 / 40 | 104 / 188 / 83 |
+| JPEG 12 Mpx to WebP 480 px | 66 / 132 / – | 161 / 477 / – |
+| JPEG 12 Mpx to WebP 1920 px | 361 / 874 / – | 1036 / 2105 / – |
+
+The PNG written by all three: 738 / 768 / 762 KB on Windows. In the last two rows Kadr still writes WebP through Skia, that is with libwebp, so much of that lead is not ours.
+
+Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
+
+Known to be slower: progressive JPEG and, on older processors, PNG compared with Skia.
+
+## JPEG files we write
+
+24 Kodak photos, 4:2:0, the same quality setting: total KB / distance from the original in dB.
+
+| Quality | Kadr | ImageSharp | Skia |
+|---|---|---|---|
+| 60 | 1153 / 32.92 | 1189 / 32.92 | 1157 / 32.91 |
+| 75 | 1541 / 34.54 | 1568 / 34.54 | 1548 / 34.52 |
+| 85 | 2101 / 36.49 | 2125 / 36.49 | 2114 / 36.46 |
+| 92 | 2923 / 38.91 | 2965 / 38.91 | 2947 / 38.86 |
+
+At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing coefficients by what they cost in bits (trellis quantisation), as MozJPEG does.
+
+## What a hostile file may cost
+
+- The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
+- A PNG or JPEG too short for the size it claims is refused before memory is taken for the picture.
+- A GIF or BMP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
+- A JPEG may have at most 100 scans. Work can be cancelled at every row.
+
+## Later
+
+- Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
+- Pixel buffers from a pool. Today every photo is a new array.
+- Before the first package: move the Linux native assets of SkiaSharp out of the dependencies if Skia is still there.
+- HEIC photos are refused as an unknown format.

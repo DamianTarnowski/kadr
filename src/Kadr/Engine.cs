@@ -43,7 +43,12 @@ internal static class Engine
         if (request.Output == PhotoOutput.Jpeg) picture = Flatten(picture, request.Background);
         ct.ThrowIfCancellationRequested();
 
-        var file = request.Output == PhotoOutput.Png ? Png.Encode(picture, ct: ct) : SkiaCodecs.Encode(picture, request.Output, request.Quality);
+        var file = request.Output switch
+        {
+            PhotoOutput.Png => Png.Encode(picture, ct: ct),
+            PhotoOutput.Jpeg => JpegWriter.Encode(picture, request.Quality, fullChroma: request.Quality >= 90, ct),
+            _ => SkiaCodecs.EncodeWebP(picture, request.Quality),
+        };
         return file is null
             ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} cannot be saved as {request.Output}.")
             : new PhotoResult.Done(file, request.Output, targetWidth, targetHeight, header);

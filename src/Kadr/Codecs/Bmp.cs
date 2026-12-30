@@ -102,11 +102,12 @@ internal static class Bmp
             }
             switch (value)
             {
-                case 0: (x, y) = (0, y + 1); break;
+                case 0: (x, y) = (0, Math.Min(y + 1, height)); break;
                 case 1: return true;
                 case 2:
                     if (at + 1 >= data.Length) return false;
-                    (x, y, at) = (x + data[at], y + data[at + 1], at + 2);
+                    // Skips only ever go right and down, so past the edge the exact place no longer matters. Without this a long file could count past int.
+                    (x, y, at) = (Math.Min(x + data[at], width), Math.Min(y + data[at + 1], height), at + 2);
                     break;
                 default:
                     var length = depth == 8 ? value : (value + 1) / 2;

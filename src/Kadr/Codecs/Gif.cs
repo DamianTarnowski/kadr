@@ -29,6 +29,8 @@ internal static class Gif
                     var (left, top) = (BinaryPrimitives.ReadUInt16LittleEndian(frame), BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]));
                     var (wide, high) = (BinaryPrimitives.ReadUInt16LittleEndian(frame[4..]), BinaryPrimitives.ReadUInt16LittleEndian(frame[6..]));
                     if (wide == 0 || high == 0 || (long)wide * high > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
+                    // The longest text a 12-bit code can stand for has just under 4096 pixels. A file too short for its frame takes no memory.
+                    if ((long)wide * high > (file.Length - at) * 2731L) return null;
                     var numbers = new byte[wide * high];
                     if (!Unpack(file, ref at, numbers)) return null;
                     var rgba = new byte[width * height * 4];

@@ -62,6 +62,19 @@ public sealed class LimitTests
         Assert.Throws<OperationCanceledException>(() => Png.Encode(new(8, 8, new byte[256]), ct: stop.Token));
     }
 
+    [Fact]
+    public void Endless_skips_in_a_bitmap_lead_nowhere()
+    {
+        var file = new byte[54 + 1024 + 40_000_000];
+        "BM"u8.CopyTo(file);
+        foreach (var (at, value) in new[] { (10, 54 + 1024), (14, 40), (18, 8), (22, 8), (26, 1 | 8 << 16), (30, 1) }) BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at), value);
+        Assert.NotNull(Bmp.Decode([.. file.AsSpan(0, 54 + 1024), 8, 0, 0, 1])); // the header is fine
+        for (var at = 54 + 1024; at < file.Length; at += 4) (file[at + 1], file[at + 2]) = (2, 255); // 255 to the right, ten million times
+        Assert.Null(Bmp.Decode(file));
+        for (var at = 54 + 1024; at < file.Length; at += 4) (file[at + 1], file[at + 2], file[at + 3]) = (2, 255, 255);
+        Assert.NotNull(Bmp.Decode(file)); // every row was passed, so the picture is whole and empty
+    }
+
     /// <summary>A network stream: no length, and a little at a time.</summary>
     private sealed class Trickle(byte[] data) : MemoryStream(data)
     {

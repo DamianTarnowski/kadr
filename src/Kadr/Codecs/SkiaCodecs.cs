@@ -24,16 +24,14 @@ internal static class SkiaCodecs
     }
 
     /// <summary>Null when the format cannot hold a picture of this size.</summary>
-    public static byte[]? Encode(Pixels picture, PhotoOutput output, int quality)
+    public static byte[]? EncodeWebP(Pixels picture, int quality)
     {
         var pin = GCHandle.Alloc(picture.Rgba, GCHandleType.Pinned);
         try
         {
-            // No colour space: the pixels are already sRGB and the encoders would add a profile to every thumbnail.
+            // No colour space: the pixels are already sRGB and the encoder would add a profile to every thumbnail.
             using var pixels = new SKPixmap(new(picture.Width, picture.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul), pin.AddrOfPinnedObject());
-            using var file = output == PhotoOutput.Jpeg
-                ? pixels.Encode(new SKJpegEncoderOptions(quality, SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore))
-                : pixels.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossy, quality));
+            using var file = pixels.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossy, quality));
             return file?.ToArray();
         }
         finally

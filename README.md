@@ -22,7 +22,7 @@ The goal is plain C# with no native dependencies and no `unsafe`.
 | | Read | Write |
 |---|---|---|
 | PNG | Kadr | Kadr |
-| JPEG | Kadr | SkiaSharp |
+| JPEG | Kadr | Kadr |
 | WebP | SkiaSharp | SkiaSharp |
 | GIF, BMP | Kadr | – |
 | ICC profiles with primaries and curves | Kadr | – |
