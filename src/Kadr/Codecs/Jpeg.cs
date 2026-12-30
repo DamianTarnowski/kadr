@@ -224,7 +224,13 @@ internal sealed class Jpeg
             return true;
         }
         var stored = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
-        if (first > 0) return before == 0 ? ReadBand(ref bits, c.Ac!, stored, first, last, shift) : RefineBand(ref bits, c.Ac!, stored, first, last, shift);
+        if (first > 0)
+        {
+            if (_endOfBand == 0) return before == 0 ? bits.Band(c.Ac!, stored, first, last, shift, ref _endOfBand) : bits.Refine(c.Ac!, stored, first, last, shift, ref _endOfBand);
+            _endOfBand--;
+            if (before > 0 && stored[1..].ContainsAnyExcept((short)0)) bits.Refine(stored, first, last, shift);
+            return true;
+        }
         if (before > 0)
         {
             if (bits.Take(1) != 0) stored[0] |= (short)(1 << shift);
@@ -235,74 +241,6 @@ internal sealed class Jpeg
         c.Previous += bits.Signed(size);
         stored[0] = (short)(c.Previous << shift);
         return true;
-    }
-
-    private bool ReadBand(ref Bits bits, Huffman table, Span<short> block, int first, int last, int shift)
-    {
-        if (_endOfBand > 0)
-        {
-            _endOfBand--;
-            return true;
-        }
-        for (var k = first; k <= last; k++)
-        {
-            var symbol = bits.Symbol(table);
-            if (symbol < 0) return false;
-            var (run, size) = (symbol >> 4, symbol & 15);
-            if (size == 0)
-            {
-                if (run < 15)
-                {
-                    _endOfBand = (1 << run) - 1 + bits.Take(run);
-                    return true;
-                }
-                k += 15;
-                continue;
-            }
-            k += run;
-            if (k > 63) return false;
-            block[ZigZag[k]] = (short)(bits.Signed(size) << shift);
-        }
-        return true;
-    }
-
-    private bool RefineBand(ref Bits bits, Huffman table, Span<short> block, int first, int last, int shift)
-    {
-        var (plus, minus) = ((short)(1 << shift), (short)(-1 << shift));
-        var k = first;
-        for (; _endOfBand == 0 && k <= last; k++)
-        {
-            var symbol = bits.Symbol(table);
-            if (symbol < 0) return false;
-            var (run, size) = (symbol >> 4, symbol & 15);
-            short added = 0;
-            if (size > 0) added = bits.Take(1) != 0 ? plus : minus;
-            else if (run < 15)
-            {
-                _endOfBand = (1 << run) + bits.Take(run);
-                break;
-            }
-            for (; k <= last; k++)
-            {
-                ref var value = ref block[ZigZag[k]];
-                if (value != 0) Refine(ref bits, ref value, plus, minus);
-                else if (run-- == 0) break;
-            }
-            if (added != 0 && k <= last) block[ZigZag[k]] = added;
-        }
-        if (_endOfBand == 0) return true;
-        for (; k <= last; k++)
-        {
-            ref var value = ref block[ZigZag[k]];
-            if (value != 0) Refine(ref bits, ref value, plus, minus);
-        }
-        _endOfBand--;
-        return true;
-
-        static void Refine(ref Bits bits, ref short value, short plus, short minus)
-        {
-            if (bits.Take(1) != 0 && (value & plus) == 0) value += value > 0 ? plus : minus;
-        }
     }
 
     private Pixels Paint(CancellationToken ct)
@@ -838,6 +776,102 @@ internal sealed class Jpeg
             }
             (_bits, _count) = (bits, count);
             return end;
+        }
+
+        /// <summary>The first look at some frequencies of one block of a progressive file.</summary>
+        public bool Band(Huffman table, scoped Span<short> block, int first, int last, int shift, ref int endOfBand)
+        {
+            ReadOnlySpan<int> shortcut = table.Shortcut;
+            var (bits, count) = (_bits, _count);
+            for (var k = first; k <= last; k++)
+            {
+                if (count < 32)
+                {
+                    (_bits, _count) = (bits, count);
+                    Fill();
+                    (bits, count) = (_bits, _count);
+                }
+                var entry = shortcut[(int)(bits >> 64 - Huffman.ShortcutBits)];
+                if (entry != 0)
+                {
+                    bits <<= entry & 255;
+                    count -= entry & 255;
+                    k += entry >> 8 & 255;
+                    if (k > 63) return false;
+                    block[ZigZag[k]] = (short)((entry >> 16) << shift);
+                    continue;
+                }
+                (_bits, _count) = (bits, count);
+                var symbol = Symbol(table);
+                if (symbol < 0) return false;
+                var (run, size) = (symbol >> 4, symbol & 15);
+                if (size == 0)
+                {
+                    if (run < 15)
+                    {
+                        endOfBand = (1 << run) - 1 + Take(run);
+                        return true;
+                    }
+                    k += 15;
+                }
+                else
+                {
+                    k += run;
+                    if (k > 63) return false;
+                    block[ZigZag[k]] = (short)(Signed(size) << shift);
+                }
+                (bits, count) = (_bits, _count);
+            }
+            (_bits, _count) = (bits, count);
+            return true;
+        }
+
+        /// <summary>One more bit for some frequencies of one block: new coefficients, and in between a correction for each one already there.</summary>
+        public bool Refine(Huffman table, scoped Span<short> block, int first, int last, int shift, ref int endOfBand)
+        {
+            for (var k = first; k <= last; k++)
+            {
+                var symbol = Symbol(table);
+                if (symbol < 0) return false;
+                var (run, size) = (symbol >> 4, symbol & 15);
+                var added = 0;
+                if (size > 0) added = Take(1) != 0 ? 1 << shift : -1 << shift;
+                else if (run < 15)
+                {
+                    endOfBand = (1 << run) - 1 + Take(run);
+                    Refine(block, k, last, shift);
+                    return true;
+                }
+                k = Refine(block, k, last, shift, run);
+                if (added != 0 && k <= last) block[ZigZag[k]] = (short)added;
+            }
+            return true;
+        }
+
+        /// <summary>Corrects coefficients until <paramref name="zeros"/> empty places have been passed. Returns the next empty place.</summary>
+        public int Refine(scoped Span<short> block, int k, int last, int shift, int zeros = 64)
+        {
+            var (bits, count, step) = (_bits, _count, 1 << shift);
+            for (; k <= last; k++)
+            {
+                ref var value = ref block[ZigZag[k]];
+                if (value == 0)
+                {
+                    if (zeros-- == 0) break;
+                    continue;
+                }
+                if (count == 0)
+                {
+                    (_bits, _count) = (bits, count);
+                    Fill();
+                    (bits, count) = (_bits, _count);
+                }
+                if ((long)bits < 0 && (value & step) == 0) value += (short)(value > 0 ? step : -step);
+                bits <<= 1;
+                count--;
+            }
+            (_bits, _count) = (bits, count);
+            return k;
         }
 
         /// <summary>Leaves at least 16 bits for the value that follows the symbol.</summary>
