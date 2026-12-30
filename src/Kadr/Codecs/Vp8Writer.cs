@@ -30,7 +30,7 @@ internal sealed class Vp8Writer
     private Segment[] _segments = [];
     private byte[]? _segmentOf;            // for every macroblock, when there is more than one segment
     private Segment _now = null!;          // that of the current macroblock
-    private readonly Tokens _tokens = new();
+    private readonly Tokens _tokens;
     private readonly Prices _prices = new();
     private readonly int _index;
     private readonly bool _mayBeSmall;
@@ -45,8 +45,9 @@ internal sealed class Vp8Writer
 
     private readonly record struct Macroblock(bool Small, byte Mode, byte Chroma, bool Empty);
 
-    private Vp8Writer(int width, int height, int quality, bool small)
+    private Vp8Writer(int width, int height, int quality, bool small, Stack<ushort[]> pages)
     {
+        _tokens = new(pages);
         _mayBeSmall = small;
         (_wide, _high) = (width + 15 >> 4, height + 15 >> 4);
         _stride = _wide * 16 + 2 * Border;
@@ -99,21 +100,24 @@ internal sealed class Vp8Writer
         var visible = Hide(picture);
         // The part of the file that says how every block was guessed may take half a megabyte. A picture of tens of megapixels at a high quality can need more.
         // Then blocks are guessed only as a whole, which takes a few bits each. The file grows by some percent, but there is one.
+        var pages = new Stack<ushort[]>(); // what the first attempt leaves for the second
         return Write(small: true) ?? Write(small: false);
 
         byte[]? Write(bool small)
         {
-            var writer = new Vp8Writer(visible.Width, visible.Height, quality, small);
+            var writer = new Vp8Writer(visible.Width, visible.Height, quality, small, pages);
             writer.Divide(visible, ct);
-            for (var row = 0; row < writer._high; row++)
+            var most = mostModes * 8L * 256 * Doubtless / 64;
+            for (var row = 0; row < writer._high && writer._said <= most; row++)
             {
                 ct.ThrowIfCancellationRequested();
                 writer.TakeLuma(visible, row);
                 writer.TakeChroma(visible, row);
                 writer.Row(row);
-                if (writer._said > mostModes * 8L * 256 * Doubtless / 64) return null; // it can only grow
             }
-            return writer.File(visible.Width, visible.Height, mostModes);
+            if (writer._said <= most && writer.File(visible.Width, visible.Height, mostModes) is { } file) return file;
+            writer._tokens.Leave();
+            return null;
         }
     }
 
@@ -922,7 +926,7 @@ internal sealed class Vp8Writer
     // ---- Coefficients as decisions of the arithmetic coder ----
 
     /// <summary>Every decision in the order of the file, with its place in the table of chances, so that the chances can be fitted before anything is written.</summary>
-    private sealed class Tokens
+    private sealed class Tokens(Stack<ushort[]> pages)
     {
         private const int Fixed = 1 << 15; // in place of the place there is a chance
 
@@ -932,10 +936,20 @@ internal sealed class Vp8Writer
         private const int Page = 1 << 16;
         private readonly List<ushort[]> _full = [];
         private readonly List<int> _lengths = [];
-        private ushort[] _page = new ushort[Page];
+        private ushort[] _page = Next(pages);
         private int _count, _blocks, _next = 64;
 
         public const int Chances = 4 * 8 * 3 * 11;
+
+        private static ushort[] Next(Stack<ushort[]> pages) => pages.TryPop(out var page) ? page : new ushort[Page];
+
+        /// <summary>Gives the pages away. Nothing can be added or written after that.</summary>
+        public void Leave()
+        {
+            foreach (var page in _full) pages.Push(page);
+            pages.Push(_page);
+            _full.Clear();
+        }
 
         /// <summary>Whether so much has come in that the prices should be looked at again. Asked once for every macroblock.</summary>
         public bool Grown(int blocks)
@@ -952,7 +966,7 @@ internal sealed class Vp8Writer
             {
                 _full.Add(_page);
                 _lengths.Add(_count);
-                (_page, _count) = (new ushort[Page], 0);
+                (_page, _count) = (Next(pages), 0);
             }
             ReadOnlySpan<byte> bands = Vp8.Bands;
             var end = levels.LastIndexOfAnyExcept((short)0) + 1;
