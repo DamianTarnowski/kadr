@@ -18,11 +18,12 @@ internal static class Lanes
         return Vector128.Narrow(Vector128.Min(Vector128.Max(low, default), most).AsUInt16(), Vector128.Min(Vector128.Max(high, default), most).AsUInt16());
     }
 
-    /// <summary>The upper half of each product.</summary>
+    /// <summary>The upper half of each product. Not for -32,768.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Vector128<short> MultiplyHigh(Vector128<short> values, short by)
     {
         if (Sse2.IsSupported) return Sse2.MultiplyHigh(values, Vector128.Create(by));
+        if (AdvSimd.IsSupported) return AdvSimd.MultiplyDoublingSaturateHigh(values, Vector128.Create(by)) >> 1;
         var (low, high) = Vector128.Widen(values);
         return Vector128.Narrow(low * by >> 16, high * by >> 16);
     }
@@ -32,8 +33,42 @@ internal static class Lanes
     public static Vector128<ushort> MultiplyHigh(Vector128<ushort> values, ushort by)
     {
         if (Sse2.IsSupported) return Sse2.MultiplyHigh(values, Vector128.Create(by));
+        if (AdvSimd.Arm64.IsSupported)
+        {
+            var factor = Vector128.Create(by);
+            return AdvSimd.Arm64.UnzipOdd(AdvSimd.MultiplyWideningLower(values.GetLower(), factor.GetLower()).AsUInt16(), AdvSimd.MultiplyWideningUpper(values, factor).AsUInt16());
+        }
         var (low, high) = Vector128.Widen(values);
         return Vector128.Narrow(low * by >> 16, high * by >> 16);
+    }
+
+    /// <summary>Each product divided by 32,768 and rounded. Not for -32,768.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<short> MultiplyHighRounded(Vector128<short> values, short by)
+    {
+        if (Ssse3.IsSupported) return Ssse3.MultiplyHighRoundScale(values, Vector128.Create(by));
+        if (AdvSimd.IsSupported) return AdvSimd.MultiplyRoundedDoublingSaturateHigh(values, Vector128.Create(by));
+        var (low, high) = Vector128.Widen(values);
+        var half = Vector128.Create(1 << 14);
+        return Vector128.Narrow(low * by + half >> 15, high * by + half >> 15);
+    }
+
+    /// <summary>The products of both, added two by two.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<int> SumPairs(Vector128<short> a, Vector128<short> b)
+    {
+        if (Sse2.IsSupported) return Sse2.MultiplyAddAdjacent(a, b);
+        if (AdvSimd.Arm64.IsSupported) return AdvSimd.Arm64.AddPairwise(AdvSimd.MultiplyWideningLower(a.GetLower(), b.GetLower()), AdvSimd.MultiplyWideningUpper(a, b));
+        var (left, right) = (a.AsInt32(), b.AsInt32());
+        return (left << 16 >> 16) * (right << 16 >> 16) + (left >> 16) * (right >> 16);
+    }
+
+    /// <summary>How far apart the first eight bytes of both are, in total.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static int Distance(Vector128<byte> a, Vector128<byte> b)
+    {
+        if (Sse2.IsSupported) return Sse2.SumAbsoluteDifferences(a, b).AsInt32().ToScalar();
+        return Vector128.Sum(Vector128.WidenLower(Vector128.Max(a, b) - Vector128.Min(a, b)));
     }
 
     /// <summary>The first halves of both, taking turns.</summary>

@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 
 namespace Kadr.Codecs;
 
@@ -464,7 +463,7 @@ internal static class Vp8L
             }
         }
         var left = rows[width + x - 1];
-        if (Sse2.IsSupported && mode is 11 or 12 or 13)
+        if (Vector128.IsHardwareAccelerated && mode is 11 or 12 or 13)
         {
             var four = Vector128.CreateScalar(left).AsByte();
             var corner = Vector128.CreateScalar(rows[x - 1]).AsByte();
@@ -475,13 +474,13 @@ internal static class Vp8L
                 if (mode == 11)
                 {
                     // Left plus above minus corner lies as far from the left pixel as the pixel above from the corner.
-                    var fromLeft = Sse2.SumAbsoluteDifferences(above, corner).ToScalar();
-                    var fromAbove = Sse2.SumAbsoluteDifferences(four, corner).ToScalar();
+                    var fromLeft = Lanes.Distance(above, corner);
+                    var fromAbove = Lanes.Distance(four, corner);
                     predicted = fromLeft < fromAbove ? four : above;
                 }
                 else
                 {
-                    var (l, t, c) = (Sse2.UnpackLow(four, default).AsInt16(), Sse2.UnpackLow(above, default).AsInt16(), Sse2.UnpackLow(corner, default).AsInt16());
+                    var (l, t, c) = (Vector128.WidenLower(four).AsInt16(), Vector128.WidenLower(above).AsInt16(), Vector128.WidenLower(corner).AsInt16());
                     if (mode == 12) l += t - c;
                     else
                     {
@@ -489,7 +488,7 @@ internal static class Vp8L
                         var half = l - c;
                         l += half + (half >>> 15) >> 1; // halves round towards zero
                     }
-                    predicted = Sse2.PackUnsignedSaturate(l, l);
+                    predicted = Lanes.Pack(l, l);
                 }
                 four = predicted + Vector128.CreateScalar(rows[width + x]).AsByte();
                 four = four.AsUInt32().WithElement(1, 0u).AsByte();

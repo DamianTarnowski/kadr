@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Kadr.Codecs;
@@ -479,6 +480,8 @@ internal static class Png
             a.AsByte().CopyTo(rest);
             crc = Plain(rest, 0);
         }
+        else if (Crc32.Arm64.IsSupported)
+            for (; data.Length >= 8; data = data[8..]) crc = Crc32.Arm64.ComputeCrc32(crc, BinaryPrimitives.ReadUInt64LittleEndian(data));
         return ~Plain(data, crc);
 
         static uint Plain(ReadOnlySpan<byte> data, uint crc)

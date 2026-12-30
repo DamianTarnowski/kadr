@@ -378,35 +378,22 @@ internal sealed class Jpeg
     {
         var pixels = MemoryMarshal.Cast<byte, int>(row);
         var x = 0;
-        if (Ssse3.IsSupported)
+        if (Vector128.IsHardwareAccelerated)
         {
             // The same equations in 16 bits, less the whole multiples: 1.402 = 1 + 0.402, 1.772 = 2 - 0.228, 0.714 = 1 - 0.286.
             // For every possible sample the rounding comes out exactly as in the loop at the end.
             var (middle, green, half) = (Vector128.Create((short)128), Vector128.Create(CbToGreen & 0xFFFF | CrToGreen + 65_536 << 16).AsInt16(), Vector128.Create(Half));
-            var (toRed, toBlue, opaque) = (Vector128.Create((short)13_172), Vector128.Create((short)-7_471), Vector128.Create((byte)255));
+            var opaque = Vector128.Create((byte)255);
             for (; x + 8 <= pixels.Length; x += 8)
             {
                 var (y, b, r) = (Words(luma, x), Words(cb, x) - middle, Words(cr, x) - middle);
-                var reds = y + r + Ssse3.MultiplyHighRoundScale(r, toRed);
-                var blues = y + b + b + Ssse3.MultiplyHighRoundScale(b, toBlue);
-                var greens = y - r + Sse2.PackSignedSaturate(
-                    Sse2.MultiplyAddAdjacent(Sse2.UnpackLow(b, r), green) + half >> 16, Sse2.MultiplyAddAdjacent(Sse2.UnpackHigh(b, r), green) + half >> 16);
-                var redGreen = Sse2.UnpackLow(Sse2.PackUnsignedSaturate(reds, reds), Sse2.PackUnsignedSaturate(greens, greens)).AsInt16();
-                var blueAlpha = Sse2.UnpackLow(Sse2.PackUnsignedSaturate(blues, blues), opaque).AsInt16();
-                Sse2.UnpackLow(redGreen, blueAlpha).AsInt32().CopyTo(pixels[x..]);
-                Sse2.UnpackHigh(redGreen, blueAlpha).AsInt32().CopyTo(pixels[(x + 4)..]);
-            }
-        }
-        else if (Vector256.IsHardwareAccelerated)
-        {
-            var (zero, full, middle, half) = (Vector256<int>.Zero, Vector256.Create(255), Vector256.Create(128), Vector256.Create(Half));
-            for (; x + 8 <= pixels.Length; x += 8)
-            {
-                var (y, b, r) = (Eight(luma, x), Eight(cb, x) - middle, Eight(cr, x) - middle);
-                var red = Vector256.Min(Vector256.Max(y + (r * CrToRed + half >> 16), zero), full);
-                var green = Vector256.Min(Vector256.Max(y + (b * CbToGreen + r * CrToGreen + half >> 16), zero), full);
-                var blue = Vector256.Min(Vector256.Max(y + (b * CbToBlue + half >> 16), zero), full);
-                (red | green << 8 | blue << 16 | Vector256.Create(255 << 24)).CopyTo(pixels[x..]);
+                var reds = y + r + Lanes.MultiplyHighRounded(r, 13_172);
+                var blues = y + b + b + Lanes.MultiplyHighRounded(b, -7_471);
+                var greens = y - r + Vector128.NarrowWithSaturation(Lanes.SumPairs(Lanes.Low(b, r), green) + half >> 16, Lanes.SumPairs(Lanes.High(b, r), green) + half >> 16);
+                var redGreen = Lanes.Low(Lanes.Pack(reds, reds), Lanes.Pack(greens, greens)).AsInt16();
+                var blueAlpha = Lanes.Low(Lanes.Pack(blues, blues), opaque).AsInt16();
+                Lanes.Low(redGreen, blueAlpha).AsInt32().CopyTo(pixels[x..]);
+                Lanes.High(redGreen, blueAlpha).AsInt32().CopyTo(pixels[(x + 4)..]);
             }
         }
         for (; x < pixels.Length; x++)
@@ -417,12 +404,6 @@ internal sealed class Jpeg
 
         static Vector128<short> Words(ReadOnlySpan<byte> from, int at) =>
             Vector128.WidenLower(Vector128.CreateScalar(BinaryPrimitives.ReadUInt64LittleEndian(from[at..])).AsByte()).AsInt16();
-
-        static Vector256<int> Eight(ReadOnlySpan<byte> from, int at)
-        {
-            var words = Vector128.WidenLower(Vector128.CreateScalar(BinaryPrimitives.ReadUInt64LittleEndian(from[at..])).AsByte());
-            return Vector256.Create(Vector128.WidenLower(words), Vector128.WidenUpper(words)).AsInt32();
-        }
     }
 
     /// <summary>CMYK as Photoshop stores it, which is upside down: 255 means no ink.</summary>
@@ -452,7 +433,7 @@ internal sealed class Jpeg
             var flat = (byte)Clamp((block[0] * table[0] + 4 >> 3) + 128);
             for (var y = 0; y < size; y++) into.Slice(y * stride, size).Fill(flat);
         }
-        else if (size == 8 && Sse2.IsSupported && c.Steps.Length > 0) Quick(block, c.Steps, into, stride);
+        else if (size == 8 && Vector128.IsHardwareAccelerated && c.Steps.Length > 0) Quick(block, c.Steps, into, stride);
         else if (size == 8) Full(block, table, into, stride);
         else Reduced(block, table, into, stride, size);
     }
@@ -498,7 +479,7 @@ internal sealed class Jpeg
         var middle = Vector128.Create((short)128);
         for (var i = 0; i < 8; i += 2)
         {
-            var two = Sse2.PackUnsignedSaturate(Sse2.AddSaturate(r[i], middle), Sse2.AddSaturate(r[i + 1], middle)).AsUInt64();
+            var two = Lanes.Pack(Vector128.AddSaturate(r[i], middle), Vector128.AddSaturate(r[i + 1], middle)).AsUInt64();
             BinaryPrimitives.WriteUInt64LittleEndian(into[(i * stride)..], two.ToScalar());
             BinaryPrimitives.WriteUInt64LittleEndian(into[((i + 1) * stride)..], two.GetElement(1));
         }
@@ -507,9 +488,9 @@ internal sealed class Jpeg
     private static void QuickPass(ref EightShort r, int shift)
     {
         var (left, right) = (default(EightInt), default(EightInt));
-        QuickHalf(Sse2.UnpackLow(r[0], r[4]), Sse2.UnpackLow(r[2], r[6]), Sse2.UnpackLow(r[1], r[3]), Sse2.UnpackLow(r[5], r[7]), shift, ref left);
-        QuickHalf(Sse2.UnpackHigh(r[0], r[4]), Sse2.UnpackHigh(r[2], r[6]), Sse2.UnpackHigh(r[1], r[3]), Sse2.UnpackHigh(r[5], r[7]), shift, ref right);
-        for (var i = 0; i < 8; i++) r[i] = Sse2.PackSignedSaturate(left[i], right[i]);
+        QuickHalf(Lanes.Low(r[0], r[4]), Lanes.Low(r[2], r[6]), Lanes.Low(r[1], r[3]), Lanes.Low(r[5], r[7]), shift, ref left);
+        QuickHalf(Lanes.High(r[0], r[4]), Lanes.High(r[2], r[6]), Lanes.High(r[1], r[3]), Lanes.High(r[5], r[7]), shift, ref right);
+        for (var i = 0; i < 8; i++) r[i] = Vector128.NarrowWithSaturation(left[i], right[i]);
     }
 
     /// <summary>Four columns. The arguments are pairs of rows, value by value: 0 and 4, 2 and 6, 1 and 3, 5 and 7.</summary>
@@ -529,19 +510,19 @@ internal sealed class Jpeg
         (into[2], into[5]) = (even2 + odd2 >> shift, even2 - odd2 >> shift);
         (into[3], into[4]) = (even3 + odd3 >> shift, even3 - odd3 >> shift);
 
-        static Vector128<int> Sum(Vector128<short> pairs, short first, short second) => Sse2.MultiplyAddAdjacent(pairs, Vector128.Create((ushort)first | second << 16).AsInt16());
+        static Vector128<int> Sum(Vector128<short> pairs, short first, short second) => Lanes.SumPairs(pairs, Vector128.Create((ushort)first | second << 16).AsInt16());
     }
 
     private static void Transpose(ref EightShort r)
     {
-        var (a0, a1, a2, a3) = (Sse2.UnpackLow(r[0], r[1]).AsInt32(), Sse2.UnpackHigh(r[0], r[1]).AsInt32(), Sse2.UnpackLow(r[2], r[3]).AsInt32(), Sse2.UnpackHigh(r[2], r[3]).AsInt32());
-        var (a4, a5, a6, a7) = (Sse2.UnpackLow(r[4], r[5]).AsInt32(), Sse2.UnpackHigh(r[4], r[5]).AsInt32(), Sse2.UnpackLow(r[6], r[7]).AsInt32(), Sse2.UnpackHigh(r[6], r[7]).AsInt32());
-        var (b0, b1, b2, b3) = (Sse2.UnpackLow(a0, a2).AsInt64(), Sse2.UnpackHigh(a0, a2).AsInt64(), Sse2.UnpackLow(a1, a3).AsInt64(), Sse2.UnpackHigh(a1, a3).AsInt64());
-        var (b4, b5, b6, b7) = (Sse2.UnpackLow(a4, a6).AsInt64(), Sse2.UnpackHigh(a4, a6).AsInt64(), Sse2.UnpackLow(a5, a7).AsInt64(), Sse2.UnpackHigh(a5, a7).AsInt64());
-        (r[0], r[1]) = (Sse2.UnpackLow(b0, b4).AsInt16(), Sse2.UnpackHigh(b0, b4).AsInt16());
-        (r[2], r[3]) = (Sse2.UnpackLow(b1, b5).AsInt16(), Sse2.UnpackHigh(b1, b5).AsInt16());
-        (r[4], r[5]) = (Sse2.UnpackLow(b2, b6).AsInt16(), Sse2.UnpackHigh(b2, b6).AsInt16());
-        (r[6], r[7]) = (Sse2.UnpackLow(b3, b7).AsInt16(), Sse2.UnpackHigh(b3, b7).AsInt16());
+        var (a0, a1, a2, a3) = (Lanes.Low(r[0], r[1]).AsInt32(), Lanes.High(r[0], r[1]).AsInt32(), Lanes.Low(r[2], r[3]).AsInt32(), Lanes.High(r[2], r[3]).AsInt32());
+        var (a4, a5, a6, a7) = (Lanes.Low(r[4], r[5]).AsInt32(), Lanes.High(r[4], r[5]).AsInt32(), Lanes.Low(r[6], r[7]).AsInt32(), Lanes.High(r[6], r[7]).AsInt32());
+        var (b0, b1, b2, b3) = (Lanes.Low(a0, a2).AsInt64(), Lanes.High(a0, a2).AsInt64(), Lanes.Low(a1, a3).AsInt64(), Lanes.High(a1, a3).AsInt64());
+        var (b4, b5, b6, b7) = (Lanes.Low(a4, a6).AsInt64(), Lanes.High(a4, a6).AsInt64(), Lanes.Low(a5, a7).AsInt64(), Lanes.High(a5, a7).AsInt64());
+        (r[0], r[1]) = (Lanes.Low(b0, b4).AsInt16(), Lanes.High(b0, b4).AsInt16());
+        (r[2], r[3]) = (Lanes.Low(b1, b5).AsInt16(), Lanes.High(b1, b5).AsInt16());
+        (r[4], r[5]) = (Lanes.Low(b2, b6).AsInt16(), Lanes.High(b2, b6).AsInt16());
+        (r[6], r[7]) = (Lanes.Low(b3, b7).AsInt16(), Lanes.High(b3, b7).AsInt16());
     }
 
     [InlineArray(8)]
