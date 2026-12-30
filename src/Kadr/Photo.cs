@@ -16,7 +16,7 @@ public static class Photo
         ct.ThrowIfCancellationRequested();
         limits ??= PhotoLimits.Default;
         limits.Validate();
-        return Check(data, limits, out var header) ?? SkiaEngine.Process(data, header, request, ct);
+        return Check(data, limits, out var header) ?? Engine.Process(data, header, request, ct);
     }
 
     /// <summary>

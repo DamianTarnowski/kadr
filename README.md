@@ -15,6 +15,6 @@ else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}"
 
 Animated files give their first frame. Drawing, text, filters and TIFF are out of scope.
 
-Decoding and encoding currently use [SkiaSharp](https://github.com/mono/SkiaSharp) (MIT).
+The goal is no native dependencies. Header checks, orientation, crop, resize and PNG are managed C# without `unsafe`. The other codecs still come from [SkiaSharp](https://github.com/mono/SkiaSharp) (MIT) and will be replaced one by one.
 
 Status: early development, not published.

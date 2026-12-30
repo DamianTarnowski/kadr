@@ -7,8 +7,8 @@ namespace Kadr.Codecs;
 internal sealed record Pixels(int Width, int Height, byte[] Rgba);
 
 /// <summary>
-/// PNG in managed code without <c>unsafe</c>: a damaged file ends in null, never in memory it should not touch. An experiment, not used by
-/// <see cref="Photo"/>. Colour profiles are not applied; <see cref="HasColourProfile"/> tells when they would matter.
+/// PNG in managed code without <c>unsafe</c>: a damaged file ends in null, never in memory it should not touch. Colour
+/// profiles are not applied; <see cref="HasColourProfile"/> tells when they would matter.
 /// </summary>
 internal static class Png
 {

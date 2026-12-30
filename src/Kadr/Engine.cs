@@ -1,0 +1,108 @@
+using Kadr.Codecs;
+
+namespace Kadr;
+
+/// <summary>Decode, shrink the wanted part, turn the small picture upright, encode. Everything except the codecs is ours.</summary>
+internal static class Engine
+{
+    private const int WebPMaxSide = 16_383;
+
+    public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoHeader header, PhotoRequest request, CancellationToken ct)
+    {
+        var orientation = Exif.Orientation(data, header.Format);
+        var (width, height) = orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
+        var crop = request.Crop ?? new(0, 0, width, height);
+        if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
+            return new PhotoResult.Rejected(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
+        var (part, targetWidth, targetHeight) = Plan(crop, request);
+        if (request.Output == PhotoOutput.WebP && Math.Max(targetWidth, targetHeight) > WebPMaxSide)
+            return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} does not fit in WebP, which ends at {WebPMaxSide} pixels a side.");
+
+        // Twice the target keeps the detail that the final resize needs.
+        var scale = Math.Max(targetWidth / part.Width, targetHeight / part.Height) * 2;
+        var ours = header.Format == PhotoFormat.Png && !Png.HasColourProfile(data);
+        var picture = ours ? Png.Decode(data, header.Pixels) : SkiaCodecs.Decode(data, header, scale);
+        if (picture is null) return new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
+        ct.ThrowIfCancellationRequested();
+
+        var stored = Turn.Back(part, orientation, header.Width, header.Height)
+            .Scale((double)picture.Width / header.Width, (double)picture.Height / header.Height);
+        picture = orientation >= 5 ? Resizer.Resize(picture, stored, targetHeight, targetWidth, ct) : Resizer.Resize(picture, stored, targetWidth, targetHeight, ct);
+        picture = Turn.Upright(picture, orientation);
+        if (request.Output == PhotoOutput.Jpeg) picture = Flatten(picture, request.Background);
+        ct.ThrowIfCancellationRequested();
+
+        var file = request.Output == PhotoOutput.Png ? Png.Encode(picture) : SkiaCodecs.Encode(picture, request.Output, request.Quality);
+        return file is null
+            ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} cannot be saved as {request.Output}.")
+            : new PhotoResult.Done(file, request.Output, targetWidth, targetHeight, header);
+    }
+
+    /// <summary>Which part of the photo is read and how big the result is. Never larger than the part itself.</summary>
+    private static (Area Part, int Width, int Height) Plan(PhotoCrop crop, PhotoRequest request)
+    {
+        if (request.Fit == PhotoFit.Inside)
+        {
+            var scale = Math.Min(1d, Math.Min((request.Width ?? crop.Width) / (double)crop.Width, (request.Height ?? crop.Height) / (double)crop.Height));
+            return (new(crop.X, crop.Y, crop.Width, crop.Height), Side(crop.Width * scale), Side(crop.Height * scale));
+        }
+        double wantedWidth = request.Width!.Value, wantedHeight = request.Height!.Value;
+        var cover = Math.Max(wantedWidth / crop.Width, wantedHeight / crop.Height);
+        var (width, height) = (wantedWidth / cover, wantedHeight / cover);
+        var shrink = Math.Min(1d, cover);
+        return (new(crop.X + (crop.Width - width) / 2, crop.Y + (crop.Height - height) / 2, width, height), Side(width * shrink), Side(height * shrink));
+
+        static int Side(double value) => Math.Max(1, (int)Math.Round(value));
+    }
+
+    private static Pixels Flatten(Pixels picture, PhotoColor background)
+    {
+        var rgba = picture.Rgba;
+        for (var i = 0; i + 3 < rgba.Length; i += 4)
+        {
+            int alpha = rgba[i + 3];
+            if (alpha == 255) continue;
+            rgba[i] = Mix(rgba[i], background.Red, alpha);
+            rgba[i + 1] = Mix(rgba[i + 1], background.Green, alpha);
+            rgba[i + 2] = Mix(rgba[i + 2], background.Blue, alpha);
+            rgba[i + 3] = 255;
+        }
+        return picture;
+
+        static byte Mix(int over, int under, int alpha) => (byte)((over * alpha + under * (255 - alpha) + 127) / 255);
+    }
+}
+
+/// <summary>A rectangle with fractions of a pixel.</summary>
+internal readonly record struct Area(double Left, double Top, double Width, double Height)
+{
+    public Area Scale(double x, double y) => new(Left * x, Top * y, Width * x, Height * y);
+}
+
+/// <summary>The eight EXIF orientations.</summary>
+internal static class Turn
+{
+    /// <summary>Where a part of the upright photo lies in the stored one.</summary>
+    public static Area Back(Area part, int orientation, int storedWidth, int storedHeight)
+    {
+        var (x, y, w, h) = part;
+        var left = orientation switch { 1 or 4 => x, 2 or 3 => storedWidth - x - w, 5 or 6 => y, _ => storedWidth - y - h };
+        var top = orientation switch { 1 or 2 => y, 3 or 4 => storedHeight - y - h, 5 or 8 => x, _ => storedHeight - x - w };
+        return orientation >= 5 ? new(left, top, h, w) : new(left, top, w, h);
+    }
+
+    public static Pixels Upright(Pixels stored, int orientation)
+    {
+        if (orientation == 1) return stored;
+        var (width, height) = orientation >= 5 ? (stored.Height, stored.Width) : (stored.Width, stored.Height);
+        var result = new byte[stored.Rgba.Length];
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var fromX = orientation switch { 4 => x, 2 or 3 => stored.Width - 1 - x, 5 or 6 => y, _ => stored.Width - 1 - y };
+                var fromY = orientation switch { 2 => y, 3 or 4 => stored.Height - 1 - y, 5 or 8 => x, _ => stored.Height - 1 - x };
+                stored.Rgba.AsSpan((fromY * stored.Width + fromX) * 4, 4).CopyTo(result.AsSpan((y * width + x) * 4));
+            }
+        return new(width, height, result);
+    }
+}
