@@ -168,6 +168,20 @@ public sealed class PhotoTests
         Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(file.AsSpan(0, format == PhotoFormat.Gif ? file.Length - 8 : file.Length / 2), Same)));
     }
 
+    [Fact]
+    public void A_jpeg_without_its_end_marker_is_still_a_whole_photo()
+    {
+        foreach (var (width, height) in new[] { (64, 48), (203, 151), (1000, 700) })
+        {
+            var file = Samples.File(PhotoFormat.Jpeg, width, height);
+            Assert.Equal([0xFF, 0xD9], file[^2..]);
+            Assert.Equal(Done(Photo.Process(file, Same)).Bytes, Done(Photo.Process(file.AsSpan(0, file.Length - 2), Same)).Bytes);
+            Done(Photo.Process([.. file, 0, 0, 0], Same)); // some cameras add something after the end
+            foreach (var missing in new[] { 40, file.Length / 20, file.Length / 3 })
+                Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(file.AsSpan(0, file.Length - missing), Same)));
+        }
+    }
+
     [Theory, MemberData(nameof(AllFormats))]
     public void Broken_files_give_a_result_and_never_throw(PhotoFormat format)
     {
