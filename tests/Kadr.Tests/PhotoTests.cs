@@ -37,6 +37,36 @@ public sealed class PhotoTests
     }
 
     [Fact]
+    public void The_kind_of_webp_follows_the_picture()
+    {
+        using var drawing = new SKBitmap(600, 400);
+        using (var canvas = new SKCanvas(drawing))
+        {
+            canvas.Clear(SKColors.White);
+            using var paint = new SKPaint { Color = new(20, 60, 160) };
+            for (var i = 0; i < 60; i++) canvas.DrawRect(i * 37 % 560, i * 53 % 380, 7 + i % 40, 3 + i % 9, paint);
+        }
+        using var photo = Samples.Rough(600, 400);
+        var (drawn, taken) = (Samples.Encode(drawing, SKEncodedImageFormat.Png), Samples.Encode(photo, SKEncodedImageFormat.Png));
+        var request = new PhotoRequest { Output = PhotoOutput.Auto };
+        PhotoResult.Done As(byte[] file, PhotoRequest wanted) => Done(Photo.Process(file, wanted, cancellationToken: TestContext.Current.CancellationToken));
+
+        var exact = As(drawn, request);
+        Assert.Equal((PhotoOutput.WebPLossless, null, "image/webp"), (exact.Output, exact.Quality, exact.ContentType));
+        Assert.Equal(As(drawn, request with { Output = PhotoOutput.WebPLossless }).Bytes, exact.Bytes);
+        var lossy = As(taken, request);
+        Assert.Equal((PhotoOutput.WebP, 80), (lossy.Output, lossy.Quality));
+        Assert.Equal(As(taken, request with { Output = PhotoOutput.WebP }).Bytes, lossy.Bytes);
+
+        // A limit that only one of the two can keep to.
+        Assert.Equal(PhotoOutput.WebPLossless, As(drawn, request with { MaxOutputBytes = exact.Bytes.Length }).Output);
+        Assert.Equal(PhotoOutput.WebP, As(taken, request with { MaxOutputBytes = lossy.Bytes.Length * 3 / 4 }).Output);
+        Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(drawn, request with { MaxOutputBytes = 100 })));
+        foreach (var (width, height) in new[] { (1, 1), (1, 9), (9, 1), (2, 2) })
+            Assert.Equal((width, height), As(drawn, request with { Width = width, Height = height, Fit = PhotoFit.Cover }) is var tiny ? (tiny.Width, tiny.Height) : default);
+    }
+
+    [Fact]
     public void Limits_are_checked_on_the_header_alone()
     {
         // Only the header is real: had anything been decoded, the answer would be Damaged.

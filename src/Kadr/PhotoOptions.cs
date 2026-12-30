@@ -55,6 +55,12 @@ public enum PhotoOutput
 
     /// <summary>Lossless WebP, usually smaller than PNG. The choice for screenshots, drawings and scanned text. Slow for a large photo, so ask for a smaller size as well.</summary>
     WebPLossless,
+
+    /// <summary>
+    /// WebP of the kind that suits the picture: lossless for a screenshot, a drawing or text, where it takes no more than a quarter more room than the lossy one or
+    /// where that would have to lose quality to keep to <see cref="PhotoRequest.MaxOutputBytes"/>, and lossy for everything else. The result tells which it was.
+    /// </summary>
+    Auto,
 }
 
 /// <summary>How the photo meets the requested size. None of the ways enlarges it.</summary>

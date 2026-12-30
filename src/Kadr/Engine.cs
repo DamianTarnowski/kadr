@@ -142,7 +142,7 @@ internal static class Engine
         var (savedWidth, savedHeight) = request.Fit == PhotoFit.Pad ? (request.Width!.Value, request.Height!.Value) : (targetWidth, targetHeight);
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
         if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
-        var maxSide = request.Output switch { PhotoOutput.WebP => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
+        var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(savedWidth, savedHeight) > maxSide)
             return new(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
         var (across, down) = orientation >= 5 ? (targetHeight, targetWidth) : (targetWidth, targetHeight);
@@ -158,6 +158,15 @@ internal static class Engine
         else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
         else Erase(picture);
         ct.ThrowIfCancellationRequested();
+        if (request.Output == PhotoOutput.Auto)
+        {
+            // In a photo hardly any pixels are equal, and lossless files of photos are many times larger. There is no need to try.
+            var output = PhotoOutput.WebP;
+            var (lossy, lowered) = Encode(picture, request with { Output = output }, ct);
+            if (Flat(picture) && WebP.EncodeLossless(picture, ct) is { } exact && !(exact.Length > request.MaxOutputBytes) && (lossy is null || lowered < request.Quality || exact.Length <= lossy.Length * 5L / 4))
+                (lossy, lowered, output) = (exact, null, PhotoOutput.WebPLossless);
+            return Result(lossy, lowered, order with { Request = request with { Output = output } }, header);
+        }
         var (file, quality) = Encode(picture, request, ct);
         return Result(file, quality, order, header);
     }
@@ -221,6 +230,22 @@ internal static class Engine
         return best;
 
         double Step(int quality) => Math.Log(steps(quality) + 1);
+    }
+
+    /// <summary>Whether most pixels are the same as the one to the left or the one above, as in what a computer has drawn.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static bool Flat(Pixels picture)
+    {
+        const double Most = 0.6; // photos stay below a third, screenshots that were made smaller above it
+        var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
+        var (width, same) = (picture.Width, 0L);
+        for (var row = width; row < pixels.Length; row += width)
+        {
+            var line = pixels.Slice(row, width);
+            var over = pixels.Slice(row - width, width);
+            for (var x = 1; x < line.Length; x++) if (line[x] == line[x - 1] || line[x] == over[x]) same++;
+        }
+        return same > Most * (width - 1) * (picture.Height - 1);
     }
 
     /// <summary>The picture in the middle of a larger transparent one.</summary>
