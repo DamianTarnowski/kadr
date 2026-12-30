@@ -13,7 +13,9 @@ The formats were implemented from RFC 6386 and RFC 9649. The tables in
 src/Kadr/Codecs/Vp8Tables.cs come from the source code in RFC 6386, and the
 conversion of colours and the rounding of upsampled chroma in
 src/Kadr/Codecs/Vp8.cs follow libwebp, so that decoded pixels agree with it.
-Both carry this licence:
+The writer in src/Kadr/Codecs/Vp8Writer.cs takes from libwebp the scale of the
+quality setting and the numbers that turn RGB into luma and chroma. Both carry
+this licence:
 
 Copyright (c) 2010, 2011, Google Inc. All rights reserved.
 

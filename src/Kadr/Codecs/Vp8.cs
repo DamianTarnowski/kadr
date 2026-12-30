@@ -18,10 +18,10 @@ internal sealed class Vp8
     private const int Border = 16; // columns on both sides of the planes
     private const int Contexts = 9; // for every macroblock: 4 luma, 2 blue, 2 red, 1 for the averages
 
-    private static ReadOnlySpan<byte> ZigZag => [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
+    internal static ReadOnlySpan<byte> ZigZag => [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 
     // Where the chances for each position start: bands of 3 contexts with 11 numbers. The last one is never used, only looked up.
-    private static ReadOnlySpan<byte> Bands => [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231, 0];
+    internal static ReadOnlySpan<byte> Bands => [0, 33, 66, 99, 198, 132, 165, 198, 198, 198, 198, 198, 198, 198, 198, 231, 0];
 
     private readonly record struct Smoothing(int Level, int Interior, int Variance);
 
@@ -317,20 +317,22 @@ internal sealed class Vp8
         if (!reader.Bit(chances[6])) return !reader.Bit(chances[7]) ? 5 + reader.One(159) : 7 + 2 * reader.One(165) + reader.One(145);
         var high = reader.One(chances[8]);
         var size = 2 * high + reader.One(chances[9 + high]);
-        ReadOnlySpan<byte> digits = size switch
-        {
-            0 => [173, 148, 140],
-            1 => [176, 155, 140, 135],
-            2 => [180, 157, 141, 134, 130],
-            _ => [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129],
-        };
         var value = 0;
-        foreach (var chance in digits) value += value + reader.One(chance);
+        foreach (var chance in Digits(size)) value += value + reader.One(chance);
         return value + 3 + (8 << size);
     }
 
+    /// <summary>The chances of the extra digits of the four largest kinds of coefficients.</summary>
+    internal static ReadOnlySpan<byte> Digits(int size) => size switch
+    {
+        0 => [173, 148, 140],
+        1 => [176, 155, 140, 135],
+        2 => [180, 157, 141, 134, 130],
+        _ => [254, 254, 243, 230, 196, 177, 153, 140, 133, 130, 129],
+    };
+
     /// <summary>The inverse Walsh-Hadamard transform. Each result is the first coefficient of one luma block.</summary>
-    private static void SpreadAverages(ReadOnlySpan<short> averages, Span<short> into)
+    internal static void SpreadAverages(ReadOnlySpan<short> averages, Span<short> into)
     {
         Span<int> middle = stackalloc int[16];
         for (var i = 0; i < 4; i++)
@@ -406,7 +408,7 @@ internal sealed class Vp8
         }
     }
 
-    private static void PredictWhole(Span<byte> plane, int at, int stride, int size, int mode, bool hasAbove, bool hasLeft)
+    internal static void PredictWhole(Span<byte> plane, int at, int stride, int size, int mode, bool hasAbove, bool hasLeft)
     {
         var above = plane.Slice(at - stride, size);
         switch (mode)
@@ -442,7 +444,7 @@ internal sealed class Vp8
     }
 
     /// <summary>One of the ten ways to guess 4×4 pixels from those above and to the left.</summary>
-    private static void PredictSmall(Span<byte> plane, int at, int stride, int mode)
+    internal static void PredictSmall(Span<byte> plane, int at, int stride, int mode)
     {
         // The edge as one line: up the left side (0 to 3), the corner (4), then along the top and beyond it (5 to 12).
         var left = plane[at + 3 * stride - 1] | (uint)plane[at + 2 * stride - 1] << 8 | (uint)plane[at + stride - 1] << 16 | (uint)plane[at - 1] << 24;
@@ -516,7 +518,7 @@ internal sealed class Vp8
     }
 
     /// <summary>Adds the inverse DCT of one block to the prediction.</summary>
-    private static void Correct(ReadOnlySpan<short> block, int kind, Span<byte> plane, int at, int stride)
+    internal static void Correct(ReadOnlySpan<short> block, int kind, Span<byte> plane, int at, int stride)
     {
         Vector128<short> upper, lower; // two rows of four in each
         if (kind == 1) upper = lower = Vector128.Create((short)(block[0] + 4 >> 3));

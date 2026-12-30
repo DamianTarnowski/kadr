@@ -8,7 +8,7 @@ namespace Kadr.Codecs;
 /// <summary>The WebP container (RFC 9649): a lossy or lossless picture, with transparency kept apart for the lossy one, or the first frame of an animation.</summary>
 internal static class WebP
 {
-    private const byte HasProfile = 0x20;
+    private const byte HasProfile = 0x20, HasAlpha = 0x10;
 
     /// <summary>Null for a damaged file and for one with more than <paramref name="maxPixels"/> pixels.</summary>
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = long.MaxValue, CancellationToken ct = default)
@@ -26,6 +26,27 @@ internal static class WebP
 
     /// <summary>A lossless file. Null when a side is longer than the format can hold.</summary>
     public static byte[]? EncodeLossless(Pixels picture, CancellationToken ct = default) => Vp8LWriter.Encode(picture, ct) is { } body ? File(("VP8L", body)) : null;
+
+    /// <summary>A lossy file, with its transparency kept exactly. Null when a side is longer than the format can hold.</summary>
+    public static byte[]? EncodeLossy(Pixels picture, int quality, CancellationToken ct = default)
+    {
+        if (Vp8Writer.Encode(picture, quality, ct) is not { } body) return null;
+        var (width, height, rgba) = picture;
+        var alpha = new uint[width * height];
+        var least = 255u;
+        for (var i = 0; i < alpha.Length; i++)
+        {
+            uint value = rgba[i * 4 + 3];
+            alpha[i] = 0xFF000000 | value << 8;
+            least = Math.Min(least, value);
+        }
+        if (least == 255) return File(("VP8 ", body));
+        var header = new byte[10];
+        header[0] = HasAlpha;
+        (header[4], header[5], header[6]) = ((byte)(width - 1), (byte)(width - 1 >> 8), 0);
+        (header[7], header[8], header[9]) = ((byte)(height - 1), (byte)(height - 1 >> 8), 0);
+        return File(("VP8X", header), ("ALPH", [1, .. Vp8LWriter.Encode(alpha, width, height, colour: false, ct)]), ("VP8 ", body));
+    }
 
     private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks)
     {

@@ -13,14 +13,12 @@ Goal: no native dependencies, and better than ImageSharp at the one thing Kadr d
 | Colours: ICC with tables, mostly print profiles | Skia |
 | JPEG, write (4:2:0, from quality 90 up 4:4:4, fitted Huffman tables) | ours |
 | WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
-| WebP, write, lossless | ours |
-| WebP, write, lossy | Skia |
+| WebP, write (lossy, lossless, transparency) | ours |
 
 ## Order
 
-1. **WebP lossy (VP8), write.** The hardest and least certain. It goes in when files of the same quality are at most 10% larger than those of libwebp.
-2. **ICC profiles with tables,** three and four channels.
-3. Skia leaves `src`. First package on NuGet.
+1. **ICC profiles with tables,** three and four channels.
+2. Skia leaves `src`. First package on NuGet.
 
 ## Agreement with Skia
 
@@ -44,13 +42,28 @@ Milliseconds on one thread, best of several runs. ImageSharp is 3.1.12, the last
 | JPEG 0.4 Mpx, write | see below | 10 / 7 / 12 | 3 / 6 / 2 |
 | JPEG 12 Mpx to JPEG 1920 px | about even | 491 / 513 / – | 150 / 227 / – |
 
-The PNG written by all three: 738 / 768 / 762 KB on Windows. In the WebP rows Kadr still writes through Skia, that is with libwebp, so much of that lead is not ours.
+The PNG written by all three: 738 / 768 / 762 KB on Windows. The two rows that end in WebP were measured while Kadr still wrote it through Skia, and are to be repeated.
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
 Where there is work left: on ARM Skia reads everything faster, progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG and reads lossless WebP faster on an old one, it reads lossy WebP a little faster on both, and resizing takes most of the time of a large JPEG-to-JPEG photo.
 
 Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11.
+
+## Lossy WebP files we write
+
+24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds, the old Xeon.
+
+| Quality | Kadr | ImageSharp | Skia (libwebp) |
+|---|---|---|---|
+| 50 | 786 / 33.16 / 6045 | 810 / 33.16 / 9670 | 830 / 33.23 / 2280 |
+| 75 | 1085 / 35.05 / 4020 | 1130 / 35.04 / 7172 | 1148 / 35.09 / 3130 |
+| 85 | 1645 / 37.64 / 5032 | 1750 / 37.77 / 9044 | 1748 / 37.77 / 3801 |
+| 92 | 2378 / 39.93 / 5417 | 2664 / 40.41 / 8250 | 2637 / 40.35 / 3712 |
+
+At the same dB our files are 4 to 5% smaller than those of Skia, and those of libwebp's own default setting (method 4) as well. At the same SSIM, which weighs structure more than single pixels, they are about 1% larger than the latter. Every file reads back the same in our decoder and in Skia, and transparency is kept exactly.
+
+What could still be better: libwebp is faster, and we do not yet give busy and smooth parts of a picture different steps, which is what helps its SSIM.
 
 ## Lossless WebP files we write
 

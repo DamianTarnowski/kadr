@@ -52,6 +52,88 @@ public sealed class WebPWriterTests
         Same(new(16_384, 1, Fill(16_384, 1, i => (uint)i * 77)), "the longest side");
     }
 
+    [Fact]
+    public void Lossy_files_look_the_same_in_both_decoders()
+    {
+        var random = new Random(5);
+        foreach (var quality in new[] { 1, 40, 80, 100 })
+            foreach (var (width, height) in new[] { (1, 1), (2, 3), (15, 17), (16, 16), (33, 20), (130, 70), (700, 33) })
+            {
+                Agree(new(width, height, Fill(width, height, i => 0xFF000000 | (uint)random.NextInt64(1L << 24))), quality, "noise");
+                Agree(new(width, height, Fill(width, height, i => (i % width / 9 + i / width / 7) % 2 == 0 ? 0xFFFFFFFF : 0xFF000000)), quality, "black and white squares");
+                Agree(new(width, height, Fill(width, height, i => 0xFF000000 | (uint)(i % width * 255 / width) << 16 | (uint)(i / width * 255 / height) << 8 | 90)), quality, "slope");
+                Agree(new(width, height, Fill(width, height, i => 0xFF2040FF)), quality, "one colour");
+            }
+    }
+
+    [Fact]
+    public void Lossy_photos_are_as_small_as_those_of_libwebp()
+    {
+        if (Corpus is null) Assert.Skip("KADR_CORPUS is not set.");
+        var larger = new System.Collections.Concurrent.ConcurrentBag<double>();
+        Parallel.ForEach(Directory.GetFiles(Path.Combine(Corpus, "kodak"), "*.png").Order().Take(8), new() { MaxDegreeOfParallelism = 4 }, path =>
+        {
+            var photo = Png.Decode(File.ReadAllBytes(path))!;
+            using var bitmap = SKBitmap.Decode(path);
+            var theirs = Enumerable.Range(4, 16).Select(q => Samples.Encode(bitmap, SKEncodedImageFormat.Webp, q * 5)).Select(f => (Size: Math.Log(f.Length), Noise: Noise(photo, WebP.Decode(f)!))).ToArray();
+            foreach (var quality in new[] { 50, 75, 90 })
+            {
+                var file = Agree(photo, quality, Path.GetFileName(path));
+                var noise = Noise(photo, WebP.Decode(file)!);
+                // Their size at the same distance from the original, between the two nearest qualities.
+                var next = Math.Max(Array.FindIndex(theirs, t => t.Noise >= noise), 1);
+                var (a, b) = (theirs[next - 1], theirs[next]);
+                larger.Add(Math.Log(file.Length) - (a.Size + (noise - a.Noise) / (b.Noise - a.Noise) * (b.Size - a.Size)));
+            }
+        });
+        Assert.InRange(Math.Exp(larger.Average()), 0.5, 1.0);
+        Assert.InRange(Math.Exp(larger.Max()), 0.5, 1.1);
+    }
+
+    [Fact]
+    public void Lossy_files_keep_transparency_exactly_and_colours_where_they_show()
+    {
+        var random = new Random(9);
+        foreach (var (width, height) in new[] { (1, 1), (17, 5), (64, 48), (200, 131) })
+            foreach (var alpha in new Func<int, uint>[] { _ => 0, i => (uint)(i % width * 255 / width), i => (uint)random.Next(256), i => i % width < width / 2 ? 0u : 255 })
+            {
+                var picture = new Pixels(width, height, Fill(width, height, i => alpha(i) << 24 | 0x4070C0));
+                var before = (byte[])picture.Rgba.Clone();
+                var back = WebP.Decode(Agree(picture, 90, $"{width}×{height}"))!;
+                Assert.Equal(before, picture.Rgba); // what comes in is not touched
+                for (var i = 0; i < before.Length; i += 4)
+                {
+                    Assert.Equal(before[i + 3], back.Rgba[i + 3]);
+                    if (before[i + 3] > 0) for (var c = 0; c < 3; c++) Assert.InRange(back.Rgba[i + c], before[i + c] - 6, before[i + c] + 6);
+                }
+            }
+    }
+
+    [Fact]
+    public void Lossy_sides_beyond_the_format_give_null()
+    {
+        Assert.Null(WebP.EncodeLossy(new(16_384, 1, new byte[16_384 * 4]), 80));
+        Agree(new(16_383, 1, Fill(16_383, 1, i => 0xFF000000 | (uint)i * 77)), 80, "the longest side");
+    }
+
+    private static double Noise(Pixels a, Pixels b)
+    {
+        double sum = 0;
+        for (var i = 0; i < a.Rgba.Length; i++) sum += (a.Rgba[i] - b.Rgba[i]) * (a.Rgba[i] - b.Rgba[i]);
+        return -10 * Math.Log10(sum);
+    }
+
+    private static byte[] Agree(Pixels picture, int quality, string what)
+    {
+        what += $", {picture.Width}×{picture.Height}, quality {quality}";
+        var file = WebP.EncodeLossy(picture, quality)!;
+        var ours = WebP.Decode(file);
+        Assert.True(ours is not null, $"{what}: we refuse our own file");
+        var skia = CorpusTests.BySkia(file).Rgba;
+        for (var i = 0; i < skia.Length; i++) if (skia[i] != ours.Rgba[i] && skia[i | 3] != 0) Assert.Fail($"{what}: Skia reads something else at {i}");
+        return file;
+    }
+
     private static byte[] Fill(int width, int height, Func<int, uint> pixel)
     {
         var rgba = new byte[width * height * 4];

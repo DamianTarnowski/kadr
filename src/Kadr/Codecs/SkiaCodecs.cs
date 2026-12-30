@@ -1,9 +1,8 @@
-using System.Runtime.InteropServices;
 using SkiaSharp;
 
 namespace Kadr.Codecs;
 
-/// <summary>Formats we cannot read or write ourselves yet. The only file that knows about Skia; it goes away when the last codec is ours.</summary>
+/// <summary>Photos with colour profiles we cannot follow yet. The only file that knows about Skia; it goes away when we can.</summary>
 internal static class SkiaCodecs
 {
     /// <summary>
@@ -21,23 +20,6 @@ internal static class SkiaCodecs
         using var srgb = SKColorSpace.CreateSrgb();
         var info = new SKImageInfo(size.Width, size.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul, srgb);
         return codec.GetPixels(info, out var rgba) == SKCodecResult.Success ? new(size.Width, size.Height, rgba) : null;
-    }
-
-    /// <summary>Null when the format cannot hold a picture of this size.</summary>
-    public static byte[]? EncodeWebP(Pixels picture, int quality)
-    {
-        var pin = GCHandle.Alloc(picture.Rgba, GCHandleType.Pinned);
-        try
-        {
-            // No colour space: the pixels are already sRGB and the encoder would add a profile to every thumbnail.
-            using var pixels = new SKPixmap(new(picture.Width, picture.Height, SKColorType.Rgba8888, SKAlphaType.Unpremul), pin.AddrOfPinnedObject());
-            using var file = pixels.Encode(new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossy, quality));
-            return file?.ToArray();
-        }
-        finally
-        {
-            pin.Free();
-        }
     }
 
     private static SKEncodedImageFormat Expected(PhotoFormat format) => format switch

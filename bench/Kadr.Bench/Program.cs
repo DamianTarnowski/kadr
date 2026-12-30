@@ -1,4 +1,4 @@
-// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --lossless | --only TEXT]. Every figure is the best of several runs on one thread.
+// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --lossless | --lossy | --only TEXT]. Every figure is the best of several runs on one thread.
 using System.Diagnostics;
 using Kadr;
 using Kadr.Codecs;
@@ -13,6 +13,7 @@ Configuration.Default.MaxDegreeOfParallelism = 1;
 var corpus = args[0];
 if (args.Contains("--quality")) { Quality(); return; }
 if (args.Contains("--lossless")) { Lossless(); return; }
+if (args.Contains("--lossy")) { Lossy(); return; }
 var only = args.Length > 2 && args[1] == "--only" ? args[2] : "";
 var kodak = Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Take(8).Select(File.ReadAllBytes).ToArray();
 
@@ -82,6 +83,54 @@ void Quality()
             }
             Console.WriteLine($"{quality} {name,-18}{bytes / 1024,5}{noise / photos.Length,8:F2}{time,8:F0}");
         }
+}
+
+// Lossy WebP at the same quality setting. As the encoders do not mean the same by it, the last column tells how much larger a file is than one of libwebp with the same error.
+void Lossy()
+{
+    var photos = Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Select(p => Png.Decode(File.ReadAllBytes(p))!).ToArray();
+    var curves = new (double Size, double Noise)[photos.Length][];
+    Parallel.For(0, photos.Length, i => curves[i] = [.. Enumerable.Range(2, 19).Select(q => BySkia(photos[i], q * 5)).Select(f => (Math.Log(f.Length), Noise(photos[i], f)))]);
+    Console.WriteLine($"{"WebP, 24 photos",-18}{"KB",8}{"dB",8}{"ms",8}{"at the same dB",18}");
+    foreach (var quality in new[] { 50, 75, 85, 92 })
+        foreach (var (name, encode) in new (string, Func<Pixels, byte[]>)[]
+        {
+            ("Kadr", p => WebP.EncodeLossy(p, quality)!),
+            ("ImageSharp", p => { using var image = Image.LoadPixelData<Rgba32>(p.Rgba, p.Width, p.Height); using var to = new MemoryStream(); image.Save(to, new WebpEncoder { FileFormat = WebpFileFormatType.Lossy, Quality = quality }); return to.ToArray(); }),
+            ("Skia (libwebp)", p => BySkia(p, quality)),
+        })
+        {
+            if (args.Contains("--ours") && name != "Kadr") continue;
+            encode(photos[0]);
+            var from = Stopwatch.GetTimestamp();
+            var files = Array.ConvertAll(photos, p => encode(p));
+            var time = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+            double noise = 0, larger = 0;
+            for (var i = 0; i < files.Length; i++)
+            {
+                var own = Noise(photos[i], files[i]);
+                var next = Array.FindIndex(curves[i], c => c.Noise >= own);
+                next = next < 0 ? curves[i].Length - 1 : Math.Max(next, 1);
+                var (a, b) = (curves[i][next - 1], curves[i][next]);
+                noise += own / files.Length;
+                larger += (Math.Log(files[i].Length) - a.Size - (own - a.Noise) / (b.Noise - a.Noise) * (b.Size - a.Size)) / files.Length;
+            }
+            Console.WriteLine($"{quality} {name,-15}{files.Sum(f => (long)f.Length) / 1024,8}{noise,8:F2}{time,8:F0}{(Math.Exp(larger) - 1) * 100,16:+0.0;-0.0} %");
+        }
+
+    static double Noise(Pixels photo, byte[] file)
+    {
+        var back = WebP.Decode(file)!.Rgba;
+        double sum = 0;
+        for (var i = 0; i < back.Length; i++) sum += (back[i] - photo.Rgba[i]) * (back[i] - photo.Rgba[i]);
+        return 10 * Math.Log10(255 * 255 / (sum / (back.Length * 0.75)));
+    }
+
+    static byte[] BySkia(Pixels p, int quality)
+    {
+        using var image = SKImage.FromPixelCopy(new SKImageInfo(p.Width, p.Height, SKColorType.Rgba8888, SKAlphaType.Opaque), p.Rgba);
+        return image.Encode(SKEncodedImageFormat.Webp, quality).ToArray();
+    }
 }
 
 // Lossless files of all encoders: size and time, for photos and for a drawn screen with text.

@@ -58,7 +58,7 @@ internal static class Engine
             PhotoOutput.Png => Png.Encode(picture, ct: ct),
             PhotoOutput.Jpeg => JpegWriter.Encode(picture, request.Quality, fullChroma: request.Quality >= 90, ct),
             PhotoOutput.WebPLossless => WebP.EncodeLossless(picture, ct),
-            _ => SkiaCodecs.EncodeWebP(picture, request.Quality),
+            _ => WebP.EncodeLossy(picture, request.Quality, ct),
         };
         return file is null
             ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} cannot be saved as {request.Output}.")

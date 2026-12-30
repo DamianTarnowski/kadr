@@ -23,13 +23,12 @@ The goal is plain C# with no native dependencies and no `unsafe`.
 |---|---|---|
 | PNG | Kadr | Kadr |
 | JPEG | Kadr | Kadr |
-| WebP, lossless | Kadr | Kadr |
-| WebP, lossy | Kadr | SkiaSharp |
+| WebP, lossy and lossless | Kadr | Kadr |
 | GIF, BMP | Kadr | – |
 | ICC profiles with primaries and curves | Kadr | – |
 | ICC profiles with tables (CMYK and other print profiles) | SkiaSharp | – |
 
-Header checks, orientation, crop and resize are ours too. [SkiaSharp](https://github.com/mono/SkiaSharp) (MIT) fills the gaps until the last codec is replaced. The order of work and all measurements, good and bad, are in [docs/roadmap.md](docs/roadmap.md).
+Header checks, orientation, crop and resize are ours too. [SkiaSharp](https://github.com/mono/SkiaSharp) (MIT) still handles the last row of the table. The order of work and all measurements, good and bad, are in [docs/roadmap.md](docs/roadmap.md).
 
 ## Status
 
