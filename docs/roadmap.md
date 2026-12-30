@@ -17,8 +17,9 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 
 ## Order
 
-1. Speed where others are still ahead, the first photos after a start, and memory: buffers from a pool, large lossless WebP.
-2. Different steps for busy and smooth parts of a lossy WebP.
+1. Fewer copies: a JPEG decoded straight into the resizer, and buffers from a pool. Today every photo is a few new arrays.
+2. Speed where others are still ahead: lossless WebP of screens, and reading on ARM.
+3. Output to a stream, and a choice of what `Cover` keeps when it crops.
 
 ## Agreement with Skia
 
@@ -30,86 +31,110 @@ Colours of a print profile are shown as measured, as browsers do. Black ink on p
 
 ## Speed
 
-Milliseconds on one thread, best of several runs, so after .NET has compiled the code for good. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
+Milliseconds on one thread, best of at least twelve runs, so after .NET has compiled the code for good. The Xeon had much other work, so there it is processor time (`--cpu` in `bench/Kadr.Bench`). ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
 
-| Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux, busy machine | Apple M2, macOS |
+| Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux | Apple M2, macOS |
 |---|---|---|---|
-| JPEG 12 Mpx, read | 54 / 61 / 73 | 146 / 279 / 195 | 53 / 92 / 37 |
-| Progressive JPEG, 8 photos of 0.4 Mpx, read | 36 / 34 / 34 | 84 / 114 / 81 | 31 / 37 / 20 |
-| PNG 12 Mpx, read | 147 / 248 / 149 | 331 / 596 / 303 | 186 / 236 / 160 |
-| PNG, 8 photos of 0.4 Mpx, read | 39 / 49 / 37 | 98 / 105 / 74 | 43 / 49 / 35 |
-| WebP 12 Mpx, read | 210 / 278 / 171 | 468 / 697 / 440 | 188 / 314 / 121 |
-| Lossless WebP, 4 photos of 0.4 Mpx, read | 26 / 44 / 24 | 94 / 133 / 47 | 34 / 48 / 29 |
-| PNG 0.4 Mpx, write | 25 / 109 / 40 | 106 / 193 / 81 | 19 / 79 / 34 |
-| JPEG 12 Mpx to WebP 480 px | 142 / 403 / – (busy) | 442 / 870 / – | 67 / 267 / – |
-| JPEG 12 Mpx to WebP 1920 px | 864 / 1706 / – (busy) | 1252 / 3098 / – | 429 / 1715 / – |
-| CMYK JPEG 12 Mpx with a print profile, read to sRGB | | see below | 613 / – / 769 |
-| JPEG 0.4 Mpx, write | see below | 10 / 7 / 12 | 3 / 6 / 2 |
-| JPEG 12 Mpx to JPEG 1920 px | about even | 491 / 513 / – | 150 / 227 / – |
+| JPEG 12 Mpx, read | 58 / 65 / 78 | 194 / 387 / 265 | 52 / 93 / 37 |
+| Progressive JPEG, 8 photos of 0.4 Mpx, read | 27 / 35 / 34 | 109 / 158 / 109 | 24 / 37 / 20 |
+| PNG 12 Mpx, read | 150 / 249 / 149 | 508 / 694 / 368 | 182 / 236 / 159 |
+| PNG, 8 photos of 0.4 Mpx, read | 39 / 49 / 37 | 99 / 151 / 85 | 43 / 49 / 35 |
+| WebP 12 Mpx, read | 195 / 304 / 164 | 566 / 879 / 487 | 190 / 313 / 121 |
+| Lossless WebP, 4 photos of 0.4 Mpx, read | 25 / 43 / 24 | 82 / 153 / 52 | 34 / 48 / 29 |
+| PNG 0.4 Mpx, write | 26 / 112 / 40 | 152 / 213 / 89 | 19 / 78 / 34 |
+| JPEG 0.4 Mpx, write | 2 / 3 / 6 | 6 / 7 / 12 | 2 / 6 / 2 |
+| JPEG 12 Mpx to WebP 480 px | 54 / 134 / – | 169 / 557 / – | 45 / 274 / – |
+| JPEG 12 Mpx to WebP 1920 px | 305 / 899 / – | 693 / 2262 / – | 257 / 1714 / – |
+| JPEG 12 Mpx to JPEG 1920 px | 98 / 118 / – | 336 / 648 / – | 99 / 228 / – |
+| CMYK JPEG 12 Mpx with a print profile, read to sRGB | | 2189 / – / 2574 | 521 / – / 766 |
 
-The PNG written by all three: 738 / 768 / 762 KB on Windows. For CMYK our time includes writing a PNG, which Skia did not do. On the busy Xeon it was 2822 against 2798. ImageSharp ignores the profile there.
+The PNG written by all three: 738 / 768 / 762 KB on Windows. For CMYK our time includes writing a PNG, which Skia did not do. ImageSharp ignores the profile there.
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
-Where there is work left: on ARM Skia reads everything faster, progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG and reads lossless WebP faster on an old one, it reads lossy WebP a little faster on both, and resizing takes most of the time of a large JPEG-to-JPEG photo.
+Where there is work left: on ARM Skia reads everything faster, on an old processor it reads and writes PNG and reads lossless WebP faster, and it reads lossy WebP a little faster everywhere.
 
-The start is a weak side of plain C#. A service that made 15 thumbnails right after it was started used 8.7 s of processor time on the old Xeon, then about 3.5 s for each further 15; with Skia inside, native from the first moment, it was 2.8 s and about 3.1 s. With `TieredCompilation` turned off the first batch took 3.5 s. A NativeAOT program has no such start.
+The start is a weak side of plain C#: .NET compiles the code while the first photos are made. The hot loops are therefore marked to be compiled for good at once. Processor time for the first 18 photos of 0.4 Mpx turned into JPEG thumbnails, on the old Xeon: 2.3 s in 0.1.0-preview.1, 0.64 s now, and 0.19 s for each further 18. A NativeAOT program has no such start.
+
+How much memory a photo takes, as the highest of the whole process, for 8000×8000 pixels, the default limit:
+
+| | 0.1.0-preview.1 | Now |
+|---|---|---|
+| JPEG to 480 px | 63 MB | 63 MB |
+| Progressive JPEG to 480 px | 256 MB | 266 MB |
+| GIF to 480 px | 381 MB | 379 MB |
+| Progressive CMYK JPEG to 480 px | 584 MB | 606 MB |
+| JPEG to a JPEG in full size | 457 MB | 454 MB |
+| JPEG to a WebP in full size | 1222 MB | 658 MB |
+| The same, turned by EXIF | 1478 MB | 911 MB |
+| JPEG to a lossless WebP in full size | 3586 MB | 935 MB |
 
 Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11 and 390,000 damaged colour profiles with tables on both.
 
 ## Lossy WebP files we write
 
-24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds, the old Xeon.
+24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds on the old Xeon / on the M2.
 
 | Quality | Kadr | ImageSharp | Skia (libwebp) |
 |---|---|---|---|
-| 50 | 786 / 33.15 / 3187 | 810 / 33.16 / 9985 | 830 / 33.23 / 1857 |
-| 75 | 1086 / 35.05 / 3415 | 1130 / 35.04 / 5717 | 1148 / 35.09 / 2935 |
-| 85 | 1642 / 37.60 / 4084 | 1750 / 37.77 / 7256 | 1748 / 37.77 / 3794 |
-| 92 | 2367 / 39.87 / 4325 | 2664 / 40.41 / 10278 | 2637 / 40.35 / 3653 |
+| 50 | 775 / 32.95 / 1250 / 393 | 810 / 33.16 / 7595 / 4303 | 830 / 33.23 / 2234 / 531 |
+| 75 | 1076 / 34.83 / 1620 / 466 | 1130 / 35.04 / 7128 / 4640 | 1148 / 35.09 / 2284 / 634 |
+| 85 | 1644 / 37.47 / 1580 / 629 | 1750 / 37.77 / 6556 / 5239 | 1748 / 37.77 / 2889 / 681 |
+| 92 | 2379 / 39.77 / 2064 / 717 | 2664 / 40.41 / 6415 / 5810 | 2637 / 40.35 / 2522 / 809 |
 
-At the same dB our files are 3.5 to 4.7% smaller than those of Skia, and those of libwebp's own default setting (method 4) as well. At the same SSIM, which weighs structure more than single pixels, they are about 1% larger than the latter. Every file reads back the same in our decoder and in Skia, and transparency is kept exactly.
+The encoders do not mean the same by a quality, so sizes compare only at an equal result. There are two ways to measure it, and they disagree on how much smaller our files are than those of libwebp at its default method 4:
 
-Skia adds some work of its own to libwebp. Called directly, libwebp 1.6.0 took 1.95 s of processor time for the 24 photos at 75, Skia 2.53, Kadr 3.25 and ImageSharp 8.14 (median of three runs, the same machine).
+| Total size against libwebp 1.6.0, method 4 | At the same SSIM | At the same PSNR |
+|---|---|---|
+| 24 Kodak photos, quality 75 | 5.1% smaller | 2.6% smaller |
+| 13 other pictures (the samples of scikit-image), quality 75 | 2.7% smaller | not measured |
+
+SSIM is that of the luminance, in a Gaussian window with a sigma of 1.5; PSNR is over red, green and blue. For every photo the size of libwebp's file is interpolated between the two nearest qualities. At qualities 50, 75, 85 and 92 our file was the smaller one at the same SSIM in 95 of 96 cases.
+
+SSIM, like the eye, notices an error sooner in a sky than in grass. Macroblocks are therefore put into four groups by how busy they are, with smaller steps for the calm ones. This costs PSNR on purpose: 0.1.0-preview.1, without groups, was up to 4.7% smaller than libwebp by PSNR and 1% larger by SSIM. What cannot be seen, under full transparency, has no say in the choice of steps.
+
+Every file reads back the same in our decoder and in Skia, and transparency is kept exactly.
+
+Skia adds some work of its own to libwebp. Called directly, libwebp 1.6.0 took 1.95 s on the old Xeon where Skia took 2.53 (24 photos at 75, processor time, median of three runs), so Kadr is about as fast as libwebp itself.
 
 The format gives half a megabyte to the description of how blocks were guessed. A detailed picture of some forty megapixels or more, saved whole at a high quality, would need more; such a picture is written with whole blocks only, which makes the file 5 to 24% larger.
 
-What could still be better: libwebp is a little faster, and we do not yet give busy and smooth parts of a picture different steps, which is what helps its SSIM.
+What could still be better: the groups are only four and chosen by one measure, and colours follow the luma of their group.
 
 ## Lossless WebP files we write
 
-Total KB and milliseconds, the old Xeon, every file checked to be exact. The screen is a drawn window with text, 1280×800.
+Total KB / milliseconds on the old Xeon / on the M2, every file checked to be exact. The screen is a drawn window with text, 1280×800; sizes are those from the Xeon, as fonts differ between systems.
 
 | | 24 Kodak photos | A screen |
 |---|---|---|
-| Kadr | 11,084 / 11,088 ms | 20.0 / 414 ms |
-| ImageSharp | 11,080 / 19,557 ms | 19.9 / 202 ms |
-| Skia, effort 100 | 11,954 / 3,125 ms | 82.9 / 46 ms |
+| Kadr | 11,044 / 3,265 / 1,008 ms | 19.3 / 463 / 157 ms |
+| ImageSharp | 11,080 / 17,558 / 5,880 ms | 19.9 / 190 / 63 ms |
+| Skia, effort 100 | 11,954 / 3,050 / 999 ms | 82.9 / 46 / 17 ms |
 | libwebp, method 4, quality 75 (its defaults) | 11,071 | 19.9 |
 | libwebp, method 6, quality 100 | 10,941 | 19.0 |
-| Kadr, PNG | 15,457 / 3,076 ms | 98.6 / 41 ms |
+| Kadr, PNG | 15,457 / 3,515 / 483 ms | 98.6 / 42 / 10 ms |
 
-What could still be better: Skia is much faster, ImageSharp is twice as fast on screens, and the slowest setting of libwebp saves another 1 to 5%.
+What could still be better: ImageSharp is more than twice as fast on screens, and the slowest setting of libwebp saves another 1 to 2%.
 
 ## JPEG files we write
 
-24 Kodak photos, 4:2:0, the same quality setting: total KB / distance from the original in dB.
+24 Kodak photos, 4:2:0, the same quality setting: total KB / distance from the original in dB / milliseconds on the old Xeon / on the M2.
 
 | Quality | Kadr | ImageSharp | Skia |
 |---|---|---|---|
-| 60 | 1153 / 32.92 | 1189 / 32.92 | 1157 / 32.91 |
-| 75 | 1541 / 34.54 | 1568 / 34.54 | 1548 / 34.52 |
-| 85 | 2101 / 36.49 | 2125 / 36.49 | 2114 / 36.46 |
-| 92 | 2923 / 38.91 | 2965 / 38.91 | 2947 / 38.86 |
+| 60 | 1153 / 32.92 / 142 / 42 | 1190 / 32.92 / 549 / 153 | 1157 / 32.91 / 263 / 43 |
+| 75 | 1541 / 34.54 / 148 / 44 | 1568 / 34.54 / 229 / 136 | 1548 / 34.52 / 288 / 49 |
+| 85 | 2101 / 36.49 / 148 / 50 | 2125 / 36.49 / 179 / 142 | 2114 / 36.46 / 356 / 57 |
+| 92 | 2923 / 38.91 / 239 / 57 | 2965 / 38.91 / 250 / 151 | 2947 / 38.86 / 351 / 67 |
 
-At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing coefficients by what they cost in bits (trellis quantisation), as MozJPEG does.
+The next gain would be choosing coefficients by what they cost in bits (trellis quantisation), as MozJPEG does.
 
 ## What a hostile file may cost
 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
 - A GIF, BMP or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
-- Highest memory of the whole process for 8000×8000, the default limit: progressive JPEG to 480 px 403 MB, GIF 523 MB, progressive CMYK 533 MB; a JPEG saved as WebP in its full size 820 MB, turned as well 1063 MB, and as lossless WebP 3.6 GB and 171 s of processor time.
+- The most memory for a photo at the default limit is in the table under Speed: about 600 MB for a thumbnail, 935 MB when a photo is saved in its full size.
 - Code tables of a lossless WebP take at most 64 MB.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
 - A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them it can take about a second for the largest photo.
@@ -118,6 +143,5 @@ At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing 
 
 - Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
 - A photo in Display P3, whose numbers grow with light as in sRGB, is converted after the resize, on far fewer pixels. That differs from converting first by 1.4 levels of 255 on average between neighbouring pixels of strong contrast, and neither way is always the closer one to a mix of real light. Profiles with another scale are converted first.
-- Pixel buffers from a pool. Today every photo is a new array.
 - HDR pictures (`cICP` with PQ or HLG) are read as if they were sRGB, as in Skia, and look flat. So is every photo whose colour description is damaged or of a kind we do not know.
 - HEIC photos are refused as an unknown format.

@@ -1,4 +1,5 @@
-// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --lossless | --lossy | --only TEXT | --file PHOTO]. Every figure is the best of several runs on one thread.
+// Kadr against ImageSharp and Skia on the same files. Usage: Kadr.Bench CORPUS [--quality | --lossless | --lossy | --only TEXT | --file PHOTO] [--cpu]. Every figure is the best of several runs on one thread.
+// With --cpu it is the processor time of the whole process, for a machine that has other work too. Windows counts that in steps of 16 ms.
 using System.Diagnostics;
 using Kadr;
 using Kadr.Codecs;
@@ -10,6 +11,7 @@ using SixLabors.ImageSharp.Processing;
 using SkiaSharp;
 
 Configuration.Default.MaxDegreeOfParallelism = 1;
+var cpu = args.Contains("--cpu");
 var corpus = args[0];
 var only = args.Length > 2 && args[1] == "--only" ? args[2] : "";
 if (args.Contains("--quality")) { Quality(); return; }
@@ -84,7 +86,7 @@ void Quality()
             foreach (var photo in photos)
             {
                 byte[] file = [];
-                time += Enumerable.Range(0, 4).Min(_ => { var from = Stopwatch.GetTimestamp(); file = encode(photo); return Stopwatch.GetElapsedTime(from).TotalMilliseconds; });
+                time += Enumerable.Range(0, 4).Min(_ => { var from = Now(); file = encode(photo); return Now() - from; });
                 var back = Kadr.Codecs.Jpeg.Decode(file)!.Rgba;
                 double sum = 0;
                 for (var i = 0; i < back.Length; i++) sum += (back[i] - photo.Rgba[i]) * (back[i] - photo.Rgba[i]);
@@ -111,10 +113,7 @@ void Lossy()
         })
         {
             if (args.Contains("--ours") && name != "Kadr") continue;
-            encode(photos[0]);
-            var from = Stopwatch.GetTimestamp();
-            var files = Array.ConvertAll(photos, p => encode(p));
-            var time = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+            var (files, time) = All(photos, encode);
             double noise = 0, larger = 0;
             for (var i = 0; i < files.Length; i++)
             {
@@ -161,10 +160,7 @@ void Lossless()
         })
         {
             if (args.Contains("--ours") && !name.StartsWith("Kadr WebP")) continue;
-            encode(pictures[0]);
-            var from = Stopwatch.GetTimestamp();
-            var files = Array.ConvertAll(pictures, p => encode(p));
-            var time = Stopwatch.GetElapsedTime(from).TotalMilliseconds;
+            var (files, time) = All(pictures, encode);
             var exact = files.Zip(pictures).All(f => (name.EndsWith("PNG") ? Png.Decode(f.First) : WebP.Decode(f.First))!.Rgba.AsSpan().SequenceEqual(f.Second.Rgba));
             Console.WriteLine($"{name,-22}{files.Sum(f => (long)f.Length) / 1024.0,8:F1}{time,8:F0}{(exact ? "" : "  not lossless!")}");
         }
@@ -225,17 +221,32 @@ static void Thumbnail(byte[] file, int side, SixLabors.ImageSharp.Formats.IImage
 void Row(string name, Action? kadr, Action? imageSharp, Action? skia)
 {
     if (name.Contains(only)) Console.WriteLine($"{name + ", ms",-42}{Time(kadr),10}{Time(imageSharp),12}{Time(skia),10}");
-    static string Time(Action? run) => run is null ? "" : Best(run).ToString("F0");
+    string Time(Action? run) => run is null ? "" : Best(run).ToString("F0");
 }
-static double Best(Action run)
+double Best(Action run)
 {
-    var best = double.MaxValue;
-    var started = Stopwatch.GetTimestamp();
-    for (var i = 0; i < 40 && (i < 4 || Stopwatch.GetElapsedTime(started).TotalSeconds < 1.5); i++)
+    // As many runs as it takes .NET to compile the code for good, for all three alike.
+    var (best, started) = (double.MaxValue, Stopwatch.GetTimestamp());
+    for (var i = 0; i < 60 && (i < 12 || Stopwatch.GetElapsedTime(started).TotalSeconds < 2); i++)
     {
-        var from = Stopwatch.GetTimestamp();
+        var from = Now();
         run();
-        best = Math.Min(best, Stopwatch.GetElapsedTime(from).TotalMilliseconds);
+        best = Math.Min(best, Now() - from);
     }
     return best;
 }
+// The files, and the sum of the shortest times of three.
+(byte[][] Files, double Time) All(Pixels[] pictures, Func<Pixels, byte[]> encode)
+{
+    var (files, times) = (new byte[pictures.Length][], new double[pictures.Length]);
+    times.AsSpan().Fill(double.MaxValue);
+    for (var round = 0; round < 3; round++)
+        for (var i = 0; i < files.Length; i++)
+        {
+            var from = Now();
+            files[i] = encode(pictures[i]);
+            times[i] = Math.Min(times[i], Now() - from);
+        }
+    return (files, times.Sum());
+}
+double Now() => cpu ? Environment.CpuUsage.TotalTime.TotalMilliseconds : Stopwatch.GetElapsedTime(0).TotalMilliseconds;

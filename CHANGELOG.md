@@ -5,9 +5,9 @@
 Faster, with less memory and smaller files. Nothing changes in the API.
 
 - A 12-megapixel JPEG becomes a thumbnail in two thirds of the time. Resizing alone is three times as fast, and a crop of a JPEG computes only the blocks it shows.
-- Lossy WebP gives smooth and busy parts of a picture steps of their own. At the same SSIM files are 4 to 5% smaller than before and than those of libwebp, and they are written a third faster.
-- Lossless WebP takes a quarter of the memory and of the time for the largest photos (0.9 GB instead of 3.6 GB for 64 megapixels), with slightly smaller files.
-- The first photos after a start take about half the processor time they did.
+- Lossy WebP gives calm and busy parts of a picture steps of their own. At the same SSIM the files are about 5% smaller than those of libwebp on the Kodak photos and 3% on another set, where they used to be 1% larger. They are written in little more than half the time.
+- Lossless WebP of photos takes less than half the time, and for the largest ones a quarter of the time and of the memory (0.9 GB instead of 3.6 GB for 64 megapixels). The files are slightly smaller.
+- The first photos after a start take a third to two thirds of the processor time they did, except those with a print profile.
 
 ## 0.1.0-preview.1 (2026-12-30)
 

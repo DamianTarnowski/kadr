@@ -25,20 +25,20 @@ An animated GIF or WebP gives its first frame, an animated PNG the still picture
 
 ## Measured
 
-Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The programs were warm: the first dozen photos after a start take about three times the processor time of later ones, while .NET compiles the code.
+Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The Xeon was busy with other work, so there it is processor time. The programs were warm: the first dozen photos after a start take two to four times as much, while .NET compiles the code.
 
 | | Apple M2 | Xeon E5-2660 v2 (2013) |
 |---|---|---|
-| JPEG 12 Mpx to a WebP of 480 px | **67** / 267 | **442** / 870 |
-| JPEG 12 Mpx to a WebP of 1920 px | **429** / 1715 | **1252** / 3098 |
-| JPEG 12 Mpx to a JPEG of 1920 px | **150** / 227 | **491** / 513 |
-| JPEG 12 Mpx, read | **53** / 92 | **146** / 279 |
-| PNG 0.4 Mpx, write | **19** / 79 | **106** / 193 |
-| JPEG 0.4 Mpx, write | **3** / 6 | 10 / **7** |
+| JPEG 12 Mpx to a WebP of 480 px | **45** / 274 | **169** / 557 |
+| JPEG 12 Mpx to a WebP of 1920 px | **257** / 1714 | **693** / 2262 |
+| JPEG 12 Mpx to a JPEG of 1920 px | **99** / 228 | **336** / 648 |
+| JPEG 12 Mpx, read | **52** / 93 | **194** / 387 |
+| PNG 0.4 Mpx, write | **19** / 78 | **152** / 213 |
+| JPEG 0.4 Mpx, write | **2** / 6 | **6** / 7 |
 
-At equal quality (PSNR) our lossy WebP files are 3.5 to 4.7% smaller than those of libwebp called through SkiaSharp; by SSIM they are about even. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
+At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
 
-It is not first everywhere: Skia, which is native code, reads most formats faster on ARM, and ImageSharp writes lossless WebP of screenshots twice as fast. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
+It is not first everywhere: Skia, which is native code, reads most formats faster on ARM, and ImageSharp writes lossless WebP of screenshots more than twice as fast. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
 
 ## Formats
 
