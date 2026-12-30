@@ -11,8 +11,9 @@ namespace Kadr.Codecs;
 /// JPEG reader written from ITU-T T.81: baseline and progressive, grey, YCbCr, RGB, CMYK and YCCK, any sampling, restart markers. It can decode
 /// straight to 1/2, 1/4 or 1/8 of the size. The inverse transform and the chroma filter round the way the IJG reference does, so the pixels agree.
 /// A photo with part of its data missing gives null; one that lacks only the end marker is whole.
+/// Rows are made when they are asked for. Most photos have all of their data in one place and are read no further than that.
 /// </summary>
-internal sealed class Jpeg
+internal sealed class Jpeg : Rows
 {
     private const int MaxScans = 100; // real files have about ten; every scan of a crafted one costs a pass over the whole picture
 
@@ -25,10 +26,20 @@ internal sealed class Jpeg
     private readonly int[]?[] _quantisation = new int[]?[4];
     private readonly Huffman?[] _dc = new Huffman?[4], _ac = new Huffman?[4];
     private Component[] _components = [];
-    private int _width, _height, _hMax, _vMax, _mcuWide, _mcuHigh, _restart, _size, _endOfBand, _adobe = -1;
+    private int _width, _height, _hMax, _vMax, _mcuWide, _mcuHigh, _restart, _size, _adobe = -1;
     private int _left, _top, _right, _bottom; // the pixels wanted, at the size decoded
-    private bool _progressive, _jfif, _inks;
+    private bool _progressive, _jfif, _inks, _rgb;
     private Area? _part;
+    private CancellationToken _ct;
+
+    private Scan _scan;
+    private int _endOfBand, _untilRestart;
+    private bool _waiting;                             // the scan is read together with the rows
+    private (ulong, int, int, int) _bits;              // and this is where it goes on
+    private int _done, _given;                         // rows of MCUs whose samples have been made, and rows of the picture
+    private bool _damaged;
+    private byte[][] _lines = [];
+    private ushort[] _sums = [];
 
     /// <summary>
     /// Scale is the smallest useful size; the result is the nearest of 1/8, 1/4, 1/2 and 1 that is not below it. With <paramref name="inks"/> a CMYK photo
@@ -41,23 +52,40 @@ internal sealed class Jpeg
     /// The same for one part of the photo, given in its full size. All of the file is read, but only blocks around the part become pixels. They are exactly those
     /// that the whole photo has there; <paramref name="frame"/> says where.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part, out Frame? frame)
     {
-        var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part };
-        var picture = jpeg.Read(file, maxPixels, ct) ? jpeg.Paint(ct) : null;
-        frame = picture is null ? null : new(jpeg._left, jpeg._top, Up(jpeg._width * jpeg._size, 8), Up(jpeg._height * jpeg._size, 8));
+        frame = null;
+        if (Open(file, scale, maxPixels, ct, inks, part) is not { } jpeg || jpeg.Whole(file) is not { } picture || !jpeg.Sound(file)) return null;
+        frame = jpeg.Frame;
         return picture;
     }
 
+    /// <summary>The same row by row. Null for a file that is seen to be damaged before the first row; <see cref="Sound"/> tells about the rest.</summary>
     [MethodImpl(Lanes.Hot)]
-    private bool Read(ReadOnlySpan<byte> file, long maxPixels, CancellationToken ct)
+    public static Jpeg? Open(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part)
+    {
+        var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part, _ct = ct };
+        if (!jpeg.Read(file, maxPixels)) return null;
+        jpeg.Prepare();
+        return jpeg;
+    }
+
+    /// <summary>Where the rows lie in the whole picture.</summary>
+    public Frame Frame => new(_left, _top, Up(_width * _size, 8), Up(_height * _size, 8));
+
+    /// <summary>
+    /// Reads what is left of the file and says whether all of it was in order. To be asked before anything made of the rows is used. No more rows come after that.
+    /// </summary>
+    public bool Sound(ReadOnlySpan<byte> file) => _waiting ? Reach(file, _mcuHigh - 1) : !_damaged;
+
+    [MethodImpl(Lanes.Hot)]
+    private bool Read(ReadOnlySpan<byte> file, long maxPixels)
     {
         if (!file.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8])) return false;
         var scans = 0;
         for (var at = 2; ;)
         {
-            ct.ThrowIfCancellationRequested();
+            _ct.ThrowIfCancellationRequested();
             if (!NextMarker(file, ref at, out var marker)) return Whole(ended: false);
             if (marker == 0xD9) return Whole(ended: true);
             if (marker is 0x01 or (>= 0xD0 and <= 0xD8)) continue;
@@ -72,11 +100,11 @@ internal sealed class Jpeg
                 0xC4 => ReadHuffman(body),
                 0xDB => ReadQuantisation(body),
                 0xDD => ReadRestart(body),
-                0xDA => ++scans <= MaxScans && ReadScan(body, file, ref at, ct),
+                0xDA => ++scans <= MaxScans && ReadScan(body, file, ref at, scans == 1),
                 >= 0xC3 and <= 0xCF => false, // lossless, hierarchical and arithmetic files are not photos anyone uploads
                 _ => true,
             };
-            if (!fine) return false;
+            if (!fine || _waiting) return fine;
             if (marker == 0xE0) _jfif |= body.StartsWith("JFIF"u8);
             if (marker == 0xEE && body.Length >= 12 && body.StartsWith("Adobe"u8)) _adobe = body[11];
         }
@@ -87,13 +115,24 @@ internal sealed class Jpeg
     {
         for (; at + 1 < file.Length; at++)
         {
-            if (file[at] != 0xFF || file[at + 1] is 0 or 0xFF) continue;
+            var next = file[at..^1].IndexOf((byte)0xFF);
+            if (next < 0) break;
+            at += next;
+            if (file[at + 1] is 0 or 0xFF) continue;
             marker = file[at + 1];
             at += 2;
             return true;
         }
         marker = 0;
         return false;
+    }
+
+    /// <summary>Whether nothing but the end comes after the scan that begins here.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static bool IsLast(ReadOnlySpan<byte> file, int at)
+    {
+        while (NextMarker(file, ref at, out var marker)) if (marker is not (0x01 or (>= 0xD0 and <= 0xD8))) return marker == 0xD9;
+        return true;
     }
 
     /// <summary>Without the end marker a progressive photo counts as whole only when every coefficient has arrived in full.</summary>
@@ -132,7 +171,6 @@ internal sealed class Jpeg
             (c.Stride, c.Rows) = (_mcuWide * c.H, _mcuHigh * c.V);
             if ((long)c.Stride * c.Rows * 64 > Array.MaxLength) return false;
             if (progressive) (c.Coefficients, c.Filled) = (new short[c.Stride * c.Rows * 64], new ulong[c.Stride * c.Rows]);
-            c.Samples = new byte[c.Stride * c.Size * c.Rows * c.Size];
             (c.FirstX, c.LastX) = Blocks(_left, _right, c.H * c.Size, _hMax * _size, c.Size);
             (c.FirstY, c.LastY) = Blocks(_top, _bottom, c.V * c.Size, _vMax * _size, c.Size);
         }
@@ -195,7 +233,7 @@ internal sealed class Jpeg
     }
 
     [MethodImpl(Lanes.Hot)]
-    private bool ReadScan(ReadOnlySpan<byte> body, ReadOnlySpan<byte> file, ref int at, CancellationToken ct)
+    private bool ReadScan(ReadOnlySpan<byte> body, ReadOnlySpan<byte> file, ref int at, bool isFirst)
     {
         if (body.IsEmpty || _components.Length == 0) return false;
         int count = body[0];
@@ -229,37 +267,49 @@ internal sealed class Jpeg
         }
         if (count > 1 && blocks > 10) return false;
 
+        _scan = new(scan, first, last, before, shift);
+        (_endOfBand, _untilRestart) = (0, _restart);
         var bits = new Bits(file, at);
-        _endOfBand = 0;
-        var left = _restart;
-        Span<short> block = stackalloc short[64];
-        var only = scan[0];
-        var (wide, high) = count == 1 ? (only.BlocksWide, only.BlocksHigh) : (_mcuWide, _mcuHigh);
-        for (var y = 0; y < high; y++)
+        _waiting = !_progressive && isFirst && count == _components.Length && IsLast(file, at);
+        if (_waiting)
         {
-            ct.ThrowIfCancellationRequested();
-            for (var x = 0; x < wide; x++)
-            {
-                if (_restart > 0 && left-- == 0)
-                {
-                    if (!bits.Restart()) return false;
-                    foreach (var c in scan) c.Previous = 0;
-                    (_endOfBand, left) = (0, _restart - 1);
-                }
-                if (count == 1)
-                {
-                    if (!ReadBlock(ref bits, only, x, y, first, last, before, shift, block)) return false;
-                    continue;
-                }
-                foreach (var c in scan)
-                    for (var v = 0; v < c.V; v++)
-                        for (var h = 0; h < c.H; h++)
-                            if (!ReadBlock(ref bits, c, x * c.H + h, y * c.V + v, first, last, before, shift, block)) return false;
-            }
-            if (bits.Exhausted) return false;
+            _bits = bits.State;
+            return true;
         }
+        if (!_progressive) foreach (var c in scan) if (c.Samples.Length == 0) c.Keep(c.Rows);
+        for (var y = 0; y < (count == 1 ? scan[0].BlocksHigh : _mcuHigh); y++) if (!ReadRow(ref bits, y)) return false;
         at = bits.Position;
         return true;
+    }
+
+    /// <summary>One row of MCUs, or of blocks when the scan has only one component.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private bool ReadRow(ref Bits bits, int y)
+    {
+        _ct.ThrowIfCancellationRequested();
+        var (scan, first, last, before, shift) = _scan;
+        Span<short> block = stackalloc short[64];
+        var only = scan[0];
+        var wide = scan.Length == 1 ? only.BlocksWide : _mcuWide;
+        for (var x = 0; x < wide; x++)
+        {
+            if (_restart > 0 && _untilRestart-- == 0)
+            {
+                if (!bits.Restart()) return false;
+                foreach (var c in scan) c.Previous = 0;
+                (_endOfBand, _untilRestart) = (0, _restart - 1);
+            }
+            if (scan.Length == 1)
+            {
+                if (!ReadBlock(ref bits, only, x, y, first, last, before, shift, block)) return false;
+                continue;
+            }
+            foreach (var c in scan)
+                for (var v = 0; v < c.V; v++)
+                    for (var h = 0; h < c.H; h++)
+                        if (!ReadBlock(ref bits, c, x * c.H + h, y * c.V + v, first, last, before, shift, block)) return false;
+        }
+        return !bits.Exhausted;
     }
 
     [MethodImpl(Lanes.Hot)]
@@ -269,7 +319,7 @@ internal sealed class Jpeg
         {
             var end = bits.Block(c, block);
             if (end < 0) return false;
-            if (x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY) Transform(block, c, end, c.Samples.AsSpan((y * c.Stride * c.Size + x) * c.Size), c.Stride * c.Size, c.Size);
+            if (x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY) Transform(block, c, end, c.Place(x, y), c.Stride * c.Size, c.Size);
             block.Clear();
             return true;
         }
@@ -294,68 +344,83 @@ internal sealed class Jpeg
         return true;
     }
 
-    [MethodImpl(Lanes.Hot)]
-    private Pixels Paint(CancellationToken ct)
+    private void Prepare()
     {
-        if (_progressive)
-            foreach (var c in _components)
-            {
-                for (var y = c.FirstY; y < c.BlocksHigh && y <= c.LastY; y++)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    for (var x = c.FirstX; x < c.BlocksWide && x <= c.LastX; x++)
-                    {
-                        ReadOnlySpan<short> block = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
-                        var end = c.Filled[y * c.Stride + x] == 0 ? 0 : 63;
-                        Transform(block, c, end, c.Samples.AsSpan((y * c.Stride * c.Size + x) * c.Size), c.Stride * c.Size, c.Size);
-                    }
-                }
-                c.Coefficients = [];
-            }
+        (Width, Height) = (_right - _left, _bottom - _top);
+        // A blend of neighbours reaches into the row of MCUs before or after its own, never both, so two of them are enough at any time.
+        foreach (var c in _components) if (c.Samples.Length == 0) c.Keep(Math.Min(2, _mcuHigh) * c.V);
+        _lines = new byte[_components.Length][];
+        for (var i = 0; i < _lines.Length; i++) _lines[i] = new byte[Up(_width * _size, 8) + 16];
+        _sums = new ushort[Up(_width * _size, 8) + 2];
+        _rgb = _components.Length == 3 && (_adobe == 0 || (_adobe < 0 && !_jfif && _components is [{ Id: 'R' }, { Id: 'G' }, { Id: 'B' }]));
+    }
 
-        var (width, height) = (Up(_width * _size, 8), Up(_height * _size, 8));
-        var (wanted, first) = (_right - _left, _left);
-        var rgba = GC.AllocateUninitializedArray<byte>(wanted * (_bottom - _top) * 4);
-        var lines = new byte[_components.Length][];
-        for (var i = 0; i < lines.Length; i++) lines[i] = new byte[width + 16];
-        var sums = new ushort[width + 2];
-        var rgb = _components.Length == 3 && (_adobe == 0 || (_adobe < 0 && !_jfif && _components is [{ Id: 'R' }, { Id: 'G' }, { Id: 'B' }]));
-        for (var y = _top; y < _bottom; y++)
+    /// <summary>Makes the samples down to this row of MCUs.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private bool Reach(ReadOnlySpan<byte> file, int row)
+    {
+        for (; _done <= row && !_damaged; _done++)
         {
-            for (var i = 0; i < lines.Length; i++) Enlarge(_components[i], y, width, height, lines[i], sums);
-            var row = rgba.AsSpan((y - _top) * wanted * 4, wanted * 4);
-            ReadOnlySpan<byte> one = Line(0), two = Line(1), three = Line(2), four = Line(3);
-            switch (_components.Length)
+            if (_waiting || _progressive) foreach (var c in _components) c.Above = (_done & ~1) * c.V;
+            if (_waiting)
             {
-                case 1: Grey(one, row); break;
-                case 3 when rgb: Interleave(one, two, three, row); break;
-                case 3: ToRgb(one, two, three, row); break;
-                default: Ink(one, two, three, four, _adobe == 2, _inks, row); break;
+                var bits = new Bits(file, _bits);
+                _damaged = !ReadRow(ref bits, _done);
+                _bits = bits.State;
             }
+            else if (_progressive) foreach (var c in _components) Unpack(c, _done);
         }
-        return new(wanted, _bottom - _top, rgba);
+        return !_damaged;
+    }
 
-        ReadOnlySpan<byte> Line(int i) => i < lines.Length ? lines[i].AsSpan(first) : default;
+    [MethodImpl(Lanes.Hot)]
+    private void Unpack(Component c, int row)
+    {
+        _ct.ThrowIfCancellationRequested();
+        for (var y = Math.Max(row * c.V, c.FirstY); y < (row + 1) * c.V && y < c.BlocksHigh && y <= c.LastY; y++)
+            for (var x = c.FirstX; x < c.BlocksWide && x <= c.LastX; x++)
+            {
+                ReadOnlySpan<short> stored = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
+                Transform(stored, c, c.Filled[y * c.Stride + x] == 0 ? 0 : 63, c.Place(x, y), c.Stride * c.Size, c.Size);
+            }
+    }
+
+    [MethodImpl(Lanes.Hot)]
+    public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
+    {
+        var y = _top + _given;
+        if (!Reach(file, Math.Min((y + 1) / (_vMax * _size), _mcuHigh - 1))) return false;
+        for (var i = 0; i < _lines.Length; i++) Enlarge(_components[i], y, Up(_width * _size, 8), _lines[i], _sums);
+        ReadOnlySpan<byte> one = Line(0), two = Line(1), three = Line(2), four = Line(3);
+        switch (_components.Length)
+        {
+            case 1: Grey(one, row); break;
+            case 3 when _rgb: Interleave(one, two, three, row); break;
+            case 3: ToRgb(one, two, three, row); break;
+            default: Ink(one, two, three, four, _adobe == 2, _inks, row); break;
+        }
+        if (++_given == Height) foreach (var c in _components) (c.Coefficients, c.Filled) = ([], []); // whoever asks for rows has much left to do with them
+        return true;
+
+        ReadOnlySpan<byte> Line(int i) => i < _lines.Length ? _lines[i].AsSpan(_left) : default;
     }
 
     /// <summary>One row of a component at full width. Half-size chroma gets the usual 3:1 blend with its neighbours.</summary>
     [MethodImpl(Lanes.Hot)]
-    private void Enlarge(Component c, int y, int width, int height, Span<byte> into, Span<ushort> sums)
+    private void Enlarge(Component c, int y, int width, Span<byte> into, Span<ushort> sums)
     {
-        var stride = c.Stride * c.Size;
         var (ownWidth, ownHeight) = (Up(_width * c.H * c.Size, _hMax * 8), Up(_height * c.V * c.Size, _vMax * 8));
         var (timesX, timesY) = (Ratio(_hMax * _size, c.H * c.Size), Ratio(_vMax * _size, c.V * c.Size));
-        var plane = c.Samples;
         if (timesX > 2 || timesY > 2 || timesX == 0 || timesY == 0)
         {
             // Rare samplings are repeated. The sampling says which sample belongs to a pixel, not the sizes, which are rounded up.
             var (ownX, fullX, ownY, fullY) = (c.H * c.Size, _hMax * _size, c.V * c.Size, _vMax * _size);
-            var line = plane.AsSpan(Math.Min(y * ownY / fullY, ownHeight - 1) * stride, ownWidth);
+            var line = c.Line(Math.Min(y * ownY / fullY, ownHeight - 1))[..ownWidth];
             for (var x = 0; x < width; x++) into[x] = line[Math.Min(x * ownX / fullX, ownWidth - 1)];
             return;
         }
         var at = y / timesY;
-        var near = plane.AsSpan(at * stride, ownWidth);
+        var near = c.Line(at)[..ownWidth];
         if (timesY == 1)
         {
             if (timesX == 1) near.CopyTo(into);
@@ -367,7 +432,7 @@ internal sealed class Jpeg
             }
             return;
         }
-        var far = plane.AsSpan(Math.Clamp((y & 1) == 0 ? at - 1 : at + 1, 0, ownHeight - 1) * stride, ownWidth);
+        var far = c.Line(Math.Clamp((y & 1) == 0 ? at - 1 : at + 1, 0, ownHeight - 1))[..ownWidth];
         if (timesX == 1)
         {
             var round = (y & 1) == 0 ? 1 : 2;
@@ -680,6 +745,9 @@ internal sealed class Jpeg
         return waves;
     }
 
+    /// <summary>The components that take turns, the frequencies, and the bits of them that came before and are still to come.</summary>
+    private readonly record struct Scan(Component[] Components, int First, int Last, int Before, int Shift);
+
     private sealed class Component
     {
         public int Id, H, V, Quantisation, Size, BlocksWide, BlocksHigh, Stride, Rows, Previous;
@@ -689,7 +757,17 @@ internal sealed class Jpeg
         public short[] Steps = [];
         public short[] Coefficients = [];
         public ulong[] Filled = []; // for every block of a progressive file, which frequencies above the average have arrived, in the order of the zigzag
-        public byte[] Samples = [];
+        public byte[] Samples = []; // either all of them or two rows of MCUs, the odd one below the even one, whichever comes first in the photo
+        public int Above;           // how many rows of blocks are missing above those that are being made
+        private int _lines;
+
+        public void Keep(int rows) => (Samples, _lines) = (new byte[Stride * Size * rows * Size], rows * Size);
+
+        /// <summary>Where the pixels of a block go.</summary>
+        public Span<byte> Place(int x, int y) => Samples.AsSpan(((y - Above) * Stride * Size + x) * Size);
+
+        /// <summary>One line of samples.</summary>
+        public ReadOnlySpan<byte> Line(int y) => Samples.AsSpan(y % _lines * Stride * Size, Stride * Size);
 
         /// <summary>For every coefficient, how many low bits have not arrived yet; -1 when nothing has.</summary>
         public readonly sbyte[] Missing = [.. Enumerable.Repeat((sbyte)-1, 64)];
@@ -755,6 +833,11 @@ internal sealed class Jpeg
         private readonly ReadOnlySpan<byte> _data = data;
         private ulong _bits;
         private int _count, _made;
+
+        /// <summary>Goes on where another one has stopped.</summary>
+        public Bits(ReadOnlySpan<byte> data, (ulong Bits, int Count, int Made, int At) state) : this(data, state.At) => (_bits, _count, _made) = (state.Bits, state.Count, state.Made);
+
+        public readonly (ulong, int, int, int) State => (_bits, _count, _made, Position);
 
         public int Position { get; private set; } = at;
 

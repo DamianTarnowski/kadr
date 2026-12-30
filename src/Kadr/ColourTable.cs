@@ -146,9 +146,9 @@ internal sealed class ColourTable : Colour
         return last is null ? new(places, steps, grid, end, matrix, null, lab) : new(places, steps, grid, curves, matrix, end, lab);
     }
 
-    public override void Apply(Pixels picture, CancellationToken ct = default)
+    public override void Convert(Span<byte> rgba, CancellationToken ct = default)
     {
-        var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
+        var pixels = MemoryMarshal.Cast<byte, uint>(rgba);
         ReadOnlySpan<Place> first = _places[0], second = _places[1], third = _places[2], fourth = Ink ? _places[3] : default;
         var (seen, answer) = (0u, 0u);
         for (var i = 0; i < pixels.Length; i++)

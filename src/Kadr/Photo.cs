@@ -17,7 +17,7 @@ public static class Photo
         cancellationToken.ThrowIfCancellationRequested();
         limits ??= PhotoLimits.Default;
         limits.Validate();
-        return Check(data, limits, out var header) ?? CheckFrame(request, limits) ?? Engine.Process(data, header, request, cancellationToken);
+        return Check(data, limits, out var header) ?? CheckFrame(request, limits) ?? Engine.Process(data, header, [request], cancellationToken)[0];
     }
 
     /// <summary>

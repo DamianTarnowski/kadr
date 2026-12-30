@@ -22,13 +22,10 @@ internal static class Resizer
     [MethodImpl(Lanes.Hot)]
     public static Pixels Resize(Pixels source, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame = default)
     {
-        var (left, top) = (part.Left - frame.Left, part.Top - frame.Top);
-        if (part.Width == width && part.Height == height && left == Math.Floor(left) && top == Math.Floor(top)
-            && left >= 0 && top >= 0 && left + width <= source.Width && top + height <= source.Height)
-            return Copy(source, (int)left, (int)top, width, height);
+        if (Plain(source.Width, source.Height, part, width, height, frame) is var (left, top)) return Copy(source, left, top, width, height);
         var across = new Weights(part.Left, part.Width, width, frame.Left, source.Width, right);
         var down = new Weights(part.Top, part.Height, height, frame.Top, source.Height, bottom);
-        if (across.Tame && down.Tame && source.Width >= 8 && Solid(source, across, down, width, height, ct) is { } solid) return solid;
+        if (across.Tame && down.Tame && source.Width >= 8 && new Solid(source, null, source.Width, across, down, width, height, ct).Whole(default) is { } solid) return solid;
         // Rows are kept only as long as the filter needs them.
         var kept = new Vector4[down.Most][];
         var keptRow = new int[down.Most];
@@ -56,30 +53,100 @@ internal static class Resizer
         return new(width, height, result);
     }
 
+    /// <summary>
+    /// The same row by row, with only as many rows of the source in memory as the filter needs. The source has no transparency. Null when the file is damaged.
+    /// </summary>
+    [MethodImpl(Lanes.Hot)]
+    public static Rows? Resize(Rows source, ReadOnlySpan<byte> file, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame)
+    {
+        if (Plain(source.Width, source.Height, part, width, height, frame) is var (left, top))
+            return width == source.Width && height == source.Height ? source : new Piece(source, left, top, width, height);
+        var across = new Weights(part.Left, part.Width, width, frame.Left, source.Width, right);
+        var down = new Weights(part.Top, part.Height, height, frame.Top, source.Height, bottom);
+        if (across.Tame && down.Tame && source.Width >= 8) return new Solid(null, source, source.Width, across, down, width, height, ct);
+        return source.Whole(file) is { } whole ? new Kept(Resize(whole, part, right, bottom, width, height, ct, frame)) : null;
+    }
+
+    /// <summary>Where the part begins, when all it takes is to copy its pixels.</summary>
+    private static (int Left, int Top)? Plain(int sourceWidth, int sourceHeight, Area part, int width, int height, Frame frame)
+    {
+        var (left, top) = (part.Left - frame.Left, part.Top - frame.Top);
+        return part.Width == width && part.Height == height && left == Math.Floor(left) && top == Math.Floor(top)
+            && left >= 0 && top >= 0 && left + width <= sourceWidth && top + height <= sourceHeight ? ((int)left, (int)top) : null;
+    }
+
+    /// <summary>A part of a picture in its own size.</summary>
+    private sealed class Piece : Rows
+    {
+        private readonly Rows _source;
+        private readonly byte[] _line;
+        private readonly int _left;
+        private int _above;
+
+        public Piece(Rows source, int left, int top, int width, int height) =>
+            (_source, _line, _left, _above, Width, Height) = (source, new byte[source.Width * 4], left, top, width, height);
+
+        public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
+        {
+            for (; _above >= 0; _above--) if (!_source.Next(file, _line)) return false;
+            _above = 0;
+            _line.AsSpan(_left * 4, Width * 4).CopyTo(row);
+            return true;
+        }
+    }
+
     private const int Fraction = 7; // bits behind the point between the two passes of the faster way
 
     /// <summary>
-    /// The same for a picture without transparency: first the columns, which leaves fewer rows for the second pass. Between the passes a value is kept less 128
-    /// and with <see cref="Fraction"/> more bits, so that it fits 16. That and weights of 15 bits stay well within one level of the exact sum. Null when something turns out to be transparent.
+    /// The faster way, for a picture without transparency: first the columns, which leaves fewer rows for the second pass. Between the passes a value is kept less 128
+    /// and with <see cref="Fraction"/> more bits, so that it fits 16. That and weights of 15 bits stay well within one level of the exact sum. The source is there
+    /// already, and then there are no more rows as soon as something turns out to be transparent, or it comes row by row.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
-    private static Pixels? Solid(Pixels source, Weights across, Weights down, int width, int height, CancellationToken ct)
+    private sealed class Solid : Rows
     {
-        var from = Math.Min(across.Lowest, source.Width - 8);
-        var columns = Math.Max(across.Highest + 1 - from, 8);
-        var line = new short[(columns + 3) * 4]; // the pairs and fours of the second pass may reach over the end, with weights of zero
-        var result = GC.AllocateUninitializedArray<byte>(width * height * 4);
-        for (int y = 0, seen = down.Lowest; y < height; y++)
+        private readonly Rows? _source;
+        private readonly Weights _across, _down;
+        private readonly CancellationToken _ct;
+        private readonly byte[] _rows; // of the source, beginning with number _start
+        private readonly short[] _line;
+        private readonly int _stride, _from, _columns;
+        private int _start, _seen, _y;
+
+        public Solid(Pixels? whole, Rows? source, int sourceWidth, Weights across, Weights down, int width, int height, CancellationToken ct)
         {
-            ct.ThrowIfCancellationRequested();
-            var (first, pairs) = down.Pairs(y);
-            // Just before they are used, so that they come from memory only once.
-            for (var last = Math.Min(first + pairs.Length * 2 - 1, down.Highest); seen <= last; seen++)
-                if (!Opaque(source.Rgba.AsSpan((seen * source.Width + across.Lowest) * 4, (across.Highest + 1 - across.Lowest) * 4))) return null; // without the spare columns
-            Downwards(source.Rgba.AsSpan(first * source.Width * 4), source.Width * 4, from * 4, pairs, down.Bits, line.AsSpan(0, columns * 4));
-            Sideways(line, from, across, MemoryMarshal.Cast<byte, uint>(result.AsSpan(y * width * 4, width * 4)));
+            (_source, _across, _down, _ct, Width, Height, _stride) = (source, across, down, ct, width, height, sourceWidth * 4);
+            _from = Math.Min(across.Lowest, sourceWidth - 8);
+            _columns = Math.Max(across.Highest + 1 - _from, 8);
+            _line = new short[(_columns + 3) * 4]; // the pairs and fours of the second pass may reach over the end, with weights of zero
+            // With some room to spare the rows have to be moved up only now and then.
+            _rows = whole?.Rgba ?? new byte[(down.Most * 2 + 8) * _stride];
+            _seen = whole is null ? 0 : down.Lowest;
         }
-        return new(width, height, result);
+
+        [MethodImpl(Lanes.Hot)]
+        public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
+        {
+            _ct.ThrowIfCancellationRequested();
+            var (first, pairs) = _down.Pairs(_y++);
+            // Just before they are used, so that they come from memory only once.
+            for (var last = Math.Min(first + pairs.Length * 2 - 1, _down.Highest); _seen <= last; _seen++)
+                if (!(_source is null ? Opaque(_rows.AsSpan(_seen * _stride + _across.Lowest * 4, (_across.Highest + 1 - _across.Lowest) * 4)) : Take(_source, file, first))) return false; // without the spare columns
+            Downwards(_rows.AsSpan((first - _start) * _stride), _stride, _from * 4, pairs, _down.Bits, _line.AsSpan(0, _columns * 4));
+            Sideways(_line, _from, _across, MemoryMarshal.Cast<byte, uint>(row));
+            return true;
+        }
+
+        /// <summary>One more row of the source, in place of those before <paramref name="first"/> when there is no other.</summary>
+        private bool Take(Rows source, ReadOnlySpan<byte> file, int first)
+        {
+            if ((_seen - _start + 1) * _stride > _rows.Length)
+            {
+                var start = Math.Min(first, _seen);
+                _rows.AsSpan((start - _start) * _stride, (_seen - start) * _stride).CopyTo(_rows);
+                _start = start;
+            }
+            return source.Next(file, _rows.AsSpan((_seen - _start) * _stride, _stride));
+        }
     }
 
     [MethodImpl(Lanes.Hot)]

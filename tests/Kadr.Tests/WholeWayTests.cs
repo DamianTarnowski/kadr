@@ -98,6 +98,86 @@ public sealed class WholeWayTests
             Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken)).Reason);
     }
 
+    /// <summary>
+    /// A JPEG with one scan is read while the result is written. When anything but the end follows, all of it is read first. Nobody may see the difference.
+    /// </summary>
+    [Theory, InlineData(SKJpegEncoderDownsample.Downsample420), InlineData(SKJpegEncoderDownsample.Downsample422), InlineData(SKJpegEncoderDownsample.Downsample444)]
+    public void A_jpeg_read_row_by_row_gives_the_same_file_as_one_read_at_once(SKJpegEncoderDownsample sampling)
+    {
+        var file = Rough(211, 157, sampling);
+        var scan = file.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xDA]);
+        byte[] comment = [.. file.AsSpan(..^2), 0xFF, 0xFE, 0, 2, 0xFF, 0xD9], twice = [.. file.AsSpan(..^2), .. file.AsSpan(scan)];
+        foreach (var orientation in new ushort[] { 1, 3, 6 })
+            foreach (var output in Enum.GetValues<PhotoOutput>())
+                foreach (var request in new PhotoRequest[] { new(), new() { Width = 90 }, new() { Width = 20 }, new() { Width = 3 }, new() { Crop = new(33, 41, 77, 60) }, new() { Crop = new(33, 41, 77, 60), Width = 50, Height = 50, Fit = PhotoFit.Cover } })
+                {
+                    var expected = Make(comment);
+                    Assert.Equal(expected, Make(file));
+                    Assert.Equal(expected, Make(twice));
+
+                    byte[] Make(byte[] jpeg) => Done(Photo.Process(Samples.WithExif(jpeg, orientation), request with { Output = output }, cancellationToken: TestContext.Current.CancellationToken));
+                }
+    }
+
+    /// <summary>By the time the damage is found the first rows have been saved already.</summary>
+    [Fact]
+    public void A_jpeg_damaged_near_its_end_gives_no_photo()
+    {
+        var file = Rough(400, 300, SKJpegEncoderDownsample.Downsample420);
+        var scan = file.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xDA]);
+        List<byte[]> broken = [file[..^40], file[..^(file.Length / 3)], [.. file.AsSpan(..^2), .. file.AsSpan(scan..^500)], [.. file.AsSpan(..^2), 0xFF, 0xDB, 0, 3, 0, 0xFF, 0xD9]];
+        foreach (var back in new[] { 60, 700, file.Length / 2 })
+        {
+            var marker = (byte[])file.Clone(); // nothing after a marker belongs to the scan
+            (marker[^back], marker[^(back - 1)]) = (0xFF, 0xD3);
+            broken.Add(marker);
+        }
+        foreach (var output in Enum.GetValues<PhotoOutput>())
+            foreach (var request in new PhotoRequest[] { new(), new() { Width = 200 }, new() { Width = 30 }, new() { Crop = new(0, 0, 50, 20) }, new() { Crop = new(0, 0, 50, 20), Width = 20 } })
+                foreach (var orientation in new ushort[] { 1, 8 })
+                {
+                    Done(Photo.Process(Samples.WithExif(file, orientation), request with { Output = output }, cancellationToken: TestContext.Current.CancellationToken));
+                    Assert.All(broken, jpeg => Assert.Equal(PhotoRejection.Damaged,
+                        Assert.IsType<PhotoResult.Rejected>(Photo.Process(Samples.WithExif(jpeg, orientation), request with { Output = output }, cancellationToken: TestContext.Current.CancellationToken)).Reason));
+                }
+    }
+
+    /// <summary>What a photo takes depends on its width and on the size of the result, not on how many pixels it has. All of them together are 46 MB here. A JPEG being written keeps
+    /// up to 16 MB of symbols until it knows how often each one occurs.</summary>
+    [Theory]
+    [InlineData(320, PhotoOutput.Jpeg, false, 2)]
+    [InlineData(320, PhotoOutput.WebP, false, 2)]
+    public void A_large_jpeg_takes_little_memory(int? width, PhotoOutput output, bool progressive, int megabytes)
+    {
+        const int Width = 4000, Height = 2880;
+        var file = progressive ? Empty() : JpegWriter.Encode(new(Width, Height, [.. Enumerable.Range(0, Width * Height).SelectMany(i => (byte[])[(byte)(i % Width / 16), (byte)(i / Width / 12), (byte)(i % 91), 255])]), 80)!;
+        var request = new PhotoRequest { Width = width, Output = output };
+        Done(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken));
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var result = Done(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.InRange((GC.GetAllocatedBytesForCurrentThread() - before - 2L * result.Length) / 1e6, 0, megabytes);
+
+        // All grey, in two scans. The only code of each table is a single zero, and so are the scans: no change of the average, and nothing else in the block.
+        static byte[] Empty()
+        {
+            var scan = new byte[Width / 8 * Height / 8 / 8];
+            byte[] one = [1, .. new byte[15], 0];
+            return
+            [
+                0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0, .. Enumerable.Repeat((byte)1, 64), 0xFF, 0xC2, 0, 11, 8, Height >> 8, Height & 255, Width >> 8, Width & 255, 1, 1, 0x11, 0,
+                0xFF, 0xC4, 0, 20, 0x00, .. one, 0xFF, 0xC4, 0, 20, 0x10, .. one, 0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0, 0, .. scan, 0xFF, 0xDA, 0, 8, 1, 1, 0, 1, 63, 0, .. scan, 0xFF, 0xD9,
+            ];
+        }
+    }
+
+    private static byte[] Rough(int width, int height, SKJpegEncoderDownsample sampling)
+    {
+        using var bitmap = Samples.Rough(width, height);
+        using var pixels = bitmap.PeekPixels();
+        using var data = pixels.Encode(new SKJpegEncoderOptions(85, sampling, SKJpegEncoderAlphaOption.Ignore));
+        return data!.ToArray();
+    }
+
     [Theory, InlineData(PhotoOutput.Png), InlineData(PhotoOutput.WebPLossless), InlineData(PhotoOutput.WebP)]
     public void Colours_that_were_made_transparent_do_not_come_back(PhotoOutput output)
     {

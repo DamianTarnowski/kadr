@@ -148,6 +148,34 @@ public sealed class DecoderTests
         Assert.Equal(CorpusTests.BySkia(file).Rgba, Jpeg.Decode(file)!.Rgba);
     }
 
+    [Theory, InlineData(0x11, 1), InlineData(0x22, 2)]
+    public void A_scan_for_every_component_agrees_with_skia(byte sampling, int times)
+    {
+        // The scan of a grey photo is just what a colour one has for a single component when they do not take turns.
+        const int Width = 150, Height = 110;
+        byte[][] parts = [Grey(Width, Height, 7), Grey((Width + times - 1) / times, (Height + times - 1) / times, 23), Grey((Width + times - 1) / times, (Height + times - 1) / times, 40)];
+        var frame = parts[0].AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]);
+        List<byte> file = [.. parts[0].AsSpan(..frame), 0xFF, 0xC0, 0, 17, 8, 0, Height, 0, Width, 3, 1, sampling, 0, 2, 0x11, 0, 3, 0x11, 0];
+        for (var i = 0; i < 3; i++)
+        {
+            var codes = parts[i].AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC4]);
+            var scan = parts[i].AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xDA]);
+            parts[i][scan + 5] = (byte)(i + 1);
+            file.AddRange(parts[i].AsSpan(codes..^2));
+        }
+        byte[] whole = [.. file, 0xFF, 0xD9];
+        Assert.Equal(CorpusTests.BySkia(whole).Rgba, Jpeg.Decode(whole)!.Rgba);
+        Assert.Null(Jpeg.Decode([.. file.SkipLast(100), 0xFF, 0xD9]));
+
+        static byte[] Grey(int width, int height, int wave)
+        {
+            using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Gray8, SKAlphaType.Opaque));
+            var pixels = bitmap.GetPixelSpan();
+            for (var y = 0; y < height; y++) for (var x = 0; x < width; x++) pixels[y * bitmap.RowBytes + x] = (byte)(128 + 90 * Math.Sin(x / (double)wave) * Math.Cos(y / 11d) + (x * 7 + y * 13) % 9);
+            return Samples.Encode(bitmap, SKEncodedImageFormat.Jpeg, 85);
+        }
+    }
+
     [Theory, InlineData(0xF800, 0x7E0, 0x1F), InlineData(0x7C00, 0x3E0, 0x1F)]
     public void Every_16_bit_colour_of_bmp_agrees_with_skia(int red, int green, int blue)
     {

@@ -44,13 +44,16 @@ internal abstract class Colour
     public virtual bool Ink => false;
 
     /// <summary>Turns every pixel into sRGB. Inks are taken as a JPEG stores them, with the black one in place of opacity.</summary>
-    public abstract void Apply(Pixels picture, CancellationToken ct = default);
+    public void Apply(Pixels picture, CancellationToken ct = default) => Convert(picture.Rgba, ct);
+
+    /// <summary>The same for some of the pixels.</summary>
+    public abstract void Convert(Span<byte> rgba, CancellationToken ct = default);
 
     private sealed class Unread : Colour
     {
         public override int LevelsFromSrgb => 0;
 
-        public override void Apply(Pixels picture, CancellationToken ct = default) { }
+        public override void Convert(Span<byte> rgba, CancellationToken ct = default) { }
     }
 
     private sealed class Primary(float[] matrix, float[][] curves) : Colour
@@ -61,9 +64,8 @@ internal abstract class Colour
         public override int LevelsFromSrgb => _curves.Max(curve => curve.Index().Max(p => Math.Abs(Encode(p.Item) - p.Index)));
 
         [MethodImpl(Lanes.Hot)]
-        public override void Apply(Pixels picture, CancellationToken ct = default)
+        public override void Convert(Span<byte> rgba, CancellationToken ct = default)
         {
-            var rgba = picture.Rgba;
             ReadOnlySpan<float> red = _curves[0], green = _curves[1], blue = _curves[2], m = _matrix;
             for (var i = 0; i + 3 < rgba.Length; i += 4)
             {
