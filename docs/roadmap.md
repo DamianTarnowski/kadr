@@ -18,7 +18,7 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 ## Order
 
 1. First package on NuGet.
-2. Speed where others are still ahead, and memory: buffers from a pool, large lossless WebP.
+2. Speed where others are still ahead, the first photos after a start, and memory: buffers from a pool, large lossless WebP.
 3. Different steps for busy and smooth parts of a lossy WebP.
 
 ## Agreement with Skia
@@ -31,7 +31,7 @@ Colours of a print profile are shown as measured, as browsers do. Black ink on p
 
 ## Speed
 
-Milliseconds on one thread, best of several runs. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
+Milliseconds on one thread, best of several runs, so after .NET has compiled the code for good. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
 
 | Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux, busy machine | Apple M2, macOS |
 |---|---|---|---|
@@ -53,6 +53,8 @@ The PNG written by all three: 738 / 768 / 762 KB on Windows. For CMYK our time i
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
 Where there is work left: on ARM Skia reads everything faster, progressive JPEG is only level with the others on a new processor, writing JPEG is slower than ImageSharp on an old one, Skia reads and writes PNG and reads lossless WebP faster on an old one, it reads lossy WebP a little faster on both, and resizing takes most of the time of a large JPEG-to-JPEG photo.
+
+The start is a weak side of plain C#. A service that made 15 thumbnails right after it was started used 8.7 s of processor time on the old Xeon, then about 3.5 s for each further 15; with Skia inside, native from the first moment, it was 2.8 s and about 3.1 s. With `TieredCompilation` turned off the first batch took 3.5 s. A NativeAOT program has no such start.
 
 Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11 and 390,000 damaged colour profiles with tables on both.
 

@@ -1,6 +1,8 @@
 # Kadr
 
-Safe handling of user-uploaded photos for .NET 10 and 11. *Kadr* is Polish for "frame".
+**Pure C# image processing for photos uploaded by users.** .NET 10 and 11. No dependencies, no native libraries, no `unsafe` code. Works with NativeAOT.
+
+*Kadr* is Polish for "frame".
 
 ```csharp
 var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Height = 480 });
@@ -15,9 +17,26 @@ else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}"
 
 An animated GIF or WebP gives its first frame, an animated PNG the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
 
-## Nothing underneath
+## Measured
 
-Plain C#: no packages, no native libraries and no `unsafe`. All of it is in this repository.
+Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The programs were warm: the first dozen photos after a start take about three times the processor time of later ones, while .NET compiles the code.
+
+| | Apple M2 | Xeon E5-2660 v2 (2013) |
+|---|---|---|
+| JPEG 12 Mpx to a WebP of 480 px | **67** / 267 | **442** / 870 |
+| JPEG 12 Mpx to a WebP of 1920 px | **429** / 1715 | **1252** / 3098 |
+| JPEG 12 Mpx to a JPEG of 1920 px | **150** / 227 | **491** / 513 |
+| JPEG 12 Mpx, read | **53** / 92 | **146** / 279 |
+| PNG 0.4 Mpx, write | **19** / 79 | **106** / 193 |
+| JPEG 0.4 Mpx, write | **3** / 6 | 10 / **7** |
+
+At equal quality (PSNR) our lossy WebP files are 3.5 to 4.7% smaller than those of libwebp called through SkiaSharp; by SSIM they are about even. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
+
+It is not first everywhere: Skia, which is native code, reads most formats faster on ARM, and ImageSharp writes lossless WebP of screenshots twice as fast. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
+
+## Formats
+
+All of it is in this repository, written from the specifications.
 
 | | Read | Write |
 |---|---|---|
@@ -27,7 +46,7 @@ Plain C#: no packages, no native libraries and no `unsafe`. All of it is in this
 | GIF, BMP | yes | – |
 | Colour profiles: ICC with curves or with tables (print), `cICP`, `gAMA` | yes | everything is saved as sRGB |
 
-It runs wherever .NET does, and works with trimming and NativeAOT: a whole native program that makes thumbnails takes 1.7 MB on Windows. How it compares with ImageSharp and Skia, for better and for worse, is measured in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
+It runs wherever .NET does, and works with trimming and NativeAOT: a whole native program that makes thumbnails takes 1.7 MB on Windows.
 
 ## Status
 
