@@ -34,8 +34,8 @@ internal sealed class Colour
         _ => null,
     };
 
-    /// <summary>The stored numbers grow with light in another way than in sRGB, by more than a step or two.</summary>
-    public bool FarFromSrgb => Array.Exists(_curves, curve => curve.Index().Any(p => Math.Abs(Encode(p.Item) - p.Index) > 2));
+    /// <summary>How far the stored numbers are at most from those that mean the same light in sRGB.</summary>
+    public int LevelsFromSrgb => _curves.Max(curve => curve.Index().Max(p => Math.Abs(Encode(p.Item) - p.Index)));
 
     public void Apply(Pixels picture, CancellationToken ct = default)
     {

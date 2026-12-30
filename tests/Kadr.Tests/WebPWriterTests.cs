@@ -75,17 +75,19 @@ public sealed class WebPWriterTests
         {
             var photo = Png.Decode(File.ReadAllBytes(path))!;
             using var bitmap = SKBitmap.Decode(path);
-            var theirs = Enumerable.Range(4, 16).Select(q => Samples.Encode(bitmap, SKEncodedImageFormat.Webp, q * 5)).Select(f => (Size: Math.Log(f.Length), Noise: Noise(photo, WebP.Decode(f)!))).ToArray();
+            var theirs = Enumerable.Range(4, 17).Select(q => Samples.Encode(bitmap, SKEncodedImageFormat.Webp, q * 5)).Select(f => (Size: Math.Log(f.Length), Noise: Noise(photo, WebP.Decode(f)!))).ToArray();
             foreach (var quality in new[] { 50, 75, 90 })
             {
                 var file = Agree(photo, quality, Path.GetFileName(path));
                 var noise = Noise(photo, WebP.Decode(file)!);
                 // Their size at the same distance from the original, between the two nearest qualities.
-                var next = Math.Max(Array.FindIndex(theirs, t => t.Noise >= noise), 1);
+                var next = Array.FindIndex(theirs, t => t.Noise >= noise);
+                Assert.True(next > 0, $"{path}, quality {quality}: nothing of theirs to compare with");
                 var (a, b) = (theirs[next - 1], theirs[next]);
                 larger.Add(Math.Log(file.Length) - (a.Size + (noise - a.Noise) / (b.Noise - a.Noise) * (b.Size - a.Size)));
             }
         });
+        Assert.Equal(8 * 3, larger.Count);
         Assert.InRange(Math.Exp(larger.Average()), 0.5, 1.0);
         Assert.InRange(Math.Exp(larger.Max()), 0.5, 1.1);
     }
@@ -107,6 +109,18 @@ public sealed class WebPWriterTests
                     if (before[i + 3] > 0) for (var c = 0; c < 3; c++) Assert.InRange(back.Rgba[i + c], before[i + c] - 6, before[i + c] + 6);
                 }
             }
+    }
+
+    [Theory, InlineData(0), InlineData(1), InlineData(20)]
+    public void What_can_hardly_be_seen_does_not_tint_what_can(int alpha)
+    {
+        // White with a margin that is almost transparent, once red and once blue. The edge lies in the middle of a square of 2×2 pixels that share one colour.
+        const int Width = 128, Height = 80;
+        var (red, blue) = (Look(0x0000FF), Look(0xFF0000));
+        for (var i = 0; i < red.Length; i += 4)
+            if (red[i + 3] == 255) for (var c = 0; c < 3; c++) Assert.InRange(Math.Abs(red[i + c] - blue[i + c]), 0, 3 + alpha / 2);
+
+        byte[] Look(uint margin) => WebP.Decode(WebP.EncodeLossy(new(Width, Height, Fill(Width, Height, i => i % Width is >= 31 and < 97 ? 0xFFFFFFFF : (uint)alpha << 24 | margin)), 90)!)!.Rgba;
     }
 
     [Fact]

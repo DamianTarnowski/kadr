@@ -32,7 +32,7 @@ internal sealed class Vp8Writer
 
     // Work space of one macroblock.
     private readonly byte[] _bestWhole = new byte[256], _bestChroma = new byte[128];
-    private readonly short[] _coefficients = new short[25 * 16], _levels = new short[25 * 16], _bestLevels = new short[25 * 16];
+    private readonly short[] _coefficients = new short[4 * 256], _averages = new short[4 * 16], _levels = new short[25 * 16], _bestLevels = new short[25 * 16];
     private readonly byte[] _modesLeft = new byte[4], _left = new byte[Contexts];
 
     private readonly record struct Macroblock(bool Small, byte Mode, byte Chroma, bool Empty);
@@ -67,7 +67,7 @@ internal sealed class Vp8Writer
 
     private const int SmallWorth = 16, WholeWorth = 16, ChromaWorth = 16; // in 1/1024 of the squared step per bit
     // How many of the ways that look best at first are worked out in full.
-    private const int SmallTries = 3, WholeTries = 1, ChromaTries = 2;
+    private const int SmallTries = 3, ChromaTries = 2;
 
     /// <summary>The body of a <c>VP8 </c> chunk. Null when the picture is too large for the format.</summary>
     public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default)
@@ -130,7 +130,7 @@ internal sealed class Vp8Writer
             if (y > 0) Spread(square - wide, mean);
             if (y < high - 1) Spread(square + wide, mean);
         }
-        for (var i = 0; i < pixels.Length; i++) if (pixels[i] >> 24 == 0) pixels[i] = means[i / width / Side * wide + i % width / Side];
+        for (var i = 0; i < pixels.Length; i++) if (pixels[i] >> 24 == 0) pixels[i] = means[i / width / Side * wide + i % width / Side] & 0x00FFFFFF;
         return new(width, height, MemoryMarshal.AsBytes(pixels).ToArray());
 
         void Spread(int to, uint mean)
@@ -168,12 +168,19 @@ internal sealed class Vp8Writer
             {
                 var (a, b) = (x * 8, Math.Min(x * 2 + 1, width - 1) * 4);
                 int r = upper[a] + upper[b] + lower[a] + lower[b], g = upper[a + 1] + upper[b + 1] + lower[a + 1] + lower[b + 1], v = upper[a + 2] + upper[b + 2] + lower[a + 2] + lower[b + 2];
+                // A pixel that can hardly be seen must not tint the one beside it.
+                var opacity = upper[a + 3] + upper[b + 3] + lower[a + 3] + lower[b + 3];
+                if (opacity is > 0 and < 4 * 255) (r, g, v) = (Seen(upper, lower, a, b, opacity), Seen(upper, lower, a + 1, b + 1, opacity), Seen(upper, lower, a + 2, b + 2, opacity));
                 blue[x] = (byte)(-9_719 * r - 19_081 * g + 28_800 * v + (128 << 18) + (1 << 17) >> 18);
                 red[x] = (byte)(28_800 * r - 24_116 * g - 4_684 * v + (128 << 18) + (1 << 17) >> 18);
             }
             blue[half..].Fill(blue[half - 1]);
             red[half..].Fill(red[half - 1]);
         }
+
+        // Four times the mean of a colour in a square of 2×2, by opacity.
+        static int Seen(ReadOnlySpan<byte> upper, ReadOnlySpan<byte> lower, int a, int b, int opacity) =>
+            ((upper[a] * upper[a | 3] + upper[b] * upper[b | 3] + lower[a] * lower[a | 3] + lower[b] * lower[b | 3]) * 4 + opacity / 2) / opacity;
     }
 
     // ---- Choices ----
@@ -240,58 +247,41 @@ internal sealed class Vp8Writer
     private (int Mode, long Cost) Whole(int at, bool hasAbove, bool hasLeft, ReadOnlySpan<byte> above)
     {
         ReadOnlySpan<int> modePrices = [Bool.One(145) + Bool.Zero(156) + Bool.Zero(163), Bool.One(145) + Bool.One(156) + Bool.One(128), Bool.One(145) + Bool.Zero(156) + Bool.One(163), Bool.One(145) + Bool.One(156) + Bool.Zero(128)];
-        var (best, least) = (0, long.MaxValue);
-        Span<short> averages = stackalloc short[16], spread = stackalloc short[256];
-        Span<byte> tops = stackalloc byte[4], lefts = stackalloc byte[4];
         Span<long> guesses = [long.MaxValue, long.MaxValue, long.MaxValue, long.MaxValue];
         for (var mode = 0; mode < 4; mode++)
         {
             if (mode == Motion && !(hasAbove && hasLeft) || mode == Up && !hasAbove || mode == Across && !hasLeft) continue;
             Vp8.PredictWhole(_lumaDone, at, _stride, 16, mode, hasAbove, hasLeft);
-            Transform(at, averages);
-            guesses[mode] = modePrices[mode] * _priceWhole;
-            for (var i = 0; i < 16; i++) guesses[mode] += Guess(_coefficients.AsSpan(i * 16, 16), _lumaSteps, _priceWhole);
-        }
-        for (var tries = 0; tries < WholeTries; tries++)
-        {
-            var mode = Least(guesses);
-            if (guesses[mode] == long.MaxValue) break;
-            guesses[mode] = long.MaxValue;
-            Vp8.PredictWhole(_lumaDone, at, _stride, 16, mode, hasAbove, hasLeft);
-            Transform(at, averages);
-            Gather(averages, _coefficients.AsSpan(256, 16));
-            var bits = (long)modePrices[mode];
-            var used = Best(_coefficients.AsSpan(256, 16), 1, above[8] + _left[8], 0, _averageSteps, _priceWhole, 4, _levels.AsSpan(256, 16), averages, ref bits);
-            spread.Clear();
-            if (used > 0) Vp8.SpreadAverages(averages, spread);
-            above[..4].CopyTo(tops);
-            _left.AsSpan(0, 4).CopyTo(lefts);
+            var guess = modePrices[mode] * _priceWhole;
             for (var i = 0; i < 16; i++)
             {
-                var block = spread.Slice(i * 16, 16);
-                var average = block[0];
-                used = Best(_coefficients.AsSpan(i * 16, 16), 0, tops[i & 3] + lefts[i >> 2], 1, _lumaSteps, _priceWhole, 2, _levels.AsSpan(i * 16, 16), block, ref bits);
-                block[0] = average;
-                tops[i & 3] = lefts[i >> 2] = used > 1 ? (byte)1 : (byte)0;
-                if (used > 1 || average != 0) Vp8.Correct(block, used > 1 ? 2 : 1, _lumaDone, at + Offset(i), _stride);
+                var block = _coefficients.AsSpan(mode * 256 + i * 16, 16);
+                Forward(_luma, _lumaDone, at + Offset(i), _stride, block);
+                (_averages[mode * 16 + i], block[0]) = (block[0], 0);
+                guess += Guess(block, _lumaSteps, _priceWhole);
             }
-            var cost = (Error(_luma, _lumaDone, at, _stride, 16) << ErrorShift) + bits * _priceWhole;
-            if (cost >= least) continue;
-            (best, least) = (mode, cost);
-            for (var y = 0; y < 16; y++) _lumaDone.AsSpan(at + y * _stride, 16).CopyTo(_bestWhole.AsSpan(y * 16));
-            _levels.AsSpan(0, 17 * 16).CopyTo(_bestLevels);
+            guesses[mode] = guess;
         }
-        return (best, least);
-    }
-
-    private void Transform(int at, Span<short> averages)
-    {
+        var best = Least(guesses);
+        var cost = modePrices[best] * _priceWhole;
+        Span<short> averages = stackalloc short[16], spread = stackalloc short[256];
+        Gather(_averages.AsSpan(best * 16, 16), averages);
+        if (Best(averages, 1, above[8] + _left[8], 0, _averageSteps, _priceWhole, 4, _bestLevels.AsSpan(256, 16), averages, ref cost) > 0) Vp8.SpreadAverages(averages, spread);
+        Vp8.PredictWhole(_lumaDone, at, _stride, 16, best, hasAbove, hasLeft);
+        Span<byte> tops = stackalloc byte[4], lefts = stackalloc byte[4];
+        above[..4].CopyTo(tops);
+        _left.AsSpan(0, 4).CopyTo(lefts);
         for (var i = 0; i < 16; i++)
         {
-            var block = _coefficients.AsSpan(i * 16, 16);
-            Forward(_luma, _lumaDone, at + Offset(i), _stride, block);
-            (averages[i], block[0]) = (block[0], 0);
+            var block = spread.Slice(i * 16, 16);
+            var average = block[0];
+            var used = Best(_coefficients.AsSpan(best * 256 + i * 16, 16), 0, tops[i & 3] + lefts[i >> 2], 1, _lumaSteps, _priceWhole, 2, _bestLevels.AsSpan(i * 16, 16), block, ref cost);
+            block[0] = average;
+            tops[i & 3] = lefts[i >> 2] = used > 1 ? (byte)1 : (byte)0;
+            if (used > 1 || average != 0) Vp8.Correct(block, used > 1 ? 2 : 1, _lumaDone, at + Offset(i), _stride);
         }
+        for (var y = 0; y < 16; y++) _lumaDone.AsSpan(at + y * _stride, 16).CopyTo(_bestWhole.AsSpan(y * 16));
+        return (best, cost);
     }
 
     private static int Least(ReadOnlySpan<long> values)
@@ -329,7 +319,7 @@ internal sealed class Vp8Writer
         _left.AsSpan(0, 4).CopyTo(lefts);
         _modesAbove.AsSpan(x * 4, 4).CopyTo(modeTops);
         _modesLeft.CopyTo(modeLefts);
-        Span<short> all = stackalloc short[SmallModes * 16], levels = stackalloc short[16], back = stackalloc short[16];
+        Span<short> all = stackalloc short[SmallModes * 16], levels = stackalloc short[16], back = stackalloc short[16], bestBack = stackalloc short[16];
         Span<long> guesses = stackalloc long[SmallModes];
         var total = Bool.Zero(145) * _priceSmall;
         for (var i = 0; i < 16; i++)
@@ -337,8 +327,6 @@ internal sealed class Vp8Writer
             var place = at + Offset(i);
             var context = tops[i & 3] + lefts[i >> 2];
             var prices = _prices.Modes.AsSpan((modeTops[i & 3] * SmallModes + modeLefts[i >> 2]) * SmallModes, SmallModes);
-            var (best, least, bestUsed) = (0, long.MaxValue, 0);
-            uint row0 = 0, row1 = 0, row2 = 0, row3 = 0;
             for (var mode = 0; mode < SmallModes; mode++)
             {
                 var some = all.Slice(mode * 16, 16);
@@ -346,59 +334,52 @@ internal sealed class Vp8Writer
                 Forward(_luma, done, place, _stride, some);
                 guesses[mode] = Guess(some, _lumaSteps, _priceSmall) + prices[mode] * _priceSmall;
             }
+            var (best, least, bestUsed) = (0, long.MaxValue, 0);
             for (var tries = 0; tries < SmallTries; tries++)
             {
                 var mode = Least(guesses);
                 guesses[mode] = long.MaxValue;
-                var coefficients = all.Slice(mode * 16, 16);
-                Vp8.PredictSmall(done, place, _stride, mode);
-                long bits = prices[mode];
-                var used = Best(coefficients, 3, context, 0, _lumaSteps, _priceSmall, 2, levels, back, ref bits);
-                if (used > 0) Vp8.Correct(back, used > 1 ? 2 : 1, done, place, _stride);
-                var cost = (Error(_luma, done, place, _stride, 4) << ErrorShift) + bits * _priceSmall;
+                var cost = prices[mode] * _priceSmall;
+                var used = Best(all.Slice(mode * 16, 16), 3, context, 0, _lumaSteps, _priceSmall, 2, levels, back, ref cost);
                 if (cost >= least) continue;
                 (best, least, bestUsed) = (mode, cost, used);
                 levels.CopyTo(_levels.AsSpan(i * 16));
-                (row0, row1, row2, row3) = (Four(done, place), Four(done, place + _stride), Four(done, place + 2 * _stride), Four(done, place + 3 * _stride));
+                back.CopyTo(bestBack);
             }
             total += least;
             if (total >= most) return false;
-            BinaryPrimitives.WriteUInt32LittleEndian(done[place..], row0);
-            BinaryPrimitives.WriteUInt32LittleEndian(done[(place + _stride)..], row1);
-            BinaryPrimitives.WriteUInt32LittleEndian(done[(place + 2 * _stride)..], row2);
-            BinaryPrimitives.WriteUInt32LittleEndian(done[(place + 3 * _stride)..], row3);
+            Vp8.PredictSmall(done, place, _stride, best);
+            if (bestUsed > 0) Vp8.Correct(bestBack, bestUsed > 1 ? 2 : 1, done, place, _stride);
             modes[i] = modeTops[i & 3] = modeLefts[i >> 2] = (byte)best;
             tops[i & 3] = lefts[i >> 2] = bestUsed > 0 ? (byte)1 : (byte)0;
         }
         _levels.AsSpan(256, 16).Clear();
         return true;
-
-        static uint Four(ReadOnlySpan<byte> from, int at) => BinaryPrimitives.ReadUInt32LittleEndian(from[at..]);
     }
 
     private int Chroma(int at, bool hasAbove, bool hasLeft, ReadOnlySpan<byte> above)
     {
         ReadOnlySpan<int> modePrices = [Bool.Zero(142), Bool.One(142) + Bool.One(114) + Bool.One(183), Bool.One(142) + Bool.Zero(114), Bool.One(142) + Bool.One(114) + Bool.Zero(183)];
-        var (best, least) = (0, long.MaxValue);
-        Span<byte> tops = stackalloc byte[4], lefts = stackalloc byte[4];
-        Span<short> coefficients = stackalloc short[16], back = stackalloc short[16];
-        var levels = _coefficients.AsSpan(0, 8 * 16);
         Span<long> guesses = [long.MaxValue, long.MaxValue, long.MaxValue, long.MaxValue];
         for (var mode = 0; mode < 4; mode++)
         {
             if (mode == Motion && !(hasAbove && hasLeft) || mode == Up && !hasAbove || mode == Across && !hasLeft) continue;
-            guesses[mode] = modePrices[mode] * _priceChroma;
+            var guess = modePrices[mode] * _priceChroma;
             for (var plane = 0; plane < 2; plane++)
             {
-                var start = at + plane * _red;
-                Vp8.PredictWhole(_chromaDone, start, _stride, 8, mode, hasAbove, hasLeft);
+                Vp8.PredictWhole(_chromaDone, at + plane * _red, _stride, 8, mode, hasAbove, hasLeft);
                 for (var i = 0; i < 4; i++)
                 {
-                    Forward(_chroma, _chromaDone, start + (i >> 1) * 4 * _stride + (i & 1) * 4, _stride, coefficients);
-                    guesses[mode] += Guess(coefficients, _chromaSteps, _priceChroma);
+                    var block = _coefficients.AsSpan(mode * 128 + (plane * 4 + i) * 16, 16);
+                    Forward(_chroma, _chromaDone, at + plane * _red + (i >> 1) * 4 * _stride + (i & 1) * 4, _stride, block);
+                    guess += Guess(block, _chromaSteps, _priceChroma);
                 }
             }
+            guesses[mode] = guess;
         }
+        var (best, least) = (0, long.MaxValue);
+        Span<byte> tops = stackalloc byte[4], lefts = stackalloc byte[4], used = stackalloc byte[8], bestUsed = stackalloc byte[8];
+        Span<short> levels = stackalloc short[8 * 16], back = stackalloc short[8 * 16], bestBack = stackalloc short[8 * 16];
         for (var tries = 0; tries < ChromaTries; tries++)
         {
             var mode = Least(guesses);
@@ -406,55 +387,26 @@ internal sealed class Vp8Writer
             guesses[mode] = long.MaxValue;
             above.Slice(4, 4).CopyTo(tops);
             _left.AsSpan(4, 4).CopyTo(lefts);
-            long bits = modePrices[mode], error = 0;
-            for (var plane = 0; plane < 2; plane++)
+            var cost = modePrices[mode] * _priceChroma;
+            for (var i = 0; i < 8; i++)
             {
-                var start = at + plane * _red;
-                Vp8.PredictWhole(_chromaDone, start, _stride, 8, mode, hasAbove, hasLeft);
-                for (var i = 0; i < 4; i++)
-                {
-                    var place = start + (i >> 1) * 4 * _stride + (i & 1) * 4;
-                    Forward(_chroma, _chromaDone, place, _stride, coefficients);
-                    ref var top = ref tops[plane * 2 + (i & 1)];
-                    ref var left = ref lefts[plane * 2 + (i >> 1)];
-                    var used = Best(coefficients, 2, top + left, 0, _chromaSteps, _priceChroma, 2, levels.Slice((plane * 4 + i) * 16, 16), back, ref bits);
-                    if (used > 0) Vp8.Correct(back, used > 1 ? 2 : 1, _chromaDone, place, _stride);
-                    top = left = used > 0 ? (byte)1 : (byte)0;
-                }
-                error += Error(_chroma, _chromaDone, start, _stride, 8);
+                ref var top = ref tops[(i >> 2) * 2 + (i & 1)];
+                ref var left = ref lefts[(i >> 2) * 2 + (i >> 1 & 1)];
+                used[i] = (byte)Best(_coefficients.AsSpan(mode * 128 + i * 16, 16), 2, top + left, 0, _chromaSteps, _priceChroma, 2, levels.Slice(i * 16, 16), back.Slice(i * 16, 16), ref cost);
+                top = left = used[i] > 0 ? (byte)1 : (byte)0;
             }
-            var cost = (error << ErrorShift) + bits * _priceChroma;
             if (cost >= least) continue;
             (best, least) = (mode, cost);
             levels.CopyTo(_levels.AsSpan(17 * 16));
-            for (var y = 0; y < 8; y++)
-            {
-                _chromaDone.AsSpan(at + y * _stride, 8).CopyTo(_bestChroma.AsSpan(y * 16));
-                _chromaDone.AsSpan(at + _red + y * _stride, 8).CopyTo(_bestChroma.AsSpan(y * 16 + 8));
-            }
+            back.CopyTo(bestBack);
+            used.CopyTo(bestUsed);
         }
-        for (var y = 0; y < 8; y++)
+        for (var i = 0; i < 8; i++)
         {
-            _bestChroma.AsSpan(y * 16, 8).CopyTo(_chromaDone.AsSpan(at + y * _stride));
-            _bestChroma.AsSpan(y * 16 + 8, 8).CopyTo(_chromaDone.AsSpan(at + _red + y * _stride));
+            if ((i & 3) == 0) Vp8.PredictWhole(_chromaDone, at + (i >> 2) * _red, _stride, 8, best, hasAbove, hasLeft);
+            if (bestUsed[i] > 0) Vp8.Correct(bestBack.Slice(i * 16, 16), bestUsed[i] > 1 ? 2 : 1, _chromaDone, at + (i >> 2) * _red + (i >> 1 & 1) * 4 * _stride + (i & 1) * 4, _stride);
         }
         return best;
-    }
-
-    /// <summary>Squared differences of a square of pixels.</summary>
-    private static long Error(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b, int at, int stride, int size)
-    {
-        var sum = Vector128<int>.Zero;
-        for (var y = 0; y < size; y++, at += stride)
-            for (var x = 0; x < size; x += 8)
-            {
-                var (one, two) = size == 4
-                    ? (Vector128.CreateScalar(BinaryPrimitives.ReadUInt32LittleEndian(a[at..])).AsByte(), Vector128.CreateScalar(BinaryPrimitives.ReadUInt32LittleEndian(b[at..])).AsByte())
-                    : (Vector128.CreateScalar(BinaryPrimitives.ReadUInt64LittleEndian(a[(at + x)..])).AsByte(), Vector128.CreateScalar(BinaryPrimitives.ReadUInt64LittleEndian(b[(at + x)..])).AsByte());
-                var apart = Vector128.WidenLower(one).AsInt16() - Vector128.WidenLower(two).AsInt16();
-                sum += Lanes.SumPairs(apart, apart);
-            }
-        return Vector128.Sum(sum);
     }
 
     // ---- Transforms ----
@@ -516,101 +468,112 @@ internal sealed class Vp8Writer
 
     // ---- Quantisation ----
 
-    private readonly record struct Quantizer(int First, int Others);
+    /// <summary>The two steps of a kind of coefficients, and 2³² divided by them.</summary>
+    private readonly struct Quantizer(int first, int others)
+    {
+        public readonly int First = first, Others = others;
+        public readonly ulong PerFirst = (1ul << 32) / (uint)first + 1, PerOthers = (1ul << 32) / (uint)others + 1;
+    }
 
     /// <summary>
-    /// The levels with the least error for their price. Every coefficient may keep the level below its exact one or the level above, and as the price
-    /// depends on the level before, the best way through all of them is searched. Levels come in the order of the file, and in back is what a
-    /// decoder makes of them. Returns the place after the last one that is not zero, and adds the bits. Squared errors of coefficients are larger than those
-    /// of pixels by the power of two in scale.
+    /// The levels with the least error for their price. Where a coefficient lies between two levels, both may be right, and as the price depends on the level
+    /// before, the best way through all of them is searched. Levels come in the order of the file, and in back is what a decoder makes of them. Returns the
+    /// place after the last one that is not zero, and adds error and price. Squared errors of coefficients are larger than those of pixels by the power of
+    /// two in scale.
     /// </summary>
-    private int Best(ReadOnlySpan<short> coefficients, int type, int context, int first, Quantizer steps, long price, int scale, Span<short> levels, Span<short> back, ref long bits)
+    private int Best(ReadOnlySpan<short> coefficients, int type, int context, int first, in Quantizer steps, long price, int scale, Span<short> levels, Span<short> back, ref long cost)
     {
-        levels = levels[..16];
-        levels.Clear();
-        back[..16].Clear();
+        var (upper, lower) = (Vector128.Create(coefficients[..8]), Vector128.Create(coefficients[8..16]));
+        var shift = ErrorShift - scale;
+        // The error when everything is left out. What is found below is always counted from there.
+        var nothing = (long)Vector128.Sum(Lanes.SumPairs(upper, upper) + Lanes.SumPairs(lower, lower)) << shift;
+        Vector128<short>.Zero.CopyTo(levels);
+        Vector128<short>.Zero.CopyTo(levels[8..]);
+        var rows = Rows;
+        var base0 = type * 24;
+        var row = base0 + rows[first] + context;
+        var bestCost = _prices.End(row) * price;
+        // Nothing below half a step is worth writing, and where the first step is the smaller one it is looked at alone.
+        var half = Vector128.Create((short)(steps.Others >> 1));
+        if (!Vector128.GreaterThanAny(Vector128.Abs(upper), half) && !Vector128.GreaterThanAny(Vector128.Abs(lower), half) && Math.Abs((int)coefficients[0]) * 2 <= steps.First)
+        {
+            Vector128<short>.Zero.CopyTo(back);
+            Vector128<short>.Zero.CopyTo(back[8..]);
+            cost += nothing + bestCost;
+            return first;
+        }
+        Span<short> values = stackalloc short[16];
+        upper.CopyTo(values);
+        lower.CopyTo(values[8..]);
+        Vector128<short>.Zero.CopyTo(back);
+        Vector128<short>.Zero.CopyTo(back[8..]);
         ReadOnlySpan<byte> order = Vp8.ZigZag;
         ReadOnlySpan<ushort> prices = _prices.Levels;
-        // The last place worth looking at: nothing beyond it reaches half a step.
         var last = 15;
-        for (; last >= first; last--) if (Math.Abs((int)coefficients[order[last]]) * 2 > (last == 0 ? steps.First : steps.Others)) break;
-        var start = Prices.Row(type, first, context);
-        var none = _prices.End(start);
-        if (last < first) { bits += none; return first == 0 ? 0 : first; }
+        while (last > first && Math.Abs((int)values[order[last]]) * 2 <= steps.Others) last--;
 
-        // Two states: after the lower level and after the upper one.
-        Span<long> cost = stackalloc long[2], before = stackalloc long[2];
-        Span<int> value = stackalloc int[2], valueBefore = stackalloc int[2];
-        Span<byte> from = stackalloc byte[32];
+        // After each coefficient there are one or two ways that may still be the best: over the lower level and over the upper one.
         Span<short> chosen = stackalloc short[32];
-        var shift = ErrorShift - scale;
-        long zeroError = 0; // of all coefficients left out so far
-        var (bestEnd, bestState, bestCost) = (first - 1, 0, none * price);
-        for (var n = first; n <= last; n++) { var c = (long)coefficients[order[n]]; bestCost += c * c << shift; }
-        var all = bestCost - none * price;
-        // Coming from outside there is one state, and a zero context still pays for not being the end.
-        var opening = context == 0 ? _prices.Goes(start) : 0;
+        Span<byte> from = stackalloc byte[32];
+        var (costA, costB, rowA, rowB, two) = (context == 0 ? _prices.Goes(row) * price : 0, 0L, row, 0, false);
+        var (bestEnd, bestWay) = (first - 1, 0);
         for (var n = first; n <= last; n++)
         {
-            int c = coefficients[order[n]], size = Math.Abs(c), step = n == 0 ? steps.First : steps.Others;
-            zeroError += (long)size * size << shift;
-            var low = Math.Min(size / step, 2046);
-            for (var s = 0; s < 2; s++)
+            var size = Math.Abs((int)values[order[n]]);
+            var (step, per) = n == 0 ? (steps.First, steps.PerFirst) : (steps.Others, steps.PerOthers);
+            var low = Math.Min((int)((ulong)size * per >> 32), 2046);
+            var rest = size - low * step;
+            // Up to half a step the lower level is always better. Far above it the upper one is, the sooner the larger the levels are.
+            var (one, other) = rest * 2 <= step ? (low, -1) : rest * 16 > step * (low == 0 ? OneForSure : MoreForSure) ? (low + 1, -1) : (low, low + 1);
+            var next = n < 15 ? base0 + rows[n + 1] : -1;
+            var (a, wayA) = Add(prices, one, costA, costB, rowA, rowB, two, size, step, price, shift);
+            (chosen[n * 2], from[n * 2]) = ((short)one, (byte)wayA);
+            var nextA = next + Math.Min(one, 2);
+            if (one > 0)
             {
-                var level = low + s;
-                value[s] = level;
-                var miss = (long)(size - level * step);
-                var error = miss * miss << shift;
-                if (n == first)
-                {
-                    cost[s] = error + (opening + Prices.Level(prices, start, level)) * price;
-                }
-                else
-                {
-                    var (least, way) = (long.MaxValue, 0);
-                    for (var p = 0; p < 2; p++)
-                    {
-                        var row = Prices.Row(type, n, Math.Min(valueBefore[p], 2));
-                        var sum = before[p] + Prices.Level(prices, row, level) * price;
-                        if (sum < least) (least, way) = (sum, p);
-                    }
-                    cost[s] = least + error;
-                    from[n * 2 + s] = (byte)way;
-                }
-                chosen[n * 2 + s] = (short)level;
-                if (level > 0)
-                {
-                    var whole = cost[s] + (all - zeroError) + (n < 15 ? _prices.End(Prices.Row(type, n + 1, Math.Min(level, 2))) * price : 0);
-                    if (whole < bestCost) (bestEnd, bestState, bestCost) = (n, s, whole);
-                }
+                var end = next < 0 ? a : a + _prices.End(nextA) * price;
+                if (end < bestCost) (bestCost, bestEnd, bestWay) = (end, n, 0);
             }
-            (before[0], before[1], valueBefore[0], valueBefore[1]) = (cost[0], cost[1], value[0], value[1]);
+            if (other < 0) { (costA, rowA, two) = (a, nextA, false); continue; }
+            var (b, wayB) = Add(prices, other, costA, costB, rowA, rowB, two, size, step, price, shift);
+            (chosen[n * 2 + 1], from[n * 2 + 1]) = ((short)other, (byte)wayB);
+            rowB = next + Math.Min(other, 2);
+            var endB = next < 0 ? b : b + _prices.End(rowB) * price;
+            if (endB < bestCost) (bestCost, bestEnd, bestWay) = (endB, n, 1);
+            (costA, costB, rowA, two) = (a, b, nextA, true);
         }
-        if (bestEnd < first) { bits += none; return first == 0 ? 0 : first; }
-        for (int n = bestEnd, s = bestState; n >= first; s = from[n * 2 + s], n--)
+        cost += nothing + bestCost;
+        for (int n = bestEnd, way = bestWay; n >= first; way = from[n * 2 + way], n--)
         {
-            int raster = order[n], level = chosen[n * 2 + s];
+            int raster = order[n], level = chosen[n * 2 + way];
             if (level == 0) continue;
-            if (coefficients[raster] < 0) level = -level;
+            if (values[raster] < 0) level = -level;
             levels[n] = (short)level;
             back[raster] = (short)(level * (n == 0 ? steps.First : steps.Others));
         }
-        bits += Cost(levels, type, context, first, bestEnd);
-        return bestEnd + 1;
+        return bestEnd < first ? first : bestEnd + 1;
     }
 
-    private long Cost(ReadOnlySpan<short> levels, int type, int context, int first, int last)
+    private const int OneForSure = 15, MoreForSure = 11; // in 1/16 of a step
+
+    // The rows of prices for the sixteen places, before the type and the context.
+    private static ReadOnlySpan<byte> Rows => [0, 3, 6, 9, 18, 12, 15, 18, 18, 18, 18, 18, 18, 18, 18, 21];
+
+    // One more level on the cheaper of the ways so far.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static (long Cost, int Way) Add(ReadOnlySpan<ushort> prices, int level, long costA, long costB, int rowA, int rowB, bool two, int size, int step, long price, int shift)
     {
-        ReadOnlySpan<ushort> prices = _prices.Levels;
-        var row = Prices.Row(type, first, context);
-        long bits = context == 0 ? _prices.Goes(row) : 0;
-        for (var n = first; n <= last; n++)
+        var cost = costA + Prices.Level(prices, rowA, level) * price;
+        var way = 0;
+        if (two)
         {
-            var level = Math.Abs((int)levels[n]);
-            bits += Prices.Level(prices, row, level);
-            if (n < 15) row = Prices.Row(type, n + 1, Math.Min(level, 2));
+            var b = costB + Prices.Level(prices, rowB, level) * price;
+            way = b < cost ? 1 : 0;
+            cost = Math.Min(cost, b);
         }
-        return last < 15 ? bits + _prices.End(row) : bits;
+        if (level == 0) return (cost, way);
+        long miss = size - level * step;
+        return (cost + (miss * miss - (long)size * size << shift), way);
     }
 
     // ---- The file ----

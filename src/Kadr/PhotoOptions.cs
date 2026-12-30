@@ -42,7 +42,7 @@ public enum PhotoOutput
     /// <summary>PNG, lossless.</summary>
     Png,
 
-    /// <summary>Lossless WebP, smaller than PNG. The choice for screenshots, drawings and scanned text.</summary>
+    /// <summary>Lossless WebP, usually smaller than PNG. The choice for screenshots, drawings and scanned text.</summary>
     WebPLossless,
 }
 
@@ -84,7 +84,7 @@ public sealed record PhotoRequest
     /// <summary>Output format.</summary>
     public PhotoOutput Output { get; init; } = PhotoOutput.WebP;
 
-    /// <summary>Quality from 1 to 100 for WebP and JPEG, which keeps colour at full resolution from 90 up. The lossless formats ignore it.</summary>
+    /// <summary>Quality from 1 to 100 for WebP and JPEG, which keeps colour at full resolution from 90 up. Any value in that range gives the same lossless file.</summary>
     public int Quality { get; init; } = 80;
 
     /// <summary>Background for JPEG, which has no transparency.</summary>

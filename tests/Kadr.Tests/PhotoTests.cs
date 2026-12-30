@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Buffers.Binary;
 using System.Text;
 using SkiaSharp;
@@ -244,6 +245,23 @@ public sealed class PhotoTests
         Assert.Equal(8_000, Done(Photo.Process(file, new() { Width = 8_000 })).Width);
     }
 
+    [Theory, InlineData(16_383), InlineData(16_384), InlineData(16_385)]
+    public void Lossless_webp_may_be_one_pixel_longer_than_lossy(int side)
+    {
+        foreach (var (width, height) in new[] { (side, 1), (1, side) })
+        {
+            using var strip = new SKBitmap(new SKImageInfo(width, height));
+            strip.Erase(new SKColor(10, 200, 90));
+            var file = Samples.Encode(strip, SKEncodedImageFormat.Png);
+            foreach (var (output, longest) in new[] { (PhotoOutput.WebP, 16_383), (PhotoOutput.WebPLossless, 16_384) })
+            {
+                var result = Photo.Process(file, new() { Output = output }, new() { MaxSide = 20_000 });
+                if (side > longest) Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(result).Reason);
+                else Assert.Equal((width, height), (Done(result).Width, Done(result).Height));
+            }
+        }
+    }
+
     [Fact]
     public void Wide_gamut_colours_become_srgb()
     {
@@ -268,6 +286,57 @@ public sealed class PhotoTests
                     var small = Codecs.Png.Decode(Done(Photo.Process(file, new() { Crop = new(x, y, 40, 40), Width = side, Height = Math.Max(1, side / 2), Fit = fit, Output = PhotoOutput.Png })).Bytes)!;
                     Assert.All(small.Rgba.Chunk(4), pixel => Assert.Equal(small.Rgba[..4], pixel));
                 }
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public void What_Cover_cuts_off_leaves_no_trace(bool tall)
+    {
+        // White between two coloured bars, as in a photo of a slide or a film. Cover cuts exactly the bars.
+        foreach (var colour in new[] { SKColors.Black, SKColors.Red })
+        {
+            using var bitmap = new SKBitmap(new SKImageInfo(tall ? 64 : 128, tall ? 128 : 64, SKColorType.Rgba8888, SKAlphaType.Opaque));
+            for (var y = 0; y < bitmap.Height; y++)
+                for (var x = 0; x < bitmap.Width; x++) bitmap.SetPixel(x, y, (tall ? y : x) is >= 32 and < 96 ? SKColors.White : colour);
+            var file = Samples.Encode(bitmap, SKEncodedImageFormat.Png);
+            foreach (var side in new[] { 64, 63, 32, 17, 5, 1 })
+                foreach (var crop in new PhotoCrop?[] { null, tall ? new(0, 8, 64, 112) : new(8, 0, 112, 64) })
+                {
+                    var small = Codecs.Png.Decode(Done(Photo.Process(file, new() { Width = side, Height = side, Fit = PhotoFit.Cover, Crop = crop, Output = PhotoOutput.Png })).Bytes)!;
+                    Assert.True(small.Rgba.All(value => value == 255), $"{colour}, {side} pixels");
+                }
+        }
+    }
+
+    [Fact]
+    public void A_crop_of_a_jpeg_shrunk_while_decoding_keeps_its_place()
+    {
+        // A white square with a black border around it, and the crop is the square. The decoder rounds odd sizes up, which must not move the crop.
+        foreach (var side in new[] { 97, 131, 201, 330 })
+            foreach (var border in new[] { 8, 14, 17, 24 })
+            {
+                using var bitmap = new SKBitmap(new SKImageInfo(side, side, SKColorType.Rgba8888, SKAlphaType.Opaque));
+                bitmap.Erase(SKColors.Black);
+                var inside = side - 2 * border;
+                using (var canvas = new SKCanvas(bitmap)) canvas.DrawRect(border, border, inside, inside, new SKPaint { Color = SKColors.White, IsAntialias = false });
+                var file = Samples.Encode(bitmap, SKEncodedImageFormat.Jpeg, 100);
+                foreach (var target in new[] { 1, 2, 3, 4, 7, 12, 20, 40 })
+                {
+                    var small = Codecs.Png.Decode(Done(Photo.Process(file, new() { Crop = new(border, border, inside, inside), Width = target, Output = PhotoOutput.Png })).Bytes)!;
+                    // A block of 8×8 that holds both colours may still ripple a little when only half or a quarter of it is decoded.
+                    Assert.True(small.Rgba.Min() >= 245, $"{side} pixels, border {border}, shrunk to {target}: {small.Rgba.Min()}");
+                }
+            }
+    }
+
+    [Theory, InlineData(1), InlineData(8), InlineData(16), InlineData(32), InlineData(33)]
+    public void A_linear_jpeg_is_converted_before_it_is_shrunk(int width)
+    {
+        // Black and white lines again, but in a format whose decoder can shrink too. Mixed as light they would give 188.
+        using var linear = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Linear, SKColorSpaceXyz.Srgb);
+        using var bitmap = new SKBitmap(new SKImageInfo(128, 96, SKColorType.Rgba8888, SKAlphaType.Opaque, linear));
+        for (var i = 0; i < 128 * 96; i++) MemoryMarshal.Cast<byte, uint>(bitmap.GetPixelSpan())[i] = (i & 1) == 0 ? 0xFFFFFFFF : 0xFF000000;
+        var small = Codecs.Png.Decode(Done(Photo.Process(Samples.Encode(bitmap, SKEncodedImageFormat.Jpeg, 100), new() { Width = width, Output = PhotoOutput.Png })).Bytes)!;
+        Assert.InRange(small.Rgba[(small.Height / 2 * small.Width + small.Width / 2) * 4], 126, 130);
     }
 
     [Fact]

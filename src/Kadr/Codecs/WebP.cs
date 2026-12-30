@@ -32,15 +32,10 @@ internal static class WebP
     {
         if (Vp8Writer.Encode(picture, quality, ct) is not { } body) return null;
         var (width, height, rgba) = picture;
-        var alpha = new uint[width * height];
-        var least = 255u;
-        for (var i = 0; i < alpha.Length; i++)
-        {
-            uint value = rgba[i * 4 + 3];
-            alpha[i] = 0xFF000000 | value << 8;
-            least = Math.Min(least, value);
-        }
-        if (least == 255) return File(("VP8 ", body));
+        var pixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
+        if (pixels.IndexOfAnyExceptInRange(0xFF000000, uint.MaxValue) < 0) return File(("VP8 ", body));
+        var alpha = new uint[pixels.Length];
+        for (var i = 0; i < alpha.Length; i++) alpha[i] = 0xFF000000 | pixels[i] >> 24 << 8;
         var header = new byte[10];
         header[0] = HasAlpha;
         (header[4], header[5], header[6]) = ((byte)(width - 1), (byte)(width - 1 >> 8), 0);

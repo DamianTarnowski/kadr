@@ -5,7 +5,7 @@ namespace Kadr;
 /// <summary>Decode, shrink the wanted part, turn the small picture upright, encode. Everything except the codecs is ours.</summary>
 internal static class Engine
 {
-    private const int WebPMaxSide = 16_383;
+    private const int LossyWebPMaxSide = 16_383;
 
     public static PhotoResult Process(ReadOnlySpan<byte> data, PhotoHeader header, PhotoRequest request, CancellationToken ct)
     {
@@ -15,12 +15,15 @@ internal static class Engine
         if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new PhotoResult.Rejected(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Plan(crop, request);
-        if (request.Output is PhotoOutput.WebP or PhotoOutput.WebPLossless && Math.Max(targetWidth, targetHeight) > WebPMaxSide)
-            return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} does not fit in WebP, which ends at {WebPMaxSide} pixels a side.");
+        var maxSide = request.Output switch { PhotoOutput.WebP => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
+        if (Math.Max(targetWidth, targetHeight) > maxSide)
+            return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
 
         // Twice the target keeps the detail that the final resize needs.
         var scale = Math.Max(targetWidth / part.Width, targetHeight / part.Height) * 2;
         var colour = Colour.Of(data, header.Format);
+        // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
+        if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
         // Skia still applies the colour tables we do not understand; its answer is already sRGB.
         // Should Skia refuse such a file, ours is tried without the profile: slightly wrong colours are better than calling the photo damaged.
         var picture = colour == Colour.Unknown ? SkiaCodecs.Decode(data, header, scale) : null;
@@ -37,17 +40,17 @@ internal static class Engine
         if (picture is null) return new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
         ct.ThrowIfCancellationRequested();
 
-        if (colour is { FarFromSrgb: true })
+        if (colour is { LevelsFromSrgb: > 2 })
         {
             // Mixing pixels in a scale that differs a lot from sRGB would make the small photo lighter or darker than the large one.
             colour.Apply(picture, ct);
             colour = null;
         }
 
-        var (scaleX, scaleY) = ((double)picture.Width / header.Width, (double)picture.Height / header.Height);
-        var stored = Turn.Back(part, orientation, header.Width, header.Height).Scale(scaleX, scaleY);
-        var allowed = Turn.Back(new(crop.X, crop.Y, crop.Width, crop.Height), orientation, header.Width, header.Height).Scale(scaleX, scaleY);
-        picture = orientation >= 5 ? Resizer.Resize(picture, stored, allowed, targetHeight, targetWidth, ct) : Resizer.Resize(picture, stored, allowed, targetWidth, targetHeight, ct);
+        var shrunk = Shrunk(header, picture);
+        var stored = Turn.Back(part, orientation, header.Width, header.Height).Scale(shrunk);
+        var (across, down) = orientation >= 5 ? (targetHeight, targetWidth) : (targetWidth, targetHeight);
+        picture = Resizer.Resize(picture, stored, header.Width * shrunk, header.Height * shrunk, across, down, ct);
         colour?.Apply(picture, ct); // on fewer pixels than before the resize
         picture = Turn.Upright(picture, orientation);
         if (request.Output == PhotoOutput.Jpeg) picture = Flatten(picture, request.Background);
@@ -63,6 +66,17 @@ internal static class Engine
         return file is null
             ? new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{targetWidth}×{targetHeight} cannot be saved as {request.Output}.")
             : new PhotoResult.Done(file, request.Output, targetWidth, targetHeight, header);
+    }
+
+    /// <summary>
+    /// By how much a decoder has shrunk the photo. It works in eighths and rounds sides up, so 97 pixels become 13 at 1/8, and the sizes alone would put
+    /// everything in a slightly wrong place.
+    /// </summary>
+    private static double Shrunk(PhotoHeader header, Pixels picture)
+    {
+        foreach (var eighths in (ReadOnlySpan<int>)[8, 4, 2, 1, 7, 6, 5, 3]) // ours come first, the others are Skia's
+            if ((header.Width * eighths + 7) / 8 == picture.Width && (header.Height * eighths + 7) / 8 == picture.Height) return eighths / 8d;
+        return (double)picture.Width / header.Width;
     }
 
     /// <summary>Which part of the photo is read and how big the result is. Never larger than the part itself.</summary>
@@ -103,7 +117,7 @@ internal static class Engine
 /// <summary>A rectangle with fractions of a pixel.</summary>
 internal readonly record struct Area(double Left, double Top, double Width, double Height)
 {
-    public Area Scale(double x, double y) => new(Left * x, Top * y, Width * x, Height * y);
+    public Area Scale(double by) => new(Left * by, Top * by, Width * by, Height * by);
 }
 
 /// <summary>The eight EXIF orientations.</summary>

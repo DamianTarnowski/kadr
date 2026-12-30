@@ -10,13 +10,23 @@ namespace Kadr.Codecs;
 /// </summary>
 internal static class Vp8LWriter
 {
+    public const int MaxSide = 16_384;
     private const int Literals = 256, Lengths = 24, Distances = 40;
     private const int LongestCopy = 4095, FarthestCopy = (1 << 20) - 121; // both together fit 32 bits
     private const int Block = 4, ColourBlock = 5; // predictions are chosen for squares of 16 pixels, colour factors for squares of 32
     private const uint Black = 0xFF000000;
 
-    /// <summary>A stretch copied from <paramref name="Distance"/> pixels back, or, with no distance, one pixel written out.</summary>
-    private readonly record struct Token(int Length, int Distance);
+    /// <summary>A stretch copied from some distance back, or, with no distance, one pixel written out. Both in one number, as a large photo has millions of them.</summary>
+    private readonly struct Token(int length, int distance)
+    {
+        private readonly uint _both = (uint)distance << 12 | (uint)length;
+
+        public int Length => (int)(_both & 0xFFF);
+
+        public int Distance => (int)(_both >> 12);
+
+        public void Deconstruct(out int length, out int distance) => (length, distance) = (Length, Distance);
+    }
 
     // Which of the 120 near places lies (rows up) * 16 + 8 - (columns to the left).
     private static readonly byte[] NearCodes = BuildNearCodes();
@@ -25,7 +35,7 @@ internal static class Vp8LWriter
     public static byte[]? Encode(Pixels picture, CancellationToken ct = default)
     {
         var (width, height, rgba) = picture;
-        if (width > 16_384 || height > 16_384) return null;
+        if (width > MaxSide || height > MaxSide) return null;
         var pixels = new uint[width * height];
         var clear = false;
         for (var i = 0; i < pixels.Length; i++)

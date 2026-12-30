@@ -56,14 +56,14 @@ Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them)
 
 | Quality | Kadr | ImageSharp | Skia (libwebp) |
 |---|---|---|---|
-| 50 | 786 / 33.16 / 6045 | 810 / 33.16 / 9670 | 830 / 33.23 / 2280 |
-| 75 | 1085 / 35.05 / 4020 | 1130 / 35.04 / 7172 | 1148 / 35.09 / 3130 |
-| 85 | 1645 / 37.64 / 5032 | 1750 / 37.77 / 9044 | 1748 / 37.77 / 3801 |
-| 92 | 2378 / 39.93 / 5417 | 2664 / 40.41 / 8250 | 2637 / 40.35 / 3712 |
+| 50 | 786 / 33.15 / 3187 | 810 / 33.16 / 9985 | 830 / 33.23 / 1857 |
+| 75 | 1086 / 35.05 / 3415 | 1130 / 35.04 / 5717 | 1148 / 35.09 / 2935 |
+| 85 | 1642 / 37.60 / 4084 | 1750 / 37.77 / 7256 | 1748 / 37.77 / 3794 |
+| 92 | 2367 / 39.87 / 4325 | 2664 / 40.41 / 10278 | 2637 / 40.35 / 3653 |
 
-At the same dB our files are 4 to 5% smaller than those of Skia, and those of libwebp's own default setting (method 4) as well. At the same SSIM, which weighs structure more than single pixels, they are about 1% larger than the latter. Every file reads back the same in our decoder and in Skia, and transparency is kept exactly.
+At the same dB our files are 3.5 to 4.7% smaller than those of Skia, and those of libwebp's own default setting (method 4) as well. At the same SSIM, which weighs structure more than single pixels, they are about 1% larger than the latter. Every file reads back the same in our decoder and in Skia, and transparency is kept exactly.
 
-What could still be better: libwebp is faster, and we do not yet give busy and smooth parts of a picture different steps, which is what helps its SSIM.
+What could still be better: libwebp is a little faster, and we do not yet give busy and smooth parts of a picture different steps, which is what helps its SSIM.
 
 ## Lossless WebP files we write
 
@@ -103,6 +103,7 @@ At 75 writing took 55 / 55 / 130 ms for all 24. The next gain would be choosing 
 ## Later
 
 - Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
+- A photo in Display P3, whose numbers grow with light as in sRGB, is converted after the resize, on far fewer pixels. That differs from converting first by 1.4 levels of 255 on average between neighbouring pixels of strong contrast, and neither way is always the closer one to a mix of real light. Profiles with another scale are converted first.
 - Pixel buffers from a pool. Today every photo is a new array.
 - Before the first package: move the Linux native assets of SkiaSharp out of the dependencies if Skia is still there.
 - HEIC photos are refused as an unknown format.

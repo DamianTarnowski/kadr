@@ -20,8 +20,8 @@ public static class Photo
     }
 
     /// <summary>
-    /// Reads at most <see cref="PhotoLimits.MaxBytes"/> from the stream and processes them. Decoding is CPU work done on the calling
-    /// thread; the caller decides how many photos run at once.
+    /// Reads the stream, but never more than one byte over <see cref="PhotoLimits.MaxBytes"/>, and processes the photo. Decoding is CPU work done on the
+    /// thread that finished reading; the caller decides how many photos run at once.
     /// </summary>
     public static async Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken ct = default)
     {
