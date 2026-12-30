@@ -22,17 +22,12 @@ internal sealed class ColourTable : Colour
     private readonly float[]? _matrix; // three rows of four, between those curves and the last ones
     private readonly float[][]? _last;
     private readonly bool _lab;
-    private readonly float _light, _tint; // what the largest number means in L, and in a and b
 
     /// <summary>The point of the grid before a value, and how far the value lies towards the next one, in 1/65,536 and with the number of the channel below.</summary>
     private readonly record struct Place(int Before, int Part);
 
-    private ColourTable(Place[][] places, int[] steps, Vector128<float>[] grid, float[][] curves, float[]? matrix, float[][]? last, bool lab, bool old)
-    {
+    private ColourTable(Place[][] places, int[] steps, Vector128<float>[] grid, float[][] curves, float[]? matrix, float[][]? last, bool lab) =>
         (_places, _steps, _grid, _curves, _matrix, _last, _lab) = (places, steps, grid, curves, matrix, last, lab);
-        // In 16-bit tables of the older kind 0xFF00 stands for 100, not 0xFFFF.
-        (_light, _tint) = old ? (100 * 65_535 / 65_280f, 65_535 / 256f) : (100, 255);
-    }
 
     public override bool Ink => _places.Length == 4;
 
@@ -143,7 +138,12 @@ internal sealed class ColourTable : Colour
         if (curves is null && matrix is null) (curves, last) = (last, null);
         curves ??= Enumerable.Repeat(Sample(x => x, Fine), 3).ToArray();
         foreach (var curve in curves.Concat(last ?? []).Append(matrix ?? [])) if (Array.Exists(curve, x => !float.IsFinite(x))) return null;
-        return new(places, steps, grid, curves, matrix, last, lab, old);
+
+        // The curves at the very end also do what can be done to each number alone: towards the roots that Lab is made of, or to the scale of XYZ.
+        // In 16-bit tables of the older kind 0xFF00 stands for L = 100, not 0xFFFF.
+        var (light, tint) = old ? (100 * 65_535 / 65_280f, 65_535 / 256f) : (100, 255);
+        float[][] end = [.. (last ?? curves).Select((curve, i) => Array.ConvertAll(curve, x => !lab ? x * (65_535 / 32_768f) : i == 0 ? (x * light + 16) / 116 : (x * tint - 128) / (i == 1 ? 500 : -200)))];
+        return last is null ? new(places, steps, grid, end, matrix, null, lab) : new(places, steps, grid, curves, matrix, end, lab);
     }
 
     public override void Apply(Pixels picture, CancellationToken ct = default)
@@ -175,45 +175,61 @@ internal sealed class ColourTable : Colour
     {
         ReadOnlySpan<Vector128<float>> grid = _grid;
         ReadOnlySpan<int> steps = _steps;
-        // Sorted without branches.
-        var (high, low, high2, low2) = (Math.Max(a.Part, b.Part), Math.Min(a.Part, b.Part), Math.Max(c.Part, d.Part), Math.Min(c.Part, d.Part));
-        var (one, four) = (Math.Max(high, high2), Math.Min(low, low2));
-        (high, low) = (Math.Min(high, high2), Math.Max(low, low2));
-        var (two, three) = (Math.Max(high, low), Math.Min(high, low));
+        var (one, two, three, four) = (a.Part, b.Part, c.Part, d.Part);
+        Sort(ref one, ref two);
+        Sort(ref three, ref four);
+        Sort(ref one, ref three);
+        Sort(ref two, ref four);
+        Sort(ref two, ref three);
 
+        var rest = Vector128.Create(one, two, three, four) >> 2;
+        var parts = Vector128.ConvertToSingle(Vector128.Create(One, one >> 2, two >> 2, three >> 2) - rest);
         var at = a.Before + b.Before + c.Before + d.Before;
-        var sum = grid[at] * (One - (one >> 2));
-        sum += grid[at += steps[one & 3]] * ((one >> 2) - (two >> 2));
-        sum += grid[at += steps[two & 3]] * ((two >> 2) - (three >> 2));
-        sum += grid[at += steps[three & 3]] * ((three >> 2) - (four >> 2));
+        var sum = grid[at] * Vector128.Shuffle(parts, Vector128.Create(0));
+        sum += grid[at += steps[one & 3]] * Vector128.Shuffle(parts, Vector128.Create(1));
+        sum += grid[at += steps[two & 3]] * Vector128.Shuffle(parts, Vector128.Create(2));
+        sum += grid[at += steps[three & 3]] * Vector128.Shuffle(parts, Vector128.Create(3));
         if (Ink) sum += grid[at + steps[four & 3]] * (four >> 2);
         return sum * (1f / One);
+
+        // The larger one first. The order is different for every pixel, so a branch would mostly be guessed wrong.
+        static void Sort(ref int a, ref int b)
+        {
+            var less = a - b & a - b >> 31;
+            (a, b) = (a - less, b + less);
+        }
     }
 
     /// <summary>From what the grid says to sRGB.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private uint Finish(Vector128<float> value)
     {
-        var (x, y, z) = Through(_curves, value[0], value[1], value[2]);
+        var (x, y, z) = Through(_curves, value);
         if (_matrix is { } m)
             (x, y, z) = (x * m[0] + y * m[1] + z * m[2] + m[3], x * m[4] + y * m[5] + z * m[6] + m[7], x * m[8] + y * m[9] + z * m[10] + m[11]);
-        if (_last is { } last) (x, y, z) = Through(last, x, y, z);
+        if (_last is { } last) (x, y, z) = Through(last, Vector128.Create(x, y, z, 0));
+        Vector128<float> light;
         if (_lab)
         {
-            var middle = (x * _light + 16) / 116;
-            (x, y, z) = (0.9642f * Cubed(middle + (y * _tint - 128) / 500), Cubed(middle), 0.8249f * Cubed(middle - (z * _tint - 128) / 200));
+            var root = Vector128.Create(x + y, x, x + z, 0);
+            light = Vector128.ConditionalSelect(Vector128.GreaterThan(root, Vector128.Create(6 / 29f)), root * root * root, (root - Vector128.Create(4 / 29f)) * (108 / 841f))
+                * Vector128.Create(0.9642f, 1, 0.8249f, 0);
         }
-        else (x, y, z) = (x * (65_535 / 32_768f), y * (65_535 / 32_768f), z * (65_535 / 32_768f));
-        ReadOnlySpan<float> s = Srgb;
-        return Encode(x * s[0] + y * s[1] + z * s[2]) | (uint)Encode(x * s[3] + y * s[4] + z * s[5]) << 8 | (uint)Encode(x * s[6] + y * s[7] + z * s[8]) << 16;
+        else light = Vector128.Create(x, y, z, 0);
+        var mixed = FromX * light[0] + FromY * light[1] + FromZ * light[2];
+        return Encode(mixed);
 
-        static float Cubed(float t) => t > 6 / 29f ? t * t * t : (t - 4 / 29f) * (108 / 841f);
-
-        static (float, float, float) Through(float[][] curves, float x, float y, float z) => (Step(curves[0], x), Step(curves[1], y), Step(curves[2], z));
-
-        static float Step(float[] curve, float at) => curve[(int)(Math.Clamp(at, 0, 1) * Fine + 0.5f)];
+        static (float, float, float) Through(float[][] curves, Vector128<float> at)
+        {
+            var step = Vector128.ConvertToInt32Native(Vector128.MinNative(Vector128.MaxNative(at, Vector128<float>.Zero), Vector128<float>.One) * Fine + Vector128.Create(0.5f));
+            return (curves[0][step[0]], curves[1][step[1]], curves[2][step[2]]);
+        }
     }
 
-    private static readonly float[] Srgb = [.. ToSrgb.Select(x => (float)x)];
+    // What a unit of X, of Y and of Z gives in red, green and blue.
+    private static readonly Vector128<float> FromX = Column(0), FromY = Column(1), FromZ = Column(2);
+
+    private static Vector128<float> Column(int i) => Vector128.Create((float)ToSrgb[i], (float)ToSrgb[3 + i], (float)ToSrgb[6 + i], 0);
 
     private static long Points(int[] size) => size.Aggregate(1L, (all, side) => all * side);
 

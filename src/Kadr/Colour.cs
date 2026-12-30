@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Kadr.Codecs;
 
 namespace Kadr;
@@ -76,6 +78,15 @@ internal abstract class Colour
     protected static double LabToLight(double t) => t > 6 / 29d ? t * t * t : (t - 4 / 29d) * (108 / 841d);
 
     protected static byte Encode(float light) => Encoded[(int)(Math.Clamp(light, 0, 1) * Steps + 0.5f)];
+
+    /// <summary>Red, green and blue at once. The fourth byte of the result is zero.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected static uint Encode(Vector128<float> light)
+    {
+        var steps = Vector128.ConvertToInt32Native(Vector128.MinNative(Vector128.MaxNative(light, Vector128<float>.Zero), Vector128<float>.One) * Steps + Vector128.Create(0.5f));
+        ReadOnlySpan<byte> encoded = Encoded;
+        return encoded[steps[0]] | (uint)encoded[steps[1]] << 8 | (uint)encoded[steps[2]] << 16;
+    }
 
     private static byte[] BuildEncoded()
     {
