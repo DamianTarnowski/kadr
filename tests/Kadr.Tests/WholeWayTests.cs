@@ -149,6 +149,7 @@ public sealed class WholeWayTests
     [InlineData(1600, PhotoOutput.Jpeg, false, 9)]
     [InlineData(320, PhotoOutput.Jpeg, false, 2)]
     [InlineData(320, PhotoOutput.WebP, false, 2)]
+    [InlineData(320, PhotoOutput.WebP, true, 5)]
     public void A_large_jpeg_takes_little_memory(int? width, PhotoOutput output, bool progressive, int megabytes)
     {
         const int Width = 4000, Height = 2880;

@@ -170,7 +170,7 @@ internal sealed class Jpeg : Rows
             (c.BlocksWide, c.BlocksHigh) = (Up(Up(_width * c.H, _hMax), 8), Up(Up(_height * c.V, _vMax), 8));
             (c.Stride, c.Rows) = (_mcuWide * c.H, _mcuHigh * c.V);
             if ((long)c.Stride * c.Rows * 64 > Array.MaxLength) return false;
-            if (progressive) (c.Coefficients, c.Filled) = (new short[c.Stride * c.Rows * 64], new ulong[c.Stride * c.Rows]);
+            if (progressive) (c.Coefficients, c.Filled) = (new short[c.Stride * c.Rows * c.Stored], new ulong[c.Stride * c.Rows]);
             (c.FirstX, c.LastX) = Blocks(_left, _right, c.H * c.Size, _hMax * _size, c.Size);
             (c.FirstY, c.LastY) = Blocks(_top, _bottom, c.V * c.Size, _vMax * _size, c.Size);
         }
@@ -323,13 +323,13 @@ internal sealed class Jpeg : Rows
             block.Clear();
             return true;
         }
-        var stored = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
+        var stored = c.Coefficients.AsSpan((y * c.Stride + x) * c.Stored, c.Stored);
         if (first > 0)
         {
             ref var filled = ref c.Filled[y * c.Stride + x];
-            if (_endOfBand == 0) return before == 0 ? bits.Band(c.Ac!, stored, ref filled, first, last, shift, ref _endOfBand) : bits.Refine(c.Ac!, stored, ref filled, first, last, shift, ref _endOfBand);
+            if (_endOfBand == 0) return before == 0 ? bits.Band(c.Ac!, stored, c.Places, ref filled, first, last, shift, ref _endOfBand) : bits.Refine(c.Ac!, stored, c.Places, ref filled, first, last, shift, ref _endOfBand);
             _endOfBand--;
-            if (before > 0 && filled != 0) bits.Refine(stored, filled, first, last, shift);
+            if (before > 0 && filled != 0) bits.Refine(stored, c.Places, filled, first, last, shift);
             return true;
         }
         if (before > 0)
@@ -377,10 +377,16 @@ internal sealed class Jpeg : Rows
     private void Unpack(Component c, int row)
     {
         _ct.ThrowIfCancellationRequested();
+        Span<short> low = stackalloc short[64];
         for (var y = Math.Max(row * c.V, c.FirstY); y < (row + 1) * c.V && y < c.BlocksHigh && y <= c.LastY; y++)
             for (var x = c.FirstX; x < c.BlocksWide && x <= c.LastX; x++)
             {
-                ReadOnlySpan<short> stored = c.Coefficients.AsSpan((y * c.Stride + x) * 64, 64);
+                scoped ReadOnlySpan<short> stored = c.Coefficients.AsSpan((y * c.Stride + x) * c.Stored, c.Stored);
+                if (c.Size < 8)
+                {
+                    for (var v = 0; v < c.Size; v++) stored.Slice(v * c.Size, c.Size).CopyTo(low[(v * 8)..]);
+                    stored = low;
+                }
                 Transform(stored, c, c.Filled[y * c.Stride + x] == 0 ? 0 : 63, c.Place(x, y), c.Stride * c.Size, c.Size);
             }
     }
@@ -745,6 +751,15 @@ internal sealed class Jpeg : Rows
         return waves;
     }
 
+    private static readonly byte[][] PlacesOf = [BuildPlaces(1), BuildPlaces(2), BuildPlaces(4), ZigZag.ToArray()];
+
+    private static byte[] BuildPlaces(int size)
+    {
+        var places = new byte[64];
+        for (var k = 0; k < 64; k++) places[k] = (byte)((ZigZag[k] & 7) < size && ZigZag[k] >> 3 < size ? (ZigZag[k] >> 3) * size + (ZigZag[k] & 7) : size * size);
+        return places;
+    }
+
     /// <summary>The components that take turns, the frequencies, and the bits of them that came before and are still to come.</summary>
     private readonly record struct Scan(Component[] Components, int First, int Last, int Before, int Shift);
 
@@ -755,7 +770,13 @@ internal sealed class Jpeg : Rows
         public Huffman? Dc, Ac;
         public int[]? Table;
         public short[] Steps = [];
-        public short[] Coefficients = [];
+        public short[] Coefficients = []; // of a progressive file, as many as are stored for each block
+
+        /// <summary>A smaller picture needs only the lowest frequencies. All others, on which no later bit of the file depends, share one more place.</summary>
+        public int Stored => Size == 8 ? 64 : Size * Size + 1;
+
+        /// <summary>Where a coefficient is stored, in the order of the zigzag.</summary>
+        public byte[] Places => PlacesOf[BitOperations.Log2((uint)Size)];
         public ulong[] Filled = []; // for every block of a progressive file, which frequencies above the average have arrived, in the order of the zigzag
         public byte[] Samples = []; // either all of them or two rows of MCUs, the odd one below the even one, whichever comes first in the photo
         public int Above;           // how many rows of blocks are missing above those that are being made
@@ -942,7 +963,7 @@ internal sealed class Jpeg : Rows
 
         /// <summary>The first look at some frequencies of one block of a progressive file.</summary>
         [MethodImpl(Lanes.Hot)]
-        public bool Band(Huffman table, scoped Span<short> block, ref ulong filled, int first, int last, int shift, ref int endOfBand)
+        public bool Band(Huffman table, scoped Span<short> block, ReadOnlySpan<byte> places, ref ulong filled, int first, int last, int shift, ref int endOfBand)
         {
             ReadOnlySpan<int> shortcut = table.Shortcut;
             var (bits, count) = (_bits, _count);
@@ -965,7 +986,7 @@ internal sealed class Jpeg : Rows
                         (_bits, _count) = (bits, count);
                         return (entry & 0xFF00) == Huffman.Nothing;
                     }
-                    block[ZigZag[k]] = (short)((entry >> 16) << shift);
+                    block[places[k]] = (short)((entry >> 16) << shift);
                     filled |= 1ul << k;
                     continue;
                 }
@@ -986,7 +1007,7 @@ internal sealed class Jpeg : Rows
                 {
                     k += run;
                     if (k > last) return false;
-                    block[ZigZag[k]] = (short)(Signed(size) << shift);
+                    block[places[k]] = (short)(Signed(size) << shift);
                     filled |= 1ul << k;
                 }
                 (bits, count) = (_bits, _count);
@@ -997,7 +1018,7 @@ internal sealed class Jpeg : Rows
 
         /// <summary>One more bit for some frequencies of one block: new coefficients, and in between a correction for each one already there.</summary>
         [MethodImpl(Lanes.Hot)]
-        public bool Refine(Huffman table, scoped Span<short> block, ref ulong filled, int first, int last, int shift, ref int endOfBand)
+        public bool Refine(Huffman table, scoped Span<short> block, ReadOnlySpan<byte> places, ref ulong filled, int first, int last, int shift, ref int endOfBand)
         {
             for (var k = first; k <= last; k++)
             {
@@ -1010,13 +1031,13 @@ internal sealed class Jpeg : Rows
                 else if (run < 15)
                 {
                     endOfBand = (1 << run) - 1 + Take(run);
-                    Refine(block, filled, k, last, shift);
+                    Refine(block, places, filled, k, last, shift);
                     return true;
                 }
-                k = Refine(block, filled, k, last, shift, run);
+                k = Refine(block, places, filled, k, last, shift, run);
                 if (added == 0) continue;
                 if (k > last) return false;
-                block[ZigZag[k]] = (short)added;
+                block[places[k]] = (short)added;
                 filled |= 1ul << k;
             }
             return true;
@@ -1024,7 +1045,7 @@ internal sealed class Jpeg : Rows
 
         /// <summary>Corrects coefficients until <paramref name="zeros"/> empty places have been passed. Returns the next empty place.</summary>
         [MethodImpl(Lanes.Hot)]
-        public int Refine(scoped Span<short> block, ulong filled, int k, int last, int shift, int zeros = 64)
+        public int Refine(scoped Span<short> block, ReadOnlySpan<byte> places, ulong filled, int k, int last, int shift, int zeros = 64)
         {
             var (bits, count, step) = (_bits, _count, 1 << shift);
             for (var rest = filled & ulong.MaxValue << k & ulong.MaxValue >> 63 - last; rest != 0; rest &= rest - 1)
@@ -1039,7 +1060,7 @@ internal sealed class Jpeg : Rows
                     Fill();
                     (bits, count) = (_bits, _count);
                 }
-                ref var value = ref block[ZigZag[next]];
+                ref var value = ref block[places[next]];
                 if ((long)bits < 0 && (value & step) == 0) value += (short)(value > 0 ? step : -step);
                 bits <<= 1;
                 count--;
