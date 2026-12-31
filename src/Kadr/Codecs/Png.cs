@@ -12,8 +12,8 @@ namespace Kadr.Codecs;
 /// <summary>Decoded picture: 8-bit RGBA, not premultiplied, rows from the top.</summary>
 internal sealed record Pixels(int Width, int Height, byte[] Rgba)
 {
-    // A fully transparent source sample may have colour even if it rounded to black.
-    public bool Hidden16 { get; init; }
+    /// <summary>Of a file with 16 bits a sample: whether the decoder saw that no pixel without opacity has a colour. In these 8 bits a dark one could no longer be seen.</summary>
+    public bool NothingHidden { get; init; }
 }
 
 /// <summary>
@@ -74,7 +74,7 @@ internal static class Png
     private static Pixels? Unpack(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency, ReadOnlySpan<byte> file, List<(int At, int Length)> packed, HighRange? bright, CancellationToken ct)
     {
         var lookup = Lookup(h, palette, transparency);
-        var hidden16 = false;
+        var hidden = false;
         var result = GC.AllocateUninitializedArray<byte>(h.Width * h.Height * 4); // every pixel is written, or null returned
         var longest = (int)(((long)h.Width * h.BitsPerPixel + 7) / 8 + 1);
         var data = new Inflate(file, packed, longest, (long)longest * h.Height, ct);
@@ -97,7 +97,8 @@ internal static class Png
                 bytes.CopyTo(row);
                 if (!Unfilter(row[0], row.AsSpan(1), above.AsSpan(1), Math.Max(1, h.BitsPerPixel / 8))) return null;
                 var target = result.AsSpan(line * h.Width * 4, h.Width * 4);
-                if (!Expand(h, row.AsSpan(1), lookup, transparency, target[(x * 4)..], width, stepX * 4, ref hidden16)) return null;
+                if (!Expand(h, row.AsSpan(1), lookup, transparency, target[(x * 4)..], width, stepX * 4)) return null;
+                if (h.Depth == 16 && !hidden) hidden = Hides(row.AsSpan(1), h.BitsPerPixel / 8, h.Colour is 0 or 4 ? 2 : 6, target[(x * 4)..], width, stepX * 4);
                 if (fine.Length > 0)
                 {
                     Fine(row.AsSpan(1), h.BitsPerPixel / 16, fine);
@@ -106,7 +107,7 @@ internal static class Png
                 (row, above) = (above, row);
             }
         }
-        return data.Sound() ? new(h.Width, h.Height, result) { Hidden16 = hidden16 } : null;
+        return data.Sound() ? new(h.Width, h.Height, result) { NothingHidden = h.Depth == 16 && !hidden } : null;
     }
 
     /// <summary>
@@ -262,7 +263,7 @@ internal static class Png
     private static uint Pack(int red, int green, int blue, int alpha) => (uint)(red | green << 8 | blue << 16 | alpha << 24);
 
     [MethodImpl(Lanes.Hot)]
-    private static bool Expand(Header h, ReadOnlySpan<byte> row, uint[]? lookup, ReadOnlySpan<byte> transparency, Span<byte> target, int width, int step, ref bool hidden16)
+    private static bool Expand(Header h, ReadOnlySpan<byte> row, uint[]? lookup, ReadOnlySpan<byte> transparency, Span<byte> target, int width, int step)
     {
         if (lookup is not null)
         {
@@ -300,10 +301,6 @@ internal static class Png
             for (; done <= width - 2 && (done * channels * 2) + 16 <= row.Length; done += 2)
             {
                 var two = Vector128.Shuffle(Vector128.Create(row.Slice(done * channels * 2, 16)), order).AsUInt16();
-                // Each 64-bit lane is a complete RGBA pixel. Test the original samples before rounding.
-                if (channels == 4 && !hidden16 &&
-                    ((two[3] == 0 && two.AsUInt64()[0] != 0) || (two[7] == 0 && two.AsUInt64()[1] != 0)))
-                    hidden16 = true;
                 var samples = Vector128.Narrow(Vector128.WidenLower(two) * all + half >>> 16, Vector128.WidenUpper(two) * all + half >>> 16);
                 (Vector128.Narrow(samples, samples).AsUInt32() | Vector128.Create(alpha)).GetLower().AsByte().CopyTo(target.Slice(done * 4, 8));
             }
@@ -316,9 +313,6 @@ internal static class Png
             into[1] = grey ? into[0] : Sample(pixel, 1, wide);
             into[2] = grey ? into[0] : Sample(pixel, 2, wide);
             into[3] = h.Colour is 4 or 6 ? Sample(pixel, channels - 1, wide) : clear && Matches(pixel, transparency, channels, wide) ? (byte)0 : (byte)255;
-            if (wide && into[3] == 0 && !hidden16 &&
-                (clear || (pixel[^2] | pixel[^1]) == 0) && pixel[..(grey ? 2 : 6)].ContainsAnyExcept((byte)0))
-                hidden16 = true;
         }
         return true;
 
@@ -332,6 +326,15 @@ internal static class Png
                 if (pixel[c] != BinaryPrimitives.ReadUInt16BigEndian(clear[(c * 2)..])) return false;
             return true;
         }
+    }
+
+    /// <summary>Whether a pixel of a row with 16 bits has no opacity in <paramref name="target"/> but a colour in the file, where it comes first.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static bool Hides(ReadOnlySpan<byte> row, int size, int colour, ReadOnlySpan<byte> target, int width, int step)
+    {
+        for (var i = 0; i < width; i++)
+            if (target[i * step + 3] == 0 && row.Slice(i * size, colour).ContainsAnyExcept((byte)0)) return true;
+        return false;
     }
 
     /// <summary>The colours of a row with 16 bits as numbers up to <see cref="HighRange.Most"/>: first all red, then green, then blue.</summary>

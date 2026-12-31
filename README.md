@@ -7,7 +7,7 @@
 *Kadr* is Polish for "frame".
 
 ```sh
-dotnet add package Kadr --version 0.1.0-preview.6
+dotnet add package Kadr --prerelease
 ```
 
 ## Make a thumbnail
@@ -29,6 +29,8 @@ else if (result is PhotoResult.Rejected no)
     Console.Error.WriteLine($"{no.Reason}: {no.Message}");
 }
 ```
+
+## Accept an upload in ASP.NET Core
 
 For an ASP.NET Core endpoint that accepts the image itself as the request body, use the stream overload. A multipart form needs separate form handling.
 
@@ -89,7 +91,7 @@ var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {p
 var similar = photo.Fingerprint?.DistanceTo(stored) <= 10;
 ```
 
-A fingerprint can help group similar photos. Different invoices on the same form can look almost identical. Keep document identifiers separate.
+Call `Photo.Inspect(bytes)` to read the format, dimensions, orientation and page count without decoding the image. A fingerprint can help group similar photos. Different invoices on the same form can look almost identical. Keep document identifiers separate.
 
 ## Work with documents
 
@@ -167,7 +169,7 @@ All of it is in this repository, written from the specifications.
 
 **HDR** photos that phones save as JPEG are read as the ordinary picture they hold for other programs. A PNG or AVIF in HDR colours (PQ or HLG) is made darker where it is too bright for an ordinary screen, with the rest left as it is.
 
-It runs wherever .NET does, and works with trimming and NativeAOT: a whole native program that makes thumbnails takes 1.7 MB on Windows.
+It runs wherever .NET does, and works with trimming and NativeAOT: a whole native program that makes thumbnails takes 2.8 MB on Windows.
 
 ## Status
 

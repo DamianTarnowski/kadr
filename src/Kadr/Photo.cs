@@ -17,8 +17,8 @@ public static class Photo
 
     /// <summary>
     /// Makes several results of one photo, for example a thumbnail, a card and a full view. They come in the order of the requests, each of them finished or
-    /// rejected on its own. Each successful result owns its bytes. Requests for the same page can share decoded pixels. Streaming JPEGs and large outputs
-    /// may require a separate read for document processing. Small results may differ slightly from those obtained separately. All results stay in memory until the call returns.
+    /// rejected on its own. The photo is read only once, which takes less time than one call for each; only for a <see cref="PhotoRequest.Document"/> it is read again when it is a JPEG or when another result is large. A small
+    /// result may differ from what it would be alone, though not visibly: then it is made from a photo that is already read smaller. The results wait in memory for each other.
     /// </summary>
     /// <inheritdoc cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)" path="/exception"/>
     public static IReadOnlyList<PhotoResult> ProcessMany(ReadOnlySpan<byte> data, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
@@ -97,13 +97,6 @@ public static class Photo
     private static PhotoResult[] Run(ReadOnlySpan<byte> data, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        if (requests.Length == 0) return [];
-        if (!Array.Exists(requests, r => r.PageIndex != 0))
-        {
-            var made = Check(data, 0, limits, out var first) is { } refusal
-                ? All(refusal, requests) : Engine.Process(data, first, 0, requests, limits, ct);
-            return From(first, made);
-        }
         var results = new PhotoResult[requests.Length];
         // Every page is a picture of its own, with a size and limits of its own.
         foreach (var page in requests.Select(request => request.PageIndex).Distinct())
@@ -121,16 +114,14 @@ public static class Photo
         if (pixels.Width == 0) throw new ArgumentException("There are no pixels.", nameof(pixels));
         ct.ThrowIfCancellationRequested();
         var header = new PhotoHeader(PhotoFormat.Pixels, pixels.Width, pixels.Height);
-        if (requests.Length == 0) return [];
         if (CheckSize(pixels.Width, pixels.Height, limits) is { } no) return From(header, All(no, requests));
-        // Raw pixels describe a single page. Reject other indices before allocating or encoding.
-        var first = Array.Exists(requests, r => r.PageIndex != 0) ? Array.FindAll(requests, r => r.PageIndex == 0) : requests;
-        PhotoResult[] made = first.Length == 0 ? []
-            : Engine.Process(default, header, 0, first, limits, ct, ready: new(pixels.Width, pixels.Height, pixels.ToRgba(ct)));
-        if (first == requests) return From(header, made);
-        var results = new PhotoResult[requests.Length];
-        for (int i = 0, next = 0; i < results.Length; i++)
-            results[i] = requests[i].PageIndex == 0 ? made[next++] : NoPage(requests[i].PageIndex, 1);
+        var results = Array.ConvertAll(requests, request => (PhotoResult)NoPage(request.PageIndex, 1));
+        var some = Array.FindAll(requests, request => request.PageIndex == 0);
+        if (some.Length > 0)
+        {
+            var made = Engine.Process(default, header, 0, some, limits, ct, ready: new(pixels.Width, pixels.Height, pixels.ToRgba(ct)));
+            for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].PageIndex == 0) results[i] = made[next++];
+        }
         return From(header, results);
     }
 

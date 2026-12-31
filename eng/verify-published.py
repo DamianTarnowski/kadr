@@ -24,7 +24,7 @@ def verify(path):
     version = path.name.removeprefix("Kadr.").removesuffix(".nupkg").lower()
     url = f"https://api.nuget.org/v3-flatcontainer/kadr/{version}/kadr.{version}.nupkg"
     local = contents(path)
-    deadline = time.monotonic() + 540
+    deadline = time.monotonic() + 1500
     while True:
         try:
             with urlopen(url, timeout=15) as response, TemporaryFile() as remote:
@@ -44,7 +44,7 @@ def verify(path):
         except (HTTPException, OSError, zipfile.BadZipFile, zlib.error):
             pass
         if time.monotonic() >= deadline:
-            raise SystemExit(f"Unable to confirm {path.name} on NuGet.org within nine minutes")
+            raise SystemExit(f"Unable to confirm {path.name} on NuGet.org within 25 minutes")
         time.sleep(15)
 
 

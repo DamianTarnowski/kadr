@@ -241,9 +241,8 @@ internal static class Engine
     internal static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct, PhotoSheet? page = null)
     {
         var request = order.Request;
-        // A 16-bit PNG must be checked before its samples are rounded to eight bits.
-        if (order.Kept is { } kept && (kept.Deep ? !picture.Hidden16 : !HiddenColour(picture.Rgba)))
-            return Result(kept, Look.At(picture), order, header);
+        // Colours under full transparency must not get out, and here they would.
+        if (order.Kept is { } kept && (kept.Deep ? picture.NothingHidden : MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(1u, 0xFFFFFFu) < 0)) return Result(kept, Look.At(picture), order, header);
         if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         picture = Dress(picture, order, request.Overlay?.For(order.Width, order.Height, ct));
         ct.ThrowIfCancellationRequested();
@@ -259,16 +258,6 @@ internal static class Engine
         }
         var (file, quality) = Encode(picture, request, ct);
         return Result(file, quality, look, order, header, page);
-    }
-
-    [MethodImpl(Lanes.Hot)]
-    private static bool HiddenColour(ReadOnlySpan<byte> rgba)
-    {
-        if (BitConverter.IsLittleEndian)
-            return MemoryMarshal.Cast<byte, uint>(rgba).IndexOfAnyInRange(1u, 0xFFFFFFu) >= 0;
-        for (int i = 0; i + 3 < rgba.Length; i += 4)
-            if (rgba[i + 3] == 0 && (rgba[i] | rgba[i + 1] | rgba[i + 2]) != 0) return true;
-        return false;
     }
 
     /// <summary>Whether a file that is there already is what was asked for.</summary>
