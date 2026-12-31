@@ -45,6 +45,7 @@ jobs:
           case "$PART" in
             decoders)
               for format in Jpeg WebP Gif Bmp Avif Tiff; do tests "$TIME $format" net11.0 'DecoderTests.Broken_files*'; done
+              tests "$TIME Png" net11.0 'ZlibTests.Damaged_data_are_refused_in_the_same_place'
               tests "$TIME" net11.0 'ColourTableTests.Broken_tables*' ;;
             *)
               [ "$PART" = photos ] || export DOTNET_EnableHWIntrinsic=0
