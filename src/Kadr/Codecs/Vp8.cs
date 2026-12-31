@@ -323,7 +323,7 @@ internal sealed class Vp8
         static bool Bit(ReadOnlySpan<byte> data, ref int at, ref ulong window, ref int count, ref uint range, ref bool ended, int chance)
         {
             if (typeof(T) == typeof(Near) && count < 0) (at, window, count, ended) = BoolReader.Load(data, at, window, count);
-            var split = 1 + ((range - 1) * (uint)chance >> 8);
+            var split = range * (uint)chance + (256 - (uint)chance) >> 8; // 1 + ((range - 1) * chance >> 8) in fewer steps that wait for each other
             var bound = (ulong)split << 56;
             // Both ways end on their own, so that the caller jumps once and not twice.
             if (window >= bound)
@@ -945,7 +945,7 @@ internal sealed class Vp8
         public bool Bit(int chance)
         {
             if (_count < 0) (_at, _window, _count, Ended) = Load(_data, _at, _window, _count);
-            var split = 1 + ((_range - 1) * (uint)chance >> 8);
+            var split = _range * (uint)chance + (256 - (uint)chance) >> 8;
             var bound = (ulong)split << 56;
             if (_window >= bound)
             {
