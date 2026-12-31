@@ -1,0 +1,55 @@
+name: Benchmark
+
+# Kadr beside other libraries for .NET, on machines that anybody can use. What is measured and how: docs/comparison.md.
+on:
+  workflow_dispatch:
+    inputs:
+      precise:
+        description: More runs of everything
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      PRECISE: ${{ inputs.precise && '--precise' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - run: dotnet build bench/Kadr.Compare -c Release
+      # One after another, so that nothing disturbs the measurement of time. Each runs even if the one before it fails.
+      - name: Speed and memory
+        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- speed memory --out results $PRECISE
+      - name: Quality
+        if: ${{ !cancelled() }}
+        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- quality --out results $PRECISE
+      - name: Behaviour, size and NativeAOT
+        if: ${{ !cancelled() }}
+        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- behaviour published --out results
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: for part in results/*.md; do printf '\n## %s\n\n' "$(basename "$part" .md)"; cat "$part"; done >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.os }}
+          path: |
+            results/*.md
+            results/*.json
+            results/benchmarkdotnet/**/*.json
+          if-no-files-found: error

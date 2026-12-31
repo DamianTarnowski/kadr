@@ -1,11 +1,24 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- 3.1.12 is the last version that builds without a licence key. With a key of your own: -p:ImageSharpVersion=4.1.4 -->
+    <ImageSharpVersion Condition="'$(ImageSharpVersion)' == ''">3.1.12</ImageSharpVersion>
   </PropertyGroup>
   <ItemGroup>
-    <PackageVersion Include="SixLabors.ImageSharp" Version="3.1.12" />
+    <PackageVersion Include="SixLabors.ImageSharp" Version="$(ImageSharpVersion)" />
     <PackageVersion Include="SkiaSharp" Version="4.159.0" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.159.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
+  </ItemGroup>
+  <!-- Only for bench/Kadr.Compare. -->
+  <ItemGroup>
+    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+    <PackageVersion Include="Magick.NET-Q8-AnyCPU" Version="15.1.2" />
+    <PackageVersion Include="NetVips" Version="3.2.0" />
+    <PackageVersion Include="NetVips.Native" Version="8.18.8" />
+    <PackageVersion Include="PhotoSauce.MagicScaler" Version="0.15.0" />
+    <PackageVersion Include="PhotoSauce.NativeCodecs.Libjpeg" Version="3.2.0-preview1" />
+    <PackageVersion Include="PhotoSauce.NativeCodecs.Libpng" Version="1.6.59-preview1" />
+    <PackageVersion Include="PhotoSauce.NativeCodecs.Libwebp" Version="1.6.0-preview1" />
   </ItemGroup>
 </Project>
