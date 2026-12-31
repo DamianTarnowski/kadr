@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-preview.6
+## 0.1.0
 
 - `PhotoRequest.KeepEncoded`: when nothing about the picture has to change, it stays as it is compressed and loses nothing. Only the metadata goes, also the place where the photo was taken.
 - `PhotoPixels`: a picture that the program already has in memory, such as a page drawn by a PDF library, as RGBA, BGRA, BGRX, RGB, BGR or grey. `PhotoFormat.Pixels` stands for it in `PhotoResult.Done.Source`; it is not a format of files.
