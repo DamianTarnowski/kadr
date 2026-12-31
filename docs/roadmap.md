@@ -11,16 +11,16 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 | GIF (first frame) and BMP, read | ours |
 | Colours: ICC with primaries and curves, `cICP`, `gAMA`, `cHRM` | ours |
 | Colours: ICC with tables, mostly print profiles (`mft1`, `mft2`, `mAB`; three channels and four inks) | ours |
-| JPEG, write (4:2:0, from quality 90 up 4:4:4, fitted Huffman tables) | ours |
+| JPEG, write (4:2:0, from quality 90 up and for documents 4:4:4, fitted Huffman tables) | ours |
 | WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
 | WebP, write (lossy, lossless, transparency) | ours |
+| Photos of documents: finding the sheet, laying it flat, even light | ours |
 
 ## Order
 
-1. A mode for photographed documents: find the page, straighten it, even out the light.
-2. A crop that finds what matters by itself, and a choice of the output format by the picture.
-3. Speed where others are still ahead: reading on ARM.
-4. Output to a stream.
+1. A crop that finds what matters by itself, and a choice of the output format by the picture.
+2. Speed where others are still ahead: reading on ARM.
+3. Output to a stream.
 
 ## Several sizes at once
 
@@ -37,6 +37,41 @@ The small results differ a little from those made alone. Against resizing the wh
 ## A limit on the size of the result
 
 `MaxOutputBytes` saves the picture again until it fits, and foresees each size from those before. On 27 pictures with every quality from 1 to 100 written out beforehand, 60,000 random limits took 3 to 5 files on average, and the quality found was 0.1 to 0.2 lower than the best that fits (at most 3). No limit that could be met was refused. On the Kodak photos at quality 85 with a limit of 80% of the file, a WebP takes 105 ms instead of 35 on the M2, a JPEG 12 instead of 8. When the first file fits, there is no second one.
+
+## Photos of documents
+
+The sheet is looked for in a picture of 400 px: edges, then lines, then every four lines that could be a sheet. A small network of 25 inputs and 24 hidden units says how likely each of them is one, from how clear its sides are, what lies beyond its corners, and how much the inside looks like paper with print on it. Its numbers were learned from about 6,000 drawn photos. The sides of the winner are then measured again at 1000 px. When there is doubt the whole photo stays.
+
+**Drawn photos.** Sheets of six kinds on seven kinds of ground, with perspective, shadows, warm light, curled edges, fingers, noise and JPEG, 600 with a sheet and 400 without. None of them was used for learning or for choosing a threshold, and the pictures behind the sheets are others. Right means that no side is off by more than 2% of the diagonal.
+
+| | Kadr | Apple Vision |
+|---|---|---|
+| Whole sheet in the photo (432): found | 92.1% | 94.2% |
+| found and right | 91.2% | 79.4% |
+| error, middle and 95th percentile, % of the diagonal | 0.01, 0.09 | 0.38, 0.63 |
+| Sheet that fills the photo (21): cut out by mistake | 0 | 4 |
+| No sheet (400): found by mistake | 0 | 18 |
+
+Real sheets are not as flat as drawn ones, so in life the error is larger than 0.01%. White paper on white paper (75% found) and on a checked cloth (72%), and sheets held in a hand (75%) are the hardest. When a sheet reaches out of the photo, 28% are found and 22% are right; the rest stay whole photos, and 9 of 147 were cut wrongly. The proportions of the sheet are off by 0.3% at the 95th percentile and by 4% at most.
+
+**Real photos.** 40 from Wikimedia Commons, judged by eye. They were looked at while the mode was made, so they are no blind test. 23 show one sheet with ground around it: Kadr finds 10 of them, all rightly, and Apple Vision about 19. Kadr found no sheet where there was none, Apple a vending machine, a ticket machine and a meal. This is the weakest part: receipts cut off at one end, crumpled ones and tickets with a pattern stay as they are. An application that lets people move the corners (`FindPage`, then `Page`) is not hurt by it.
+
+**Can it be read?** 50 drawn 12-megapixel photos, read by Apple's text recognition; the share of words that came out right, in any order.
+
+| | Without the mode | With it |
+|---|---|---|
+| The photo itself | 79.5% | |
+| 2000 px, JPEG 80 | 91.3% | 97.4% |
+| 2000 px, at most 150 kB | 89.6% | 97.4% |
+| 2000 px, at most 80 kB | 83.5% | 95.9% |
+
+Counting characters in the order they are read, 95.2% become 97.3% at 2000 px, but receipts get worse, from 88.7% to 85.1%: laid flat, the names and the prices are read as two columns. Straightening does most of it. Even light and crisper letters are for people; the program reads the sheet as well without them.
+
+**Even light.** The paper is made white where it is paper, and coloured ink stays coloured. Without a sheet the light is touched only when nearly all of the photo looks like paper with print on it, and not at all when there may be a sheet somewhere in it. Of the 24 Kodak photos, in colour and in grey, none changes. Something else can still pass for paper: the light changed in 20 of the 400 drawn photos without a sheet, 15 bare wooden tables and 5 views of sea, beach or sails. Coloured paper becomes white, and faint print stays faint.
+
+**Colour in a JPEG.** At quality 80 keeping all colour (4:4:4) makes the file 17% larger. Text was read equally well either way, but small red and blue letters are 2.8 dB closer to the original, and 1.8 dB when both files are of the same size.
+
+**Cost.** On the M2 a 12-megapixel JPEG to a JPEG of 2000 px takes 112 ms of processor time instead of 78, of which 29 are the search. In its full size a 64-megapixel JPEG takes 583 MB instead of 119, because the sheet cannot be turned row by row; at 2000 px 118 MB instead of 66. A cancelled call ended after at most 0.12 s.
 
 ## Agreement with Skia
 

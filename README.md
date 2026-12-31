@@ -29,6 +29,9 @@ new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(
 
 // A product in a white frame.
 new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
+
+// A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
+new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
 ```
 
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.

@@ -1,5 +1,12 @@
 # Changelog
 
+## Not released yet
+
+A mode for photographed documents.
+
+- `PhotoRequest.Document`: finds the sheet in a photo of an invoice, a receipt or a letter, lays it flat, makes its paper white and its letters crisp. When no sheet is seen clearly, the whole photo stays.
+- `PhotoDocument.Page` takes the corners from the application, `Photo.FindPage` gives them to it, and `PhotoResult.Done.Page` tells what was straightened.
+
 ## 0.1.0-preview.3 (2026-12-31)
 
 Several sizes at once, a limit on the size of the file, a point to keep in view, and much less memory.
