@@ -95,7 +95,6 @@ internal sealed class Vp8Writer
     private const int SureWhole = 13, SureSmall = 13;
 
     /// <summary>The body of a <c>VP8 </c> chunk. Null when a side, or what has to be said about the blocks, is too long for the format.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default, int mostModes = MostModes)
     {
         if (picture.Width > MaxSide || picture.Height > MaxSide) return null;
@@ -103,7 +102,6 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>The same for a picture without transparency that comes row by row. Null as well when the file it comes from is damaged.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Rows picture, ReadOnlySpan<byte> source, int quality, CancellationToken ct)
     {
         var (width, height) = (picture.Width, picture.Height);
@@ -113,7 +111,6 @@ internal sealed class Vp8Writer
         return new Vp8Writer(width, height, quality, small: false, pages).Collect(picture, source, ct) is { } planes ? Encode(null, planes, width, height, quality, pages, ct, MostModes) : null;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private static byte[]? Encode(Pixels? visible, byte[]? planes, int width, int height, int quality, Stack<ushort[]> pages, CancellationToken ct, int mostModes)
     {
         // The part of the file that says how every block was guessed may take half a megabyte. A picture of tens of megapixels at a high quality can need more.
@@ -139,7 +136,6 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>Quality to the index of the step tables, on the same scale as libwebp.</summary>
-    [MethodImpl(Lanes.Hot)]
     private static int Index(int quality)
     {
         var part = quality / 100.0;
@@ -209,7 +205,6 @@ internal sealed class Vp8Writer
     }
 
     /// <summary>All rows of macroblocks as luma and chroma, one after another, the way they lie in the work space.</summary>
-    [MethodImpl(Lanes.Hot)]
     private byte[]? Collect(Rows picture, ReadOnlySpan<byte> source, CancellationToken ct)
     {
         var planes = GC.AllocateUninitializedArray<byte>(_high * 24 * _stride);
@@ -315,7 +310,6 @@ internal sealed class Vp8Writer
     /// the calmer ones get smaller steps. Those in the middle, by the bits they take, keep the step of the quality asked for, so that the file stays as long as it was.
     /// Macroblocks of which nothing is seen have no say in that, and get the largest step.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     private void Divide(Pixels? picture, byte[]? planes, CancellationToken ct)
     {
         const int Unseen = -1;
@@ -338,7 +332,7 @@ internal sealed class Vp8Writer
         }
         if (weights == 0) { _segments = [new(_index)]; return; }
         var (middle, range) = ((int)(sum / weights), most - least + 1);
-        Span<long> sums = stackalloc long[4], counts = stackalloc long[4];
+        var (sums, counts) = (new long[4], new long[4]);
         foreach (var value in busy)
         {
             if (value == Unseen) continue;
@@ -358,7 +352,11 @@ internal sealed class Vp8Writer
             groups[group] = (byte)(segments.Count - 1);
         }
         _segments = [.. segments];
-        if (_segments.Length > 1) _segmentOf = [.. busy.Select(value => value == Unseen ? (byte)(segments.Count - 1) : groups[(value - least) * 4 / range])];
+        if (_segments.Length > 1)
+        {
+            _segmentOf = new byte[busy.Length];
+            for (var i = 0; i < busy.Length; i++) _segmentOf[i] = busy[i] == Unseen ? (byte)(segments.Count - 1) : groups[(busy[i] - least) * 4 / range];
+        }
 
         static bool Transparent(Pixels picture, int left, int top)
         {
@@ -397,7 +395,6 @@ internal sealed class Vp8Writer
 
     // ---- Choices ----
 
-    [MethodImpl(Lanes.Hot)]
     private void Row(int row)
     {
         _modesLeft.AsSpan().Clear();
@@ -440,7 +437,9 @@ internal sealed class Vp8Writer
         }
         var chroma = Chroma(_stride + Border / 2 + x * 8, row > 0, x > 0, above);
 
-        var empty = !levels.ContainsAnyExcept((short)0);
+        var any = Vector128<short>.Zero;
+        for (var i = 0; i < 25 * 16; i += 8) any |= Vector128.Create<short>(levels.Slice(i, 8));
+        var empty = any == Vector128<short>.Zero;
         _blocks[number] = new(small, (byte)mode, (byte)chroma, empty);
         if (empty)
         {
@@ -468,6 +467,7 @@ internal sealed class Vp8Writer
     private static readonly int[] WholePrices = [Bool.One(145) + Bool.Zero(156) + Bool.Zero(163), Bool.One(145) + Bool.One(156) + Bool.One(128), Bool.One(145) + Bool.Zero(156) + Bool.One(163), Bool.One(145) + Bool.One(156) + Bool.Zero(128)];
 
     /// <summary>What looks like the best way to guess all of the luma at once, and about what it costs.</summary>
+    [MethodImpl(Lanes.Hot)]
     private (int Mode, long Guess) Whole(int at, bool hasAbove, bool hasLeft)
     {
         Span<long> guesses = [long.MaxValue, long.MaxValue, long.MaxValue, long.MaxValue];
@@ -512,8 +512,9 @@ internal sealed class Vp8Writer
         for (var i = 0; i < 16; i++)
         {
             var block = back.Slice(i * 16, 16);
+            block[0] = 0;
+            var more = (Vector128.Create<short>(block[..8]) | Vector128.Create<short>(block.Slice(8, 8))) != Vector128<short>.Zero;
             block[0] = spread[i * 16];
-            var more = block[1..].ContainsAnyExcept((short)0);
             if (more || block[0] != 0) Vp8.Correct(block, more ? 2 : 1, _lumaDone, at + Offset(i), _stride);
         }
         return cost;
@@ -839,6 +840,7 @@ internal sealed class Vp8Writer
     private const int OneForSure = 15, MoreForSure = 11; // in 1/16 of a step
 
     /// <summary>Where the levels should end, and on which of the two ways. The levels are in the work space.</summary>
+    [MethodImpl(Lanes.Hot)]
     private (int End, int Way) Search(ReadOnlySpan<ushort> prices, int row, int first, int last, in Quantizer steps, long price, int shift, long start, out long least)
     {
         ReadOnlySpan<ushort> rows = Prices.Rows;
@@ -912,13 +914,12 @@ internal sealed class Vp8Writer
 
     // ---- The file ----
 
-    [MethodImpl(Lanes.Hot)]
     private byte[]? File(int width, int height, int mostModes)
     {
         var chances = _tokens.Fit(out var updates);
         var header = new Bool(_blocks.Length * 4);
         header.Bits(0, 2);                 // colours as usual, and the decoder has to clamp them
-        Span<int> counts = stackalloc int[4];
+        var counts = new int[4];
         if (_segmentOf is { } map) foreach (var segment in map) counts[segment]++;
         ReadOnlySpan<byte> segmentChances = [Chance(counts[0] + counts[1], counts[2] + counts[3]), Chance(counts[0], counts[1]), Chance(counts[2], counts[3])];
         header.Bit(128, _segmentOf is not null);
@@ -930,7 +931,9 @@ internal sealed class Vp8Writer
             foreach (var chance in segmentChances) { header.Bit(128, true); header.Bits(chance, 8); }
         }
         header.Bit(128, false);            // the better of the two filters for edges
-        header.Bits(_segments.Max(s => Smoothing(s.Index)), 6);
+        var smoothing = 0;
+        foreach (var segment in _segments) smoothing = Math.Max(smoothing, Smoothing(segment.Index));
+        header.Bits(smoothing, 6);
         header.Bits(0, 3);
         header.Bit(128, false);            // the same smoothing for all blocks
         header.Bits(0, 2);                 // one part with coefficients
@@ -942,47 +945,12 @@ internal sealed class Vp8Writer
             header.Bit(Vp8Tables.CoefficientUpdates[i], updates[i]);
             if (updates[i]) header.Bits(chances[i], 8);
         }
-        var empty = _blocks.Count(b => b.Empty);
+        var empty = 0;
+        foreach (var block in _blocks) if (block.Empty) empty++;
         var skip = Math.Clamp((int)(255L * (_blocks.Length - empty) / _blocks.Length), 1, 255);
         header.Bit(128, empty > 0);
         if (empty > 0) header.Bits(skip, 8);
-
-        var above = new byte[_wide * 4];
-        Span<byte> left = stackalloc byte[4];
-        for (var i = 0; i < _blocks.Length; i++)
-        {
-            var x = i % _wide;
-            if (x == 0) left.Clear();
-            var block = _blocks[i];
-            if (_segmentOf is not null)
-            {
-                var segment = _segmentOf[i];
-                header.Bit(segmentChances[0], segment > 1);
-                header.Bit(segmentChances[1 + (segment >> 1)], (segment & 1) != 0);
-            }
-            if (empty > 0) header.Bit(skip, block.Empty);
-            header.Bit(145, !block.Small);
-            if (block.Small)
-                for (var k = 0; k < 16; k++)
-                {
-                    ref var top = ref above[x * 4 + (k & 3)];
-                    var mode = _smallModes[i * 16 + k];
-                    header.SmallMode(Vp8Tables.SmallModes.Slice(top * 90 + left[k >> 2] * 9, 9), mode);
-                    top = left[k >> 2] = mode;
-                }
-            else
-            {
-                var far = block.Mode is Motion or Across;
-                header.Bit(156, far);
-                header.Bit(far ? 128 : 163, block.Mode is Motion or Up);
-                above.AsSpan(x * 4, 4).Fill(block.Mode);
-                left.Fill(block.Mode);
-            }
-            header.Bit(142, block.Chroma != Dc);
-            if (block.Chroma == Dc) continue;
-            header.Bit(114, block.Chroma != Up);
-            if (block.Chroma != Up) header.Bit(183, block.Chroma == Motion);
-        }
+        Modes(header, segmentChances, empty > 0 ? skip : -1);
         // libwebp, when it gets a file piece by piece, refuses a first part of which nothing is left once the header has been read. One byte more is always enough.
         var first = header.End(spare: 1);
         if (first.Length >= mostModes) return null;
@@ -1006,6 +974,48 @@ internal sealed class Vp8Writer
             if (value == 0) return;
             header.Bits(value, bits);
             header.Bit(128, false); // not below zero
+        }
+    }
+
+    /// <summary>How every macroblock was guessed. With a <paramref name="skip"/> of zero or more it is also said whether there is anything in it.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private void Modes(Bool header, ReadOnlySpan<byte> segmentChances, int skip)
+    {
+        var above = new byte[_wide * 4];
+        Span<byte> left = stackalloc byte[4];
+        for (var i = 0; i < _blocks.Length; i++)
+        {
+            var x = i % _wide;
+            if (x == 0) left.Clear();
+            var block = _blocks[i];
+            if (_segmentOf is not null)
+            {
+                var segment = _segmentOf[i];
+                header.Bit(segmentChances[0], segment > 1);
+                header.Bit(segmentChances[1 + (segment >> 1)], (segment & 1) != 0);
+            }
+            if (skip >= 0) header.Bit(skip, block.Empty);
+            header.Bit(145, !block.Small);
+            if (block.Small)
+                for (var k = 0; k < 16; k++)
+                {
+                    ref var top = ref above[x * 4 + (k & 3)];
+                    var mode = _smallModes[i * 16 + k];
+                    header.SmallMode(Vp8Tables.SmallModes.Slice(top * 90 + left[k >> 2] * 9, 9), mode);
+                    top = left[k >> 2] = mode;
+                }
+            else
+            {
+                var far = block.Mode is Motion or Across;
+                header.Bit(156, far);
+                header.Bit(far ? 128 : 163, block.Mode is Motion or Up);
+                above.AsSpan(x * 4, 4).Fill(block.Mode);
+                left.Fill(block.Mode);
+            }
+            header.Bit(142, block.Chroma != Dc);
+            if (block.Chroma == Dc) continue;
+            header.Bit(114, block.Chroma != Up);
+            if (block.Chroma != Up) header.Bit(183, block.Chroma == Motion);
         }
     }
 
@@ -1035,7 +1045,6 @@ internal sealed class Vp8Writer
         private static ushort[] Next(Stack<ushort[]> pages) => pages.TryPop(out var page) ? page : new ushort[Page];
 
         /// <summary>Gives the pages away. Nothing can be added or written after that.</summary>
-        [MethodImpl(Lanes.Hot)]
         public void Leave()
         {
             foreach (var page in _full) pages.Push(page);
@@ -1063,7 +1072,8 @@ internal sealed class Vp8Writer
                 (_page, _count) = (Next(pages), 0);
             }
             ReadOnlySpan<byte> bands = Vp8.Bands;
-            var end = levels.LastIndexOfAnyExcept((short)0) + 1;
+            var zeros = Vector128.Narrow(Vector128.Equals(Vector128.Create(levels[..8]), default), Vector128.Equals(Vector128.Create(levels.Slice(8, 8)), default)).ExtractMostSignificantBits();
+            var end = 32 - BitOperations.LeadingZeroCount(~zeros & 0xFFFF); // behind the last one that is not zero
             var start = type * 264;
             var n = first;
             var p = start + bands[n] + context * 11;
@@ -1113,7 +1123,6 @@ internal sealed class Vp8Writer
         private void Raw(int chance, bool yes) => _page[_count++] = (ushort)(Fixed | chance * 2 | (yes ? 1 : 0));
 
         /// <summary>The chances that make the file smallest, together with what it costs to announce them.</summary>
-        [MethodImpl(Lanes.Hot)]
         public byte[] Fit(out bool[] updates)
         {
             var chances = Vp8Tables.Coefficients.ToArray();
@@ -1134,7 +1143,6 @@ internal sealed class Vp8Writer
         private static byte Fitted(long no, long yes) => (byte)Math.Clamp((no * 256 + (no + yes >> 1)) / (no + yes), 1, 255);
 
         /// <summary>The chances so far, held back by the usual ones while there is little to go by.</summary>
-        [MethodImpl(Lanes.Hot)]
         public byte[] SoFar()
         {
             const int Held = 16;
@@ -1143,7 +1151,6 @@ internal sealed class Vp8Writer
             return chances;
         }
 
-        [MethodImpl(Lanes.Hot)]
         public byte[] Write(ReadOnlySpan<byte> chances)
         {
             var file = new Bool((int)((_full.Count * (long)Page + _count) / 6) + 64);
@@ -1233,7 +1240,6 @@ internal sealed class Vp8Writer
             return extra;
         }
 
-        [MethodImpl(Lanes.Hot)]
         private static ushort[] BuildModes()
         {
             var prices = new ushort[SmallModes * SmallModes * SmallModes];
@@ -1245,7 +1251,14 @@ internal sealed class Vp8Writer
     /// <summary>The arithmetic coder of VP8.</summary>
     private sealed class Bool(int room)
     {
-        private static readonly ushort[] Table = [0, .. Enumerable.Range(1, 256).Select(i => (ushort)Math.Round(256 * Math.Log2(256.0 / i)))];
+        private static readonly ushort[] Table = BuildTable();
+
+        private static ushort[] BuildTable()
+        {
+            var table = new ushort[257];
+            for (var i = 1; i < table.Length; i++) table[i] = (ushort)Math.Round(256 * Math.Log2(256.0 / i));
+            return table;
+        }
 
         private byte[] _bytes = new byte[Math.Max(room, 64)];
         private int _length, _waiting; // bits behind the first eight
@@ -1321,7 +1334,6 @@ internal sealed class Vp8Writer
             _bytes[i]++;
         }
 
-        [MethodImpl(Lanes.Hot)]
         public ReadOnlySpan<byte> End(int spare = 0)
         {
             Array.Resize(ref _bytes, _length + 8 + spare);

@@ -67,7 +67,6 @@ internal sealed class Jpeg : Rows
     /// something else, its <paramref name="tables"/> may be kept apart, and whether three components are <paramref name="luma"/> and two differences is said there.
     /// Four then come as they are.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     public static Jpeg? Open(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part, Jpeg? tables = null, bool? luma = null)
     {
         var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part, _ct = ct, _luma = luma };
@@ -107,7 +106,6 @@ internal sealed class Jpeg : Rows
         return bits.Left || NextMarker(file, ref at, out var marker) && marker is >= 0xD0 and <= 0xD7;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool Read(ReadOnlySpan<byte> file, long maxPixels)
     {
         if (!file.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8])) return false;
@@ -168,7 +166,6 @@ internal sealed class Jpeg : Rows
     private bool Whole(bool ended) => _components.Length > 0 && Array.TrueForAll(_components, c => c.Missing[0] >= 0
         && (ended || !_progressive || Array.TrueForAll(c.Missing, bits => bits == 0)));
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadFrame(ReadOnlySpan<byte> body, bool progressive, long maxPixels, int bytesLeft)
     {
         if (_components.Length > 0 || body.Length < 6 || body[0] != 8) return false;
@@ -188,7 +185,9 @@ internal sealed class Jpeg : Rows
         (_mcuWide, _mcuHigh) = (Up(_width, 8 * _hMax), Up(_height, 8 * _vMax));
         // A block takes at least one bit for its average and, in a sequential file, another to say that nothing follows. A file too short
         // for its picture is turned away before any memory is taken for it.
-        if (components.Sum(c => (long)Up(Up(_width * c.H, _hMax), 8) * Up(Up(_height * c.V, _vMax), 8)) * (progressive ? 1 : 2) > bytesLeft * 8L) return false;
+        var blocks = 0L;
+        foreach (var c in components) blocks += (long)Up(Up(_width * c.H, _hMax), 8) * Up(Up(_height * c.V, _vMax), 8);
+        if (blocks * (progressive ? 1 : 2) > bytesLeft * 8L) return false;
         var part = (_part ?? new(0, 0, _width, _height)).Scale(_size / 8d);
         ((_left, _right), (_top, _bottom)) = (Around(part.Left, part.Width, Up(_width * _size, 8)), Around(part.Top, part.Height, Up(_height * _size, 8)));
         foreach (var c in components)
@@ -221,7 +220,6 @@ internal sealed class Jpeg : Rows
     /// <summary>The blocks that hold the samples for these pixels, and one more sample on both sides for the blend with the neighbours.</summary>
     private static (int First, int Last) Blocks(int first, int end, int own, int full, int size) => (Math.Max(first * own / full - 1, 0) / size, ((end - 1) * own / full + 1) / size);
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadQuantisation(ReadOnlySpan<byte> body)
     {
         while (!body.IsEmpty)
@@ -237,7 +235,6 @@ internal sealed class Jpeg : Rows
         return true;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadHuffman(ReadOnlySpan<byte> body)
     {
         while (!body.IsEmpty)
@@ -253,7 +250,6 @@ internal sealed class Jpeg : Rows
         return true;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadRestart(ReadOnlySpan<byte> body)
     {
         if (body.Length < 2) return false;
@@ -261,7 +257,6 @@ internal sealed class Jpeg : Rows
         return true;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadScan(ReadOnlySpan<byte> body, ReadOnlySpan<byte> file, ref int at, bool isFirst)
     {
         if (body.IsEmpty || _components.Length == 0) return false;
@@ -387,7 +382,6 @@ internal sealed class Jpeg : Rows
     }
 
     /// <summary>Makes the samples down to this row of MCUs.</summary>
-    [MethodImpl(Lanes.Hot)]
     private bool Reach(ReadOnlySpan<byte> file, int row)
     {
         for (; _done <= row && !_damaged; _done++)
@@ -423,7 +417,6 @@ internal sealed class Jpeg : Rows
             }
     }
 
-    [MethodImpl(Lanes.Hot)]
     public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
     {
         var y = _top + _given;
@@ -838,7 +831,6 @@ internal sealed class Jpeg : Rows
     // For every frequency its value at each place.
     private static readonly Vector128<float>[] Waves2 = BuildWaves(2), Waves4 = BuildWaves(4);
 
-    [MethodImpl(Lanes.Hot)]
     private static Vector128<float>[] BuildWaves(int size)
     {
         var waves = new Vector128<float>[size];
@@ -888,7 +880,12 @@ internal sealed class Jpeg : Rows
         public ReadOnlySpan<byte> Line(int y) => Samples.AsSpan(y % _lines * Stride * Size, Stride * Size);
 
         /// <summary>For every coefficient, how many low bits have not arrived yet; -1 when nothing has.</summary>
-        public readonly sbyte[] Missing = [.. Enumerable.Repeat((sbyte)-1, 64)];
+        public readonly sbyte[] Missing = new sbyte[64];
+
+        public Component()
+        {
+            for (var k = 0; k < 64; k++) Missing[k] = -1;
+        }
     }
 
     private sealed class Huffman
@@ -905,7 +902,6 @@ internal sealed class Jpeg : Rows
         private readonly int[] _limit = new int[18], _offset = new int[17];
         private byte[] _symbols = [];
 
-        [MethodImpl(Lanes.Hot)]
         public static Huffman? Build(ReadOnlySpan<byte> counts, ReadOnlySpan<byte> symbols)
         {
             var table = new Huffman { _symbols = symbols.ToArray() };
@@ -1214,7 +1210,6 @@ internal sealed class Jpeg : Rows
             return value < 1 << size - 1 ? value - (1 << size) + 1 : value;
         }
 
-        [MethodImpl(Lanes.Hot)]
         public bool Restart()
         {
             if (Exhausted) return false;

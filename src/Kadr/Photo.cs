@@ -93,10 +93,12 @@ public static class Photo
         ct.ThrowIfCancellationRequested();
         var results = new PhotoResult[requests.Length];
         // Every page is a picture of its own, with a size and limits of its own.
-        foreach (var page in requests.Select(request => request.PageIndex).Distinct())
+        for (var first = 0; first < requests.Length; first++)
         {
+            if (results[first] is not null) continue; // made together with an earlier one
             ct.ThrowIfCancellationRequested();
-            var some = Array.FindAll(requests, request => request.PageIndex == page);
+            var page = requests[first].PageIndex;
+            var some = requests.Length == 1 ? requests : Array.FindAll(requests, request => request.PageIndex == page);
             var made = Check(data, page, limits, out var header) is { } no ? All(no, some) : Engine.Process(data, header, page, some, limits, ct);
             From(header, made);
             for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].PageIndex == page) results[i] = made[next++];

@@ -9,11 +9,18 @@ internal sealed class Look(int width, int height)
 {
     private const int Side = 32;
 
-    private static readonly int[] Waves = [.. from wave in Enumerable.Range(0, Side) from at in Enumerable.Range(0, Side) select (int)Math.Round(4096 * Math.Cos((2 * at + 1) * wave * Math.PI / (2 * Side)))];
+    private static readonly int[] Waves = BuildWaves();
 
     private readonly long[] _light = new long[Side * Side];
     private long _red, _green, _blue, _seen;
     private int _y, _first;
+
+    private static int[] BuildWaves()
+    {
+        var waves = new int[Side * Side];
+        for (var i = 0; i < waves.Length; i++) waves[i] = (int)Math.Round(4096 * Math.Cos((2 * (i % Side) + 1) * (i / Side) * Math.PI / (2 * Side)));
+        return waves;
+    }
 
     public static Look At(Pixels picture)
     {

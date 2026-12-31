@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Collections.ObjectModel;
 
 namespace Kadr;
 
@@ -8,7 +9,7 @@ public sealed record PhotoLimits
     private const int MostSide = 65_535;
 
     // Written out, so that a new format is let in only by a decision, which the changelog then tells.
-    private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif];
+    private static readonly ReadOnlySet<PhotoFormat> All = new(new HashSet<PhotoFormat> { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif });
 
     /// <summary>
     /// The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, every format but TIFF, and animations of up to 1000 frames with 250 million pixels in all of them.
@@ -270,8 +271,8 @@ public sealed record PhotoRequest
         if (Width is { } width) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width, nameof(Width));
         if (Height is { } height) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height, nameof(Height));
         ArgumentOutOfRangeException.ThrowIfNegative(PageIndex);
-        if (!Enum.IsDefined(Fit)) throw new ArgumentOutOfRangeException(nameof(Fit), Fit, "There is no such way to fit.");
-        if (!Enum.IsDefined(Output)) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
+        if (Fit is < PhotoFit.Inside or > PhotoFit.Smart) throw new ArgumentOutOfRangeException(nameof(Fit), Fit, "There is no such way to fit.");
+        if (Output is < PhotoOutput.WebP or > PhotoOutput.Avif) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
         ArgumentOutOfRangeException.ThrowIfLessThan(Quality, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Quality, 100);
         if (MinQuality is { } lowest && (lowest < 1 || lowest > Quality)) throw new ArgumentOutOfRangeException(nameof(MinQuality), lowest, "MinQuality must lie between 1 and Quality.");

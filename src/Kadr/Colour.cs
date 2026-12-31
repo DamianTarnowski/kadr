@@ -24,7 +24,6 @@ internal abstract class Colour
     private static readonly byte[] Encoded = BuildEncoded();
 
     /// <summary>Null when the photo already is sRGB or does not say.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format, int page = 0)
     {
         var inks = false;
@@ -165,11 +164,10 @@ internal abstract class Colour
 
     private static Colour? Same(double[] primaries, float[] curve) => Build(primaries, curve, curve, curve);
 
-    [MethodImpl(Lanes.Hot)]
     private static Colour? OfJpeg(ReadOnlySpan<byte> file, out bool inks)
     {
         inks = false;
-        var parts = new SortedDictionary<int, byte[]>();
+        SortedDictionary<int, byte[]>? parts = null; // most photos have none
         var (total, count) = (0, 0);
         for (var at = 2; at + 4 <= file.Length && file[at] == 0xFF;)
         {
@@ -185,12 +183,12 @@ internal abstract class Colour
             {
                 // Parts are numbered from one, and each says how many there are.
                 total += body.Length - 14;
-                if (body[12] == 0 || body[12] > body[13] || (count != 0 && count != body[13]) || total > MaxProfile || !parts.TryAdd(body[12], body[14..].ToArray())) return Unknown;
+                if (body[12] == 0 || body[12] > body[13] || (count != 0 && count != body[13]) || total > MaxProfile || !(parts ??= []).TryAdd(body[12], body[14..].ToArray())) return Unknown;
                 count = body[13];
             }
             at += 2 + length;
         }
-        if (parts.Count == 0) return null;
+        if (parts is null) return null;
         return parts.Count == count ? OfProfile([.. parts.Values.SelectMany(p => p)]) : Unknown;
     }
 
@@ -221,7 +219,6 @@ internal abstract class Colour
     };
 
     /// <summary>The newest description wins: cICP, then a profile, then sRGB, then bare gamma and primaries.</summary>
-    [MethodImpl(Lanes.Hot)]
     private static Colour? OfPng(ReadOnlySpan<byte> file)
     {
         ReadOnlySpan<byte> codes = default, profile = default, gamma = default, primaries = default, brightest = default, screen = default;
