@@ -63,6 +63,8 @@ public sealed class WholeWayTests
     [InlineData("clear, WebP", "EEF0373BEFAF1802")]
     [InlineData("clear and small, lossless", "20D12DB518F10260")]
     [InlineData("small beside the whole JPEG, lossless", "28627339DC10841D")]
+    [InlineData("document, WebP", "A3220C1DB58EE85F")]
+    [InlineData("document, JPEG 80", "556D7E3D9947C40D")]
     public void Files_are_the_same_everywhere(string what, string expected)
     {
         const int Width = 333, Height = 250;
@@ -74,6 +76,10 @@ public sealed class WholeWayTests
             noise = noise * 1_664_525 + 1_013_904_223;
             var rough = x > 200 ? (int)(noise >> 27) : 0;
             var (red, green, blue) = x / 40 % 2 == y / 40 % 2 && y < 125 ? (30, 60, 200) : (x * 200 / Width + rough, y * 220 / Height + rough, (x + y) / 3);
+            // A sheet with lines of words on a table, brighter to the right.
+            if (what.StartsWith("document")) (red, green, blue) = (70 + rough / 2, 50 + rough / 2, 40);
+            if (what.StartsWith("document") && 190 * (y - 25) > 15 * (x - 70) && 190 * (x - 260) < -15 * (y - 40) && 195 * (y - 230) < 15 * (x - 245) && 190 * (x - 50) > -20 * (y - 215))
+                (red, green, blue) = y / 6 % 2 == 0 && y is > 50 and < 180 && x is > 90 and < 220 && x * 7 / 40 % 5 > 0 ? (40, 42, 60) : (110 + x / 3 + rough / 8, 108 + x / 3 + rough / 8, 90 + x / 3 + rough / 8);
             (rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]) = ((byte)red, (byte)green, (byte)blue, what.StartsWith("clear") ? (byte)Math.Clamp((x - 100) * 3, 0, 255) : (byte)255);
         }
         var request = new PhotoRequest
@@ -81,9 +87,11 @@ public sealed class WholeWayTests
             Width = what.StartsWith("cut") ? 60 : what.Contains("small") ? 120 : null,
             Crop = what.StartsWith("cut") ? new PhotoCrop(181, 33, 91, 70) : null,
             Quality = what.EndsWith("95") ? 95 : 80,
+            Document = what.StartsWith("document") ? new() : null,
             Output = what.EndsWith("lossless") ? PhotoOutput.WebPLossless : what.Contains("JPEG") ? PhotoOutput.Jpeg : PhotoOutput.WebP,
         };
         var picture = new Pixels(Width, Height, rgba);
+        if (what.StartsWith("document")) Assert.NotNull(Photo.FindPage(Png.Encode(picture), cancellationToken: TestContext.Current.CancellationToken));
         var file = what.Contains("beside") // of the rows of a JPEG, halved three times for this one
             ? Done(Photo.ProcessMany(JpegWriter.Encode(picture, 95, fullChroma: true), [new(), request with { Width = 10 }], cancellationToken: TestContext.Current.CancellationToken)[1])
             : Done(Photo.Process(Png.Encode(picture), request, cancellationToken: TestContext.Current.CancellationToken));
@@ -298,7 +306,9 @@ public sealed class WholeWayTests
             Fit = (PhotoFit)random.Next(3), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
+            Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Page = random.Next(2) == 0 ? new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)) : null } : null,
         };
+        PhotoPoint Near(int x, int y) => new(x + random.NextDouble() * 0.4 - 0.2, y + random.NextDouble() * 0.4 - 0.2);
     }
 
     private static byte[] Done(PhotoResult result) => Assert.IsType<PhotoResult.Done>(result).Bytes;
