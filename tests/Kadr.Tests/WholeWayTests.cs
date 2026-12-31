@@ -89,7 +89,7 @@ public sealed class WholeWayTests
             Output = what.EndsWith("lossless") ? PhotoOutput.WebPLossless : what.Contains("JPEG") ? PhotoOutput.Jpeg : PhotoOutput.WebP,
         };
         var picture = new Pixels(Width, Height, rgba);
-        if (what.StartsWith("document")) Assert.NotNull(Photo.FindPage(Png.Encode(picture), cancellationToken: TestContext.Current.CancellationToken));
+        if (what.StartsWith("document")) Assert.NotNull(Photo.FindSheet(Png.Encode(picture), cancellationToken: TestContext.Current.CancellationToken));
         var file = what.Contains("beside") // of the rows of a JPEG, halved three times for this one
             ? Done(Photo.ProcessMany(JpegWriter.Encode(picture, 95, fullChroma: true), [new(), request with { Width = 10 }], cancellationToken: TestContext.Current.CancellationToken)[1])
             : Done(Photo.Process(Png.Encode(picture), request, cancellationToken: TestContext.Current.CancellationToken));
@@ -338,12 +338,12 @@ public sealed class WholeWayTests
             Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
-            Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Page = random.Next(3) switch { 0 => new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)), 1 => Steep(), _ => null } } : null,
+            Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Sheet = random.Next(3) switch { 0 => new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)), 1 => Steep(), _ => null } } : null,
             Overlay = random.Next(4) == 0 ? new(logo) { Size = 1 - random.NextDouble(), Place = new(random.NextDouble(), random.NextDouble()), Margin = random.NextDouble() / 2, Opacity = 1 - random.NextDouble() } : null,
         };
         PhotoPoint Near(int x, int y) => new(x + random.NextDouble() * 0.4 - 0.2, y + random.NextDouble() * 0.4 - 0.2);
         // A sheet seen nearly from its edge: one side is much shorter than the other.
-        PhotoPage Steep()
+        PhotoSheet Steep()
         {
             var (middle, half) = (0.3 + random.NextDouble() * 0.4, 0.002 + random.NextDouble() * 0.05);
             return random.Next(2) == 0 ? new(new(0.1, middle - half), new(0.9, 0), new(0.9, 1), new(0.1, middle + half)) : new(new(0, 0.1), new(1, 0.1), new(middle + half, 0.9), new(middle - half, 0.9));

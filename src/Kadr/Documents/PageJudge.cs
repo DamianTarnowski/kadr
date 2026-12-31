@@ -175,7 +175,7 @@ internal static class PageJudge
 
         public static Network Load()
         {
-            using var stream = typeof(PageJudge).Assembly.GetManifestResourceStream("Kadr.Page.bin")!;
+            using var stream = typeof(PageJudge).Assembly.GetManifestResourceStream("Kadr.Sheet.bin")!;
             var file = new byte[stream.Length];
             stream.ReadExactly(file);
             var numbers = new float[file.Length / 4];

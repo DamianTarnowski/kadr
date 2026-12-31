@@ -35,7 +35,7 @@ public sealed class MixedBatchTests
                         continue;
                     }
                     var (one, got) = (Done(alone), Done(together[i]));
-                    Assert.Equal((one.Page, one.Source, one.AverageColor, one.Frames), (got.Page, got.Source, got.AverageColor, got.Frames));
+                    Assert.Equal((one.Sheet, one.Source, one.AverageColor, one.Frames), (got.Sheet, got.Source, got.AverageColor, got.Frames));
                     Assert.True(one.Bytes.AsSpan().SequenceEqual(got.Bytes), $"file {Array.IndexOf(files, file)}, {got.Source}: {requests[i]}");
                     if (got.Frames > 1) moved++;
                     if (requests[i].PageIndex == 1) turnedOver++;

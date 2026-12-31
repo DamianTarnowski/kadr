@@ -128,7 +128,7 @@ public readonly record struct PhotoColor(byte Red, byte Green, byte Blue)
 /// The corners of a sheet of paper, as places in the photo as people see it (after EXIF orientation). They are named by where they lie in the photo, so when the
 /// sheet lies on its side or upside down, so does the text on it. A corner may lie outside of the photo, by up to half of its size, when the sheet does.
 /// </summary>
-public readonly record struct PhotoPage(PhotoPoint TopLeft, PhotoPoint TopRight, PhotoPoint BottomRight, PhotoPoint BottomLeft)
+public readonly record struct PhotoSheet(PhotoPoint TopLeft, PhotoPoint TopRight, PhotoPoint BottomRight, PhotoPoint BottomLeft)
 {
     private const double Beyond = 0.5;
 
@@ -153,11 +153,11 @@ public readonly record struct PhotoPage(PhotoPoint TopLeft, PhotoPoint TopRight,
 public sealed record PhotoDocument
 {
     /// <summary>Where the sheet lies, for example where a person has moved the corners; null finds it.</summary>
-    public PhotoPage? Page { get; init; }
+    public PhotoSheet? Sheet { get; init; }
 
     /// <summary>
     /// Whether to cut out the sheet and lay it flat. When none is seen clearly, when it fills the whole photo, and when there are several, the photo keeps its shape.
-    /// <see cref="PhotoResult.Done.Page"/> tells which it was. A bent or crumpled sheet stays bent.
+    /// <see cref="PhotoResult.Done.Sheet"/> tells which it was. A bent or crumpled sheet stays bent.
     /// </summary>
     public bool Straighten { get; init; } = true;
 
@@ -178,9 +178,9 @@ public sealed record PhotoDocument
 
     internal void Validate()
     {
-        if (Page is not { } page) return;
-        if (!Straighten) throw new ArgumentException("Page says where the sheet to straighten lies, so it makes no sense without Straighten.");
-        if (!page.Sensible) throw new ArgumentException("The corners of Page must lie in the photo or near it and go round a sheet: upper left, upper right, lower right, lower left.");
+        if (Sheet is not { } sheet) return;
+        if (!Straighten) throw new ArgumentException("Sheet says where the sheet to straighten lies, so it makes no sense without Straighten.");
+        if (!sheet.Sensible) throw new ArgumentException("The corners of Sheet must lie in the photo or near it and go round a sheet: upper left, upper right, lower right, lower left.");
     }
 }
 

@@ -39,7 +39,7 @@ internal static class Paper
             }
             Quad? sheet = null;
             var doubt = false;
-            if (document.Page is { } given) sheet = new(Corner(given.TopLeft), Corner(given.TopRight), Corner(given.BottomRight), Corner(given.BottomLeft));
+            if (document.Sheet is { } given) sheet = new(Corner(given.TopLeft), Corner(given.TopRight), Corner(given.BottomRight), Corner(given.BottomLeft));
             else if (document.Straighten)
             {
                 var known = found.FindIndex(one => one.Crop == crop);
@@ -62,7 +62,7 @@ internal static class Paper
     }
 
     /// <summary>The sheet as an application sees it, or null.</summary>
-    public static PhotoPage? Find(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, CancellationToken ct)
+    public static PhotoSheet? Find(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, CancellationToken ct)
     {
         var source = new Source(data, header, page, limits, ct, new());
         return source.Find(data, new(0, 0, source.Width, source.Height), out var sheet, out _) && sheet is { } quad ? source.Public(quad) : null;
@@ -281,7 +281,7 @@ internal static class Paper
             if (Header.Format is not (PhotoFormat.Jpeg or PhotoFormat.Bmp)) Engine.Flatten(picture, background ?? PhotoColor.White);
         }
 
-        public PhotoPage Public(Quad quad)
+        public PhotoSheet Public(Quad quad)
         {
             return new(Place(quad.A), Place(quad.B), Place(quad.C), Place(quad.D));
 

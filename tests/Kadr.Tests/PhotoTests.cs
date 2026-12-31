@@ -35,14 +35,14 @@ public sealed class PhotoTests
     {
         var file = Samples.File(format);
         var same = Done(Photo.Process(file, Same, All));
-        foreach (var document in new PhotoDocument[] { new(), new() { Straighten = false }, new() { Page = new(new(0.1, 0.1), new(0.9, 0.1), new(0.9, 0.9), new(0.1, 0.9)) } })
+        foreach (var document in new PhotoDocument[] { new(), new() { Straighten = false }, new() { Sheet = new(new(0.1, 0.1), new(0.9, 0.1), new(0.9, 0.9), new(0.1, 0.9)) } })
         {
             var done = Done(Photo.Process(file, Same with { Document = document }, All));
             var expected = Done(Photo.Process(same.Bytes, Same with { Document = document }));
             Assert.Equal((expected.Width, expected.Height), (done.Width, done.Height));
             if (format != PhotoFormat.Jpeg) Assert.Equal(expected.Bytes, done.Bytes); // a JPEG is read in parts
         }
-        Photo.FindPage(file, All);
+        Photo.FindSheet(file, All);
         var broken = file.AsSpan(0, format == PhotoFormat.Gif ? file.Length - 8 : file.Length / 2).ToArray();
         Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(broken, Same with { Document = new() }, All)));
     }

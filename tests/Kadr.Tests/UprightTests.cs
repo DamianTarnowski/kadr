@@ -51,11 +51,11 @@ public sealed class UprightTests
     {
         var file = File(Turned(OnTable(), turned));
         var done = Done(file, new() { Width = 700, Output = PhotoOutput.Png, Document = new() { Upright = true } });
-        Assert.NotNull(done.Page);
+        Assert.NotNull(done.Sheet);
         Assert.Equal((4 - turned) % 4 * 90, done.Turned);
         Assert.Equal(700, done.Width);
         // The corners are still told as they lie in the photo.
-        Assert.Equal(Photo.FindPage(file, cancellationToken: Token), done.Page);
+        Assert.Equal(Photo.FindSheet(file, cancellationToken: Token), done.Sheet);
         var upright = Done(File(OnTable()), new() { Width = 700, Output = PhotoOutput.Png, Document = new() { Upright = true } });
         Assert.InRange(done.Height, upright.Height - 3, upright.Height + 3);
         using var one = SKBitmap.Decode(done.Bytes);
