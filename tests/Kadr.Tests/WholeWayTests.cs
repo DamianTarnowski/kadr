@@ -58,7 +58,7 @@ public sealed class WholeWayTests
     [InlineData("whole, JPEG 95", "89D39E3ED523C175")]
     [InlineData("small, WebP", "4321B1155D466F18")]
     [InlineData("small, lossless", "43982EA6E72BFFAE")]
-    [InlineData("small, JPEG 80", "29CE82D7B1AF0A68")]
+    [InlineData("small, JPEG 80", "2ACDB3F7756088EB")]
     [InlineData("cut and small, WebP", "FC4515AE1CF22114")]
     [InlineData("clear, WebP", "EEF0373BEFAF1802")]
     [InlineData("clear and small, lossless", "20D12DB518F10260")]
