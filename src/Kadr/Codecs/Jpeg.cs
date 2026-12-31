@@ -67,7 +67,6 @@ internal sealed class Jpeg : Rows
     /// something else, its <paramref name="tables"/> may be kept apart, and whether three components are <paramref name="luma"/> and two differences is said there.
     /// Four then come as they are.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     public static Jpeg? Open(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part, Jpeg? tables = null, bool? luma = null)
     {
         var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part, _ct = ct, _luma = luma };
@@ -107,7 +106,6 @@ internal sealed class Jpeg : Rows
         return bits.Left || NextMarker(file, ref at, out var marker) && marker is >= 0xD0 and <= 0xD7;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool Read(ReadOnlySpan<byte> file, long maxPixels)
     {
         if (!file.StartsWith((ReadOnlySpan<byte>)[0xFF, 0xD8])) return false;
@@ -168,7 +166,6 @@ internal sealed class Jpeg : Rows
     private bool Whole(bool ended) => _components.Length > 0 && Array.TrueForAll(_components, c => c.Missing[0] >= 0
         && (ended || !_progressive || Array.TrueForAll(c.Missing, bits => bits == 0)));
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadFrame(ReadOnlySpan<byte> body, bool progressive, long maxPixels, int bytesLeft)
     {
         if (_components.Length > 0 || body.Length < 6 || body[0] != 8) return false;
@@ -188,7 +185,9 @@ internal sealed class Jpeg : Rows
         (_mcuWide, _mcuHigh) = (Up(_width, 8 * _hMax), Up(_height, 8 * _vMax));
         // A block takes at least one bit for its average and, in a sequential file, another to say that nothing follows. A file too short
         // for its picture is turned away before any memory is taken for it.
-        if (components.Sum(c => (long)Up(Up(_width * c.H, _hMax), 8) * Up(Up(_height * c.V, _vMax), 8)) * (progressive ? 1 : 2) > bytesLeft * 8L) return false;
+        var blocks = 0L;
+        foreach (var c in components) blocks += (long)Up(Up(_width * c.H, _hMax), 8) * Up(Up(_height * c.V, _vMax), 8);
+        if (blocks * (progressive ? 1 : 2) > bytesLeft * 8L) return false;
         var part = (_part ?? new(0, 0, _width, _height)).Scale(_size / 8d);
         ((_left, _right), (_top, _bottom)) = (Around(part.Left, part.Width, Up(_width * _size, 8)), Around(part.Top, part.Height, Up(_height * _size, 8)));
         foreach (var c in components)
@@ -221,7 +220,6 @@ internal sealed class Jpeg : Rows
     /// <summary>The blocks that hold the samples for these pixels, and one more sample on both sides for the blend with the neighbours.</summary>
     private static (int First, int Last) Blocks(int first, int end, int own, int full, int size) => (Math.Max(first * own / full - 1, 0) / size, ((end - 1) * own / full + 1) / size);
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadQuantisation(ReadOnlySpan<byte> body)
     {
         while (!body.IsEmpty)
@@ -237,7 +235,6 @@ internal sealed class Jpeg : Rows
         return true;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadHuffman(ReadOnlySpan<byte> body)
     {
         while (!body.IsEmpty)
@@ -253,7 +250,6 @@ internal sealed class Jpeg : Rows
         return true;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadRestart(ReadOnlySpan<byte> body)
     {
         if (body.Length < 2) return false;
@@ -261,7 +257,6 @@ internal sealed class Jpeg : Rows
         return true;
     }
 
-    [MethodImpl(Lanes.Hot)]
     private bool ReadScan(ReadOnlySpan<byte> body, ReadOnlySpan<byte> file, ref int at, bool isFirst)
     {
         if (body.IsEmpty || _components.Length == 0) return false;
@@ -348,9 +343,10 @@ internal sealed class Jpeg : Rows
     {
         if (!_progressive)
         {
-            var used = bits.Block(c, block);
+            var seen = x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY;
+            var used = bits.Block(c, block, !seen || c.Size == 1 ? 0 : c.Size == 2 ? 4 : c.Size == 4 ? 24 : 63);
             if (used < 0) return false;
-            if (x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY) Transform(block, c, used, c.Place(x, y), c.Stride * c.Size, c.Size);
+            if (seen) Transform(block, c, used, c.Place(x, y), c.Stride * c.Size, c.Size);
             block.Clear();
             return true;
         }
@@ -387,7 +383,6 @@ internal sealed class Jpeg : Rows
     }
 
     /// <summary>Makes the samples down to this row of MCUs.</summary>
-    [MethodImpl(Lanes.Hot)]
     private bool Reach(ReadOnlySpan<byte> file, int row)
     {
         for (; _done <= row && !_damaged; _done++)
@@ -423,7 +418,6 @@ internal sealed class Jpeg : Rows
             }
     }
 
-    [MethodImpl(Lanes.Hot)]
     public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
     {
         var y = _top + _given;
@@ -608,7 +602,8 @@ internal sealed class Jpeg : Rows
             else Quick(block, c.Steps, into, stride);
         }
         else if (size == 8) Full(block, table, into, stride);
-        else Reduced(block, table, into, stride, size);
+        else if (size == 4) Reduced(block, table, into, stride);
+        else Smallest(block, table, into, stride);
     }
 
     /// <summary>
@@ -645,117 +640,97 @@ internal sealed class Jpeg : Rows
     [MethodImpl(Lanes.Hot)]
     private static void Quick(ReadOnlySpan<short> block, ReadOnlySpan<short> steps, Span<byte> into, int stride)
     {
-        EightShort r = default;
-        for (var i = 0; i < 8; i++) r[i] = Vector128.Create(block.Slice(i * 8, 8)) * Vector128.Create(steps.Slice(i * 8, 8));
-        QuickPass(ref r, 11);
-        Transpose(ref r);
-        QuickPass(ref r, 18);
-        Store(ref r, into, stride);
+        ReadOnlySpan<Vector128<short>> values = MemoryMarshal.Cast<short, Vector128<short>>(block)[..8], by = MemoryMarshal.Cast<short, Vector128<short>>(steps)[..8];
+        Span<Vector128<short>> r = stackalloc Vector128<short>[8];
+        for (var i = 0; i < 8; i++) r[i] = values[i] * by[i];
+        QuickPass(r, 11);
+        // Rows become columns: a perfect shuffle of all 64 values moves the bits of their places round by one, and there are three bits for the row.
+        var (a, b, c, d, e, f, g, h) = (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]);
+        for (var i = 0; i < 3; i++)
+            (a, b, c, d, e, f, g, h) = (Lanes.Low(a, e), Lanes.High(a, e), Lanes.Low(b, f), Lanes.High(b, f), Lanes.Low(c, g), Lanes.High(c, g), Lanes.Low(d, h), Lanes.High(d, h));
+        (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7]) = (a, b, c, d, e, f, g, h);
+        QuickPass(r, 18);
+        Store(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], into, stride);
     }
 
     /// <summary>The same for a block whose lower and right half are empty, as in most blocks of a photo.</summary>
     [MethodImpl(Lanes.Hot)]
     private static void QuickLow(ReadOnlySpan<short> block, ReadOnlySpan<short> steps, Span<byte> into, int stride)
     {
-        var a = Vector128.Create(block[..8]) * Vector128.Create(steps[..8]);
-        var b = Vector128.Create(block.Slice(8, 8)) * Vector128.Create(steps.Slice(8, 8));
-        var c = Vector128.Create(block.Slice(16, 8)) * Vector128.Create(steps.Slice(16, 8));
-        var d = Vector128.Create(block.Slice(24, 8)) * Vector128.Create(steps.Slice(24, 8));
-        EightInt left = default, right = default;
-        QuickHalfLow(Lanes.Low(a, c), Lanes.Low(b, d), 11, ref left);
-        // Four columns of eight become four rows.
-        var (r04, r15, r26, r37) = (Vector128.NarrowWithSaturation(left[0], left[4]), Vector128.NarrowWithSaturation(left[1], left[5]), Vector128.NarrowWithSaturation(left[2], left[6]), Vector128.NarrowWithSaturation(left[3], left[7]));
-        var (up, down, nextUp, nextDown) = (Lanes.Low(r04, r15).AsInt32(), Lanes.High(r04, r15).AsInt32(), Lanes.Low(r26, r37).AsInt32(), Lanes.High(r26, r37).AsInt32());
-        var (a0, c0, a4, c4) = (Lanes.Low(up, nextUp).AsInt64(), Lanes.High(up, nextUp).AsInt64(), Lanes.Low(down, nextDown).AsInt64(), Lanes.High(down, nextDown).AsInt64());
-        (a, b, c, d) = (Lanes.Low(a0, a4).AsInt16(), Lanes.High(a0, a4).AsInt16(), Lanes.Low(c0, c4).AsInt16(), Lanes.High(c0, c4).AsInt16());
-        QuickHalfLow(Lanes.Low(a, c), Lanes.Low(b, d), 18, ref left);
-        QuickHalfLow(Lanes.High(a, c), Lanes.High(b, d), 18, ref right);
-        EightShort r = default;
-        for (var i = 0; i < 8; i++) r[i] = Vector128.NarrowWithSaturation(left[i], right[i]);
-        Store(ref r, into, stride);
+        ReadOnlySpan<Vector128<short>> values = MemoryMarshal.Cast<short, Vector128<short>>(block)[..8], by = MemoryMarshal.Cast<short, Vector128<short>>(steps)[..8];
+        var (a, b, c, d) = (values[0] * by[0], values[1] * by[1], values[2] * by[2], values[3] * by[3]);
+        QuickHalfLow(Lanes.Low(a, c), Lanes.Low(b, d), 11, out var r0, out var r1, out var r2, out var r3, out var r4, out var r5, out var r6, out var r7);
+        // Four columns of eight become four rows, as in the whole block.
+        (a, b, c, d) = (Lanes.Cut(r0, r1), Lanes.Cut(r2, r3), Lanes.Cut(r4, r5), Lanes.Cut(r6, r7));
+        for (var i = 0; i < 3; i++) (a, b, c, d) = (Lanes.Low(a, c), Lanes.High(a, c), Lanes.Low(b, d), Lanes.High(b, d));
+        QuickHalfLow(Lanes.Low(a, c), Lanes.Low(b, d), 18, out r0, out r1, out r2, out r3, out r4, out r5, out r6, out r7);
+        QuickHalfLow(Lanes.High(a, c), Lanes.High(b, d), 18, out var s0, out var s1, out var s2, out var s3, out var s4, out var s5, out var s6, out var s7);
+        Store(Lanes.Cut(r0, s0), Lanes.Cut(r1, s1), Lanes.Cut(r2, s2), Lanes.Cut(r3, s3), Lanes.Cut(r4, s4), Lanes.Cut(r5, s5), Lanes.Cut(r6, s6), Lanes.Cut(r7, s7), into, stride);
     }
 
+    /// <summary>Eight columns as bytes, turned into rows.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Store(ref EightShort r, Span<byte> into, int stride)
+    private static void Store(Vector128<short> c0, Vector128<short> c1, Vector128<short> c2, Vector128<short> c3, Vector128<short> c4, Vector128<short> c5, Vector128<short> c6, Vector128<short> c7, Span<byte> into, int stride)
     {
-        Transpose(ref r);
         var middle = Vector128.Create((short)128);
-        for (var i = 0; i < 8; i += 2)
+        var (a, b) = (Lanes.Pack(Vector128.AddSaturate(c0, middle), Vector128.AddSaturate(c1, middle)), Lanes.Pack(Vector128.AddSaturate(c2, middle), Vector128.AddSaturate(c3, middle)));
+        var (c, d) = (Lanes.Pack(Vector128.AddSaturate(c4, middle), Vector128.AddSaturate(c5, middle)), Lanes.Pack(Vector128.AddSaturate(c6, middle), Vector128.AddSaturate(c7, middle)));
+        for (var i = 0; i < 3; i++) (a, b, c, d) = (Lanes.Low(a, c), Lanes.High(a, c), Lanes.Low(b, d), Lanes.High(b, d));
+        Two(a, into, stride);
+        Two(b, into[(2 * stride)..], stride);
+        Two(c, into[(4 * stride)..], stride);
+        Two(d, into[(6 * stride)..], stride);
+
+        static void Two(Vector128<byte> rows, Span<byte> into, int stride)
         {
-            var two = Lanes.Pack(Vector128.AddSaturate(r[i], middle), Vector128.AddSaturate(r[i + 1], middle)).AsUInt64();
-            BinaryPrimitives.WriteUInt64LittleEndian(into[(i * stride)..], two.ToScalar());
-            BinaryPrimitives.WriteUInt64LittleEndian(into[((i + 1) * stride)..], two.GetElement(1));
+            BinaryPrimitives.WriteUInt64LittleEndian(into, rows.AsUInt64().ToScalar());
+            BinaryPrimitives.WriteUInt64LittleEndian(into[stride..], rows.AsUInt64().GetElement(1));
         }
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static void QuickPass(ref EightShort r, int shift)
+    private static void QuickPass(Span<Vector128<short>> r, int shift)
     {
-        var (left, right) = (default(EightInt), default(EightInt));
-        QuickHalf(Lanes.Low(r[0], r[4]), Lanes.Low(r[2], r[6]), Lanes.Low(r[1], r[3]), Lanes.Low(r[5], r[7]), shift, ref left);
-        QuickHalf(Lanes.High(r[0], r[4]), Lanes.High(r[2], r[6]), Lanes.High(r[1], r[3]), Lanes.High(r[5], r[7]), shift, ref right);
-        for (var i = 0; i < 8; i++) r[i] = Vector128.NarrowWithSaturation(left[i], right[i]);
+        r = r[..8];
+        QuickHalf(Lanes.Low(r[0], r[4]), Lanes.Low(r[2], r[6]), Lanes.Low(r[1], r[3]), Lanes.Low(r[5], r[7]), shift, out var r0, out var r1, out var r2, out var r3, out var r4, out var r5, out var r6, out var r7);
+        QuickHalf(Lanes.High(r[0], r[4]), Lanes.High(r[2], r[6]), Lanes.High(r[1], r[3]), Lanes.High(r[5], r[7]), shift, out var s0, out var s1, out var s2, out var s3, out var s4, out var s5, out var s6, out var s7);
+        (r[0], r[1], r[2], r[3]) = (Lanes.Cut(r0, s0), Lanes.Cut(r1, s1), Lanes.Cut(r2, s2), Lanes.Cut(r3, s3));
+        (r[4], r[5], r[6], r[7]) = (Lanes.Cut(r4, s4), Lanes.Cut(r5, s5), Lanes.Cut(r6, s6), Lanes.Cut(r7, s7));
     }
 
     /// <summary>Four columns. The arguments are pairs of rows, value by value: 0 and 4, 2 and 6, 1 and 3, 5 and 7.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void QuickHalf(Vector128<short> outer, Vector128<short> inner, Vector128<short> a, Vector128<short> b, int shift, ref EightInt into)
+    private static void QuickHalf(Vector128<short> outer, Vector128<short> inner, Vector128<short> a, Vector128<short> b, int shift,
+        out Vector128<int> r0, out Vector128<int> r1, out Vector128<int> r2, out Vector128<int> r3, out Vector128<int> r4, out Vector128<int> r5, out Vector128<int> r6, out Vector128<int> r7)
     {
         var round = Vector128.Create(1 << shift - 1);
         var (sum, difference) = (Sum(outer, 8192, 8192) + round, Sum(outer, 8192, -8192) + round);
         var (wide, narrow) = (Sum(inner, 10703, 4433), Sum(inner, 4433, -10704));
-        var (even0, even1, even2, even3) = (sum + wide, difference + narrow, difference - narrow, sum - wide);
-        var odd0 = Sum(a, 11363, 9633) + Sum(b, 6437, 2260);
-        var odd1 = Sum(a, 9633, -2259) + Sum(b, -11362, -6436);
-        var odd2 = Sum(a, 6437, -11362) + Sum(b, 2261, 9633);
-        var odd3 = Sum(a, 2260, -6436) + Sum(b, 9633, -11363);
-        (into[0], into[7]) = (even0 + odd0 >> shift, even0 - odd0 >> shift);
-        (into[1], into[6]) = (even1 + odd1 >> shift, even1 - odd1 >> shift);
-        (into[2], into[5]) = (even2 + odd2 >> shift, even2 - odd2 >> shift);
-        (into[3], into[4]) = (even3 + odd3 >> shift, even3 - odd3 >> shift);
+        Ends(sum + wide, Sum(a, 11363, 9633) + Sum(b, 6437, 2260), shift, out r0, out r7);
+        Ends(difference + narrow, Sum(a, 9633, -2259) + Sum(b, -11362, -6436), shift, out r1, out r6);
+        Ends(difference - narrow, Sum(a, 6437, -11362) + Sum(b, 2261, 9633), shift, out r2, out r5);
+        Ends(sum - wide, Sum(a, 2260, -6436) + Sum(b, 9633, -11363), shift, out r3, out r4);
     }
 
     /// <summary>The same when rows 4 to 7 are empty. The arguments are rows 0 and 2, and 1 and 3.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void QuickHalfLow(Vector128<short> even, Vector128<short> odd, int shift, ref EightInt into)
+    private static void QuickHalfLow(Vector128<short> even, Vector128<short> odd, int shift,
+        out Vector128<int> r0, out Vector128<int> r1, out Vector128<int> r2, out Vector128<int> r3, out Vector128<int> r4, out Vector128<int> r5, out Vector128<int> r6, out Vector128<int> r7)
     {
         var first = Sum(even, 8192, 0) + Vector128.Create(1 << shift - 1);
         var (wide, narrow) = (Sum(even, 0, 10703), Sum(even, 0, 4433));
-        var (odd0, odd1, odd2, odd3) = (Sum(odd, 11363, 9633), Sum(odd, 9633, -2259), Sum(odd, 6437, -11362), Sum(odd, 2260, -6436));
-        var (even0, even1, even2, even3) = (first + wide, first + narrow, first - narrow, first - wide);
-        (into[0], into[7]) = (even0 + odd0 >> shift, even0 - odd0 >> shift);
-        (into[1], into[6]) = (even1 + odd1 >> shift, even1 - odd1 >> shift);
-        (into[2], into[5]) = (even2 + odd2 >> shift, even2 - odd2 >> shift);
-        (into[3], into[4]) = (even3 + odd3 >> shift, even3 - odd3 >> shift);
+        Ends(first + wide, Sum(odd, 11363, 9633), shift, out r0, out r7);
+        Ends(first + narrow, Sum(odd, 9633, -2259), shift, out r1, out r6);
+        Ends(first - narrow, Sum(odd, 6437, -11362), shift, out r2, out r5);
+        Ends(first - wide, Sum(odd, 2260, -6436), shift, out r3, out r4);
     }
+
+    /// <summary>Two rows as far from the top as from the bottom.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Ends(Vector128<int> even, Vector128<int> odd, int shift, out Vector128<int> upper, out Vector128<int> lower) => (upper, lower) = (even + odd >> shift, even - odd >> shift);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector128<int> Sum(Vector128<short> pairs, short first, short second) => Lanes.SumPairs(pairs, Vector128.Create((ushort)first | second << 16).AsInt16());
-
-    [MethodImpl(Lanes.Hot)]
-    private static void Transpose(ref EightShort r)
-    {
-        var (a0, a1, a2, a3) = (Lanes.Low(r[0], r[1]).AsInt32(), Lanes.High(r[0], r[1]).AsInt32(), Lanes.Low(r[2], r[3]).AsInt32(), Lanes.High(r[2], r[3]).AsInt32());
-        var (a4, a5, a6, a7) = (Lanes.Low(r[4], r[5]).AsInt32(), Lanes.High(r[4], r[5]).AsInt32(), Lanes.Low(r[6], r[7]).AsInt32(), Lanes.High(r[6], r[7]).AsInt32());
-        var (b0, b1, b2, b3) = (Lanes.Low(a0, a2).AsInt64(), Lanes.High(a0, a2).AsInt64(), Lanes.Low(a1, a3).AsInt64(), Lanes.High(a1, a3).AsInt64());
-        var (b4, b5, b6, b7) = (Lanes.Low(a4, a6).AsInt64(), Lanes.High(a4, a6).AsInt64(), Lanes.Low(a5, a7).AsInt64(), Lanes.High(a5, a7).AsInt64());
-        (r[0], r[1]) = (Lanes.Low(b0, b4).AsInt16(), Lanes.High(b0, b4).AsInt16());
-        (r[2], r[3]) = (Lanes.Low(b1, b5).AsInt16(), Lanes.High(b1, b5).AsInt16());
-        (r[4], r[5]) = (Lanes.Low(b2, b6).AsInt16(), Lanes.High(b2, b6).AsInt16());
-        (r[6], r[7]) = (Lanes.Low(b3, b7).AsInt16(), Lanes.High(b3, b7).AsInt16());
-    }
-
-    [InlineArray(8)]
-    private struct EightShort
-    {
-        private Vector128<short> _first;
-    }
-
-    [InlineArray(8)]
-    private struct EightInt
-    {
-        private Vector128<int> _first;
-    }
 
     [InlineArray(8)]
     private struct Eight
@@ -812,33 +787,44 @@ internal sealed class Jpeg : Rows
 
     /// <summary>The low frequencies alone, turned into a 2×2 or 4×4 block: the same picture at a fraction of the size.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static void Reduced(ReadOnlySpan<short> block, int[] table, Span<byte> into, int stride, int size)
+    private static void Reduced(ReadOnlySpan<short> block, ReadOnlySpan<int> steps, Span<byte> into, int stride)
     {
-        ReadOnlySpan<Vector128<float>> waves = size == 4 ? Waves4 : Waves2;
-        ReadOnlySpan<int> steps = table;
-        var (r0, r1, r2, r3) = (Row(block, steps, 0), Row(block, steps, 1), default(Vector128<float>), default(Vector128<float>));
-        if (size == 4) (r2, r3) = (Row(block, steps, 2), Row(block, steps, 3));
-        for (var y = 0; y < size; y++)
+        ReadOnlySpan<Vector128<float>> waves = Waves4;
+        var (r0, r1, r2, r3) = (Row(block, steps, 0), Row(block, steps, 1), Row(block, steps, 2), Row(block, steps, 3));
+        for (var y = 0; y < 4; y++)
         {
-            var half = r0 * waves[0][y] + r1 * waves[1][y];
-            if (size == 4) half = half + r2 * waves[2][y] + r3 * waves[3][y];
-            var sum = waves[0] * half[0] + waves[1] * half[1];
-            if (size == 4) sum = sum + waves[2] * half[2] + waves[3] * half[3];
-            var whole = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max(sum + Vector128.Create(128.5f), Vector128<float>.Zero), Vector128.Create(255f)));
-            var words = Vector128.Narrow(whole, whole).AsUInt16();
-            var four = Vector128.Narrow(words, words).AsUInt32().ToScalar();
-            if (size == 4) BinaryPrimitives.WriteUInt32LittleEndian(into[(y * stride)..], four);
-            else BinaryPrimitives.WriteUInt16LittleEndian(into[(y * stride)..], (ushort)four);
+            var half = r0 * waves[0][y] + r1 * waves[1][y] + r2 * waves[2][y] + r3 * waves[3][y];
+            BinaryPrimitives.WriteUInt32LittleEndian(into[(y * stride)..], Bytes(waves[0] * half[0] + waves[1] * half[1] + waves[2] * half[2] + waves[3] * half[3]));
         }
 
         static Vector128<float> Row(ReadOnlySpan<short> block, ReadOnlySpan<int> steps, int v) =>
             Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.Create(block.Slice(v * 8, 8))) * Vector128.Create(steps.Slice(v * 8, 4)));
     }
 
+    /// <summary>The same for 2×2, with all four pixels in one vector.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static void Smallest(ReadOnlySpan<short> block, ReadOnlySpan<int> steps, Span<byte> into, int stride)
+    {
+        var (flat, wave) = (Waves2[0], Waves2[1]);
+        var (flatDown, waveDown) = (Vector128.Shuffle(flat, Vector128.Create(0, 0, 1, 1)), Vector128.Shuffle(wave, Vector128.Create(0, 0, 1, 1)));
+        var left = flatDown * (block[0] * steps[0]) + waveDown * (block[8] * steps[8]);
+        var right = flatDown * (block[1] * steps[1]) + waveDown * (block[9] * steps[9]);
+        var four = Bytes(Vector128.Shuffle(flat, Vector128.Create(0, 1, 0, 1)) * left + Vector128.Shuffle(wave, Vector128.Create(0, 1, 0, 1)) * right);
+        BinaryPrimitives.WriteUInt16LittleEndian(into, (ushort)four);
+        BinaryPrimitives.WriteUInt16LittleEndian(into[stride..], (ushort)(four >> 16));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Bytes(Vector128<float> samples)
+    {
+        var whole = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max(samples + Vector128.Create(128.5f), Vector128<float>.Zero), Vector128.Create(255f)));
+        var words = Vector128.Narrow(whole, whole).AsUInt16();
+        return Vector128.Narrow(words, words).AsUInt32().ToScalar();
+    }
+
     // For every frequency its value at each place.
     private static readonly Vector128<float>[] Waves2 = BuildWaves(2), Waves4 = BuildWaves(4);
 
-    [MethodImpl(Lanes.Hot)]
     private static Vector128<float>[] BuildWaves(int size)
     {
         var waves = new Vector128<float>[size];
@@ -888,13 +874,18 @@ internal sealed class Jpeg : Rows
         public ReadOnlySpan<byte> Line(int y) => Samples.AsSpan(y % _lines * Stride * Size, Stride * Size);
 
         /// <summary>For every coefficient, how many low bits have not arrived yet; -1 when nothing has.</summary>
-        public readonly sbyte[] Missing = [.. Enumerable.Repeat((sbyte)-1, 64)];
+        public readonly sbyte[] Missing = new sbyte[64];
+
+        public Component()
+        {
+            for (var k = 0; k < 64; k++) Missing[k] = -1;
+        }
     }
 
     private sealed class Huffman
     {
         public const int FastBits = 9;
-        public const int ShortcutBits = 10;
+        public const int ShortcutBits = 10, LeapBits = 12;
         public readonly ushort[] Fast = new ushort[1 << FastBits]; // length and symbol of every short code
 
         /// <summary>Stands in the place of the zeros when nothing follows in the block.</summary>
@@ -904,8 +895,34 @@ internal sealed class Jpeg : Rows
         public readonly int[] Shortcut = new int[1 << ShortcutBits];
         private readonly int[] _limit = new int[18], _offset = new int[17];
         private byte[] _symbols = [];
+        private int[]? _leaps;
 
-        [MethodImpl(Lanes.Hot)]
+        /// <summary>Marks a leap to the end of the block, which counts as one place more.</summary>
+        public const int Ends = 1 << 16;
+
+        /// <summary>
+        /// For coefficients nobody needs: as many of them at once as have their codes in the next bits. Bits of codes and values together, places, <see cref="Ends"/>,
+        /// and in the highest byte whether there is any coefficient. Zero for long codes.
+        /// </summary>
+        public int[] Leaps => _leaps ??= BuildLeaps();
+
+        private int[] BuildLeaps()
+        {
+            var leaps = new int[1 << LeapBits];
+            for (var i = 0; i < leaps.Length; i++)
+            {
+                var (bits, places, marks) = (0, 0, 0);
+                while (bits < LeapBits && Shortcut[(i << bits & leaps.Length - 1) >> LeapBits - ShortcutBits] is not 0 and var entry && bits + (entry >> 16 & 255) <= LeapBits)
+                {
+                    bits += entry & 255;
+                    if ((entry & 0xFF00) == Nothing) { (places, marks) = (places + 1, marks | Ends); break; }
+                    (places, marks) = (places + (entry >> 8 & 255) + 1, 1 << 24 | marks);
+                }
+                leaps[i] = marks | places << 8 | bits;
+            }
+            return leaps;
+        }
+
         public static Huffman? Build(ReadOnlySpan<byte> counts, ReadOnlySpan<byte> symbols)
         {
             var table = new Huffman { _symbols = symbols.ToArray() };
@@ -996,8 +1013,11 @@ internal sealed class Jpeg : Rows
             return true;
         }
 
-        /// <summary>One block of a sequential file. Returns the places of all coefficients but the first, joined by "or", or -1 for data that makes no sense.</summary>
-        public int Block(Component c, scoped Span<short> block)
+        /// <summary>
+        /// One block of a sequential file. Returns the places of all coefficients but the first, joined by "or", or -1 for data that makes no sense.
+        /// Those after <paramref name="last"/> are not needed, which only has to be told apart from a block without any.
+        /// </summary>
+        public int Block(Component c, scoped Span<short> block, int last)
         {
             if (_count < 32) Fill();
             int size, average = c.Dc!.Shortcut[(int)(_bits >> 64 - Huffman.ShortcutBits)];
@@ -1015,15 +1035,24 @@ internal sealed class Jpeg : Rows
             }
             block[0] = (short)c.Previous;
             var table = c.Ac!;
-            ReadOnlySpan<int> shortcut = table.Shortcut;
+            ReadOnlySpan<int> shortcut = table.Shortcut, leaps = last < 63 ? table.Leaps : default;
             var (bits, count, used) = (_bits, _count, 0); // kept in registers; the fields are brought up to date before any call
             for (var k = 1; k < 64; k++)
             {
-                if (count < Huffman.ShortcutBits + 15 && !More(ref bits, ref count))
+                if (count < Huffman.LeapBits + 15 && !More(ref bits, ref count))
                 {
                     (_bits, _count) = (bits, count);
                     Fill();
                     (bits, count) = (_bits, _count);
+                }
+                if (k > last && leaps[(int)(bits >> 64 - Huffman.LeapBits)] is not 0 and var leap && k + (leap >> 8 & 255) <= 64)
+                {
+                    bits <<= leap & 255;
+                    count -= leap & 255;
+                    used |= leap >> 24;
+                    k += (leap >> 8 & 255) - 1;
+                    if ((leap & Huffman.Ends) == 0) continue;
+                    break;
                 }
                 var entry = shortcut[(int)(bits >> 64 - Huffman.ShortcutBits)];
                 if (entry != 0)
@@ -1214,7 +1243,6 @@ internal sealed class Jpeg : Rows
             return value < 1 << size - 1 ? value - (1 << size) + 1 : value;
         }
 
-        [MethodImpl(Lanes.Hot)]
         public bool Restart()
         {
             if (Exhausted) return false;

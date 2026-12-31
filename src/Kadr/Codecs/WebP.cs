@@ -70,11 +70,9 @@ internal static class WebP
     public static byte[]? EncodeLossy(Rows picture, ReadOnlySpan<byte> source, int quality, CancellationToken ct) =>
         Vp8Writer.Encode(picture, source, quality, ct) is { } body ? File(("VP8 ", body)) : null;
 
-    [MethodImpl(Lanes.Hot)]
-    private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks) => Chunks([.. "RIFF\0\0\0\0WEBP"u8], chunks);
+    private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks) => Chunks("RIFF\0\0\0\0WEBP"u8, chunks);
 
     /// <summary>The chunks behind this start. When that is one of a file, its length is filled in.</summary>
-    [MethodImpl(Lanes.Hot)]
     private static byte[] Chunks(ReadOnlySpan<byte> start, params ReadOnlySpan<(string Type, byte[] Body)> chunks)
     {
         var length = start.Length;

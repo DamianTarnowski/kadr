@@ -35,7 +35,6 @@ internal static class JpegWriter
         Encode(new Kept(picture), default, quality, fullChroma, ct, mostWaiting);
 
     /// <summary>The same for a picture that comes row by row. Null as well when the file it comes from is damaged.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Rows picture, ReadOnlySpan<byte> source, int quality, bool fullChroma, CancellationToken ct, int mostWaiting = 4_000_000)
     {
         var (width, height) = (picture.Width, picture.Height);
@@ -48,7 +47,7 @@ internal static class JpegWriter
         Component[] components = [new(tables[0], 0, percent), new(tables[1], 1, percent), new(tables[1], 1, percent)];
 
         var file = new Output(Math.Min(width * height / 8 + 2048, 1 << 20));
-        file.Bytes([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, .. "JFIF\0"u8, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
+        file.Bytes([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, (byte)'J', (byte)'F', (byte)'I', (byte)'F', 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
         for (var i = 0; i < 2; i++)
         {
             file.Bytes([0xFF, 0xDB, 0, 67, (byte)i]);
@@ -74,11 +73,7 @@ internal static class JpegWriter
             }
             if (!fullChroma) for (var c = 0; c < 2; c++) Halve(samples[c + 1], stride, halves[c]);
             symbols.Reserve(wide * (times * times + 2) * 65, mostWaiting);
-            for (var x = 0; x < wide; x++)
-            {
-                for (var i = 0; i < times * times; i++) components[0].Block(samples[0].AsSpan(i / times * 8 * stride + (x * times + i % times) * 8), stride, symbols);
-                for (var c = 0; c < 2; c++) components[c + 1].Block(halves[c].AsSpan(x * 8), stride / times, symbols);
-            }
+            Blocks(components, samples[0], halves, wide, times, stride, symbols);
             if (BitOperations.IsPow2(row + 1)) symbols.Learn(); // always after the same rows, whenever the codes are fixed
             if (row < high - 1 && symbols.Length < mostWaiting) continue;
             if (words is null)
@@ -95,11 +90,21 @@ internal static class JpegWriter
         return file.ToArray();
     }
 
+    /// <summary>One row of units.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static void Blocks(Component[] components, float[] luma, float[][] chroma, int wide, int times, int stride, Symbols symbols)
+    {
+        for (var x = 0; x < wide; x++)
+        {
+            for (var i = 0; i < times * times; i++) components[0].Block(luma.AsSpan(i / times * 8 * stride + (x * times + i % times) * 8), stride, symbols);
+            for (var c = 0; c < 2; c++) components[c + 1].Block(chroma[c].AsSpan(x * 8), stride / times, symbols);
+        }
+    }
+
     /// <summary>By how much a quality multiplies the steps of the example tables.</summary>
     public static int Percent(int quality) => quality < 50 ? 5000 / Math.Max(quality, 1) : 200 - 2 * quality;
 
     /// <summary>Steps are 5% finer than the quality says elsewhere. That gives back what choosing coefficients takes, so a quality still means the same SSIM.</summary>
-    [MethodImpl(Lanes.Hot)]
     private static byte[] Scale(ReadOnlySpan<byte> table, int percent)
     {
         var scaled = new byte[64];
@@ -170,7 +175,6 @@ internal static class JpegWriter
         private readonly int _price = percent == 0 ? 0 : (kind == 0 ? 8000 : 5000) / (50 + percent);
         private int _previous;
 
-        [MethodImpl(Lanes.Hot)]
         private static float[] Factors(byte[] table)
         {
             var factors = new float[64];
@@ -179,7 +183,6 @@ internal static class JpegWriter
         }
 
         /// <summary>In the order the transform leaves them, and without the average.</summary>
-        [MethodImpl(Lanes.Hot)]
         private static short[] Steps(byte[] table)
         {
             var steps = new short[64];
@@ -188,7 +191,6 @@ internal static class JpegWriter
         }
 
         /// <summary>The largest values that can be multiplied by the steps in 16 bits. A block with larger ones is as busy as can be anyway.</summary>
-        [MethodImpl(Lanes.Hot)]
         private static short[] Limits(byte[] table)
         {
             var limits = new short[64];
@@ -200,7 +202,6 @@ internal static class JpegWriter
         /// What an error counts, by the place in the zigzag: 16 for the lowest frequencies on average. Counted in steps, an error of a coarse step weighs more, but less
         /// than its square would say, because the table is coarse where the eye sees less.
         /// </summary>
-        [MethodImpl(Lanes.Hot)]
         private static int[] Weights(byte[] table)
         {
             var (weights, sum) = (new int[64], 0);
@@ -344,7 +345,6 @@ internal static class JpegWriter
         }
 
         /// <summary>Finds the lengths from what came up so far, and in the beginning from a guess: each zero skipped and each bit of the value halve the chance.</summary>
-        [MethodImpl(Lanes.Hot)]
         public void Learn()
         {
             for (var chroma = 0; chroma < 512; chroma += 256)
@@ -369,7 +369,6 @@ internal static class JpegWriter
         }
 
         /// <summary>The counts with room for symbols that have not come up yet.</summary>
-        [MethodImpl(Lanes.Hot)]
         public int[] ExpectAll()
         {
             var counts = (int[])Counts.Clone();
@@ -435,7 +434,6 @@ internal static class JpegWriter
     // The transform leaves each row as frequencies 0 2 4 6 1 3 5 7; this is where each of them goes in the zigzag.
     private static readonly byte[] Places = BuildPlaces();
 
-    [MethodImpl(Lanes.Hot)]
     private static byte[] BuildPlaces()
     {
         var places = new byte[64];
@@ -444,12 +442,18 @@ internal static class JpegWriter
     }
 
     // And where each place of the zigzag is found in those rows.
-    private static readonly byte[] Origins = [.. Enumerable.Range(0, 64).Select(k => (byte)Array.IndexOf(Places, (byte)k))];
+    private static readonly byte[] Origins = BuildOrigins();
+
+    private static byte[] BuildOrigins()
+    {
+        var origins = new byte[64];
+        for (var i = 0; i < 64; i++) origins[Places[i]] = (byte)i;
+        return origins;
+    }
 
     // The cosines of the 8-point DCT for its even and odd frequencies: [frequency / 2 * 4 + distance from the edge].
     private static readonly float[] Even = Waves(0), Odd = Waves(1);
 
-    [MethodImpl(Lanes.Hot)]
     private static float[] Waves(int first)
     {
         var waves = new float[16];
@@ -510,7 +514,9 @@ internal static class JpegWriter
     }
 
     // Every even and odd frequency of the DCT at one distance from the edge.
-    private static readonly Vector256<float>[] Both = [.. Enumerable.Range(0, 4).Select(x => Vector256.Create(Even[x], Even[4 + x], Even[8 + x], Even[12 + x], Odd[x], Odd[4 + x], Odd[8 + x], Odd[12 + x]))];
+    private static readonly Vector256<float>[] Both = [At(0), At(1), At(2), At(3)];
+
+    private static Vector256<float> At(int x) => Vector256.Create(Even[x], Even[4 + x], Even[8 + x], Even[12 + x], Odd[x], Odd[4 + x], Odd[8 + x], Odd[12 + x]);
 
     /// <summary>The same sums in the same order, eight at a time. Processors have had this for numbers with a point since before AVX2.</summary>
     [MethodImpl(Lanes.Hot)]
@@ -546,19 +552,19 @@ internal static class JpegWriter
     /// Finds the best code of at most 16 bits for the given counts and describes it in the file. Each word comes out with its length in the
     /// lowest byte. Huffman's method, then T.81 figure K.3 for codes that came out too long.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     private static void WriteCode(ReadOnlySpan<int> counts, Span<int> words, Output file, int id)
     {
         // One extra symbol takes the code of all ones, which the format forbids.
         const int Forbidden = 256;
-        var all = new long[257];
-        for (var i = 0; i < 256; i++) all[i] = counts[i];
-        all[Forbidden] = 1;
+        // The count in front and the symbol behind it, the last symbol first among equals.
+        var (all, kinds) = (new long[Forbidden + 1], 0);
+        for (var i = 0; i <= Forbidden; i++) if ((i == Forbidden ? 1 : counts[i]) is > 0 and var count) all[kinds++] = (long)count << 9 | (uint)(Forbidden - i);
+        var used = all.AsSpan(0, kinds);
+        used.Sort();
         // Two queues, both in rising order: symbols by their count, and groups in the order they were made. The two rarest are always in front.
-        var used = Enumerable.Range(0, 257).Where(i => all[i] > 0).OrderBy(i => all[i]).ThenByDescending(i => i).ToArray();
         var weights = new long[used.Length * 2];
         var parents = new int[used.Length * 2];
-        for (var i = 0; i < used.Length; i++) weights[i] = all[used[i]];
+        for (var i = 0; i < used.Length; i++) weights[i] = used[i] >> 9;
         var (symbol, group, made) = (0, used.Length, used.Length);
         for (; made < used.Length * 2 - 1; made++)
             for (var i = 0; i < 2; i++)
@@ -587,7 +593,8 @@ internal static class JpegWriter
         perLength[longest]--;
 
         // The most frequent symbols are at the end of the queue and get the shortest words.
-        var sorted = used.Where(i => i != Forbidden).Reverse().Select(i => (byte)i).ToArray();
+        var (sorted, next) = (new byte[used.Length - 1], 0);
+        for (var i = used.Length - 1; i >= 0; i--) if ((used[i] & 511) is > 0 and var place) sorted[next++] = (byte)(Forbidden - place);
         file.Bytes([0xFF, 0xC4, (byte)(19 + sorted.Length >> 8), (byte)(19 + sorted.Length), (byte)id]);
         for (var bits = 1; bits <= 16; bits++) file.Bytes([(byte)perLength[bits]]);
         file.Bytes(sorted);
@@ -632,7 +639,6 @@ internal static class JpegWriter
         }
 
         /// <summary>Fills the last byte with ones.</summary>
-        [MethodImpl(Lanes.Hot)]
         public void Finish()
         {
             var room = Room(10);
@@ -652,11 +658,11 @@ internal static class JpegWriter
             return 2;
         }
 
-        [MethodImpl(Lanes.Hot)]
         public byte[] ToArray()
         {
-            var file = GC.AllocateUninitializedArray<byte>(_full.Sum(piece => piece.Count) + _length);
-            var at = 0;
+            var (all, at) = (_length, 0);
+            foreach (var piece in _full) all += piece.Count;
+            var file = GC.AllocateUninitializedArray<byte>(all);
             foreach (var piece in _full)
             {
                 piece.AsSpan().CopyTo(file.AsSpan(at));

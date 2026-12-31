@@ -284,6 +284,27 @@ public sealed class DecoderTests
         }
     }
 
+    /// <summary>A smaller picture leaps over most of a file, and has to notice the same mistakes on the way.</summary>
+    [Fact]
+    public void Broken_jpeg_is_refused_at_every_size_or_at_none()
+    {
+        var random = new Random(7);
+        var picture = new Pixels(48, 40, new byte[48 * 40 * 4]);
+        random.NextBytes(picture.Rgba);
+        byte[][] files = [JpegWriter.Encode(picture, 60)!, JpegWriter.Encode(picture, 92, fullChroma: true)!, Samples.File(PhotoFormat.Jpeg, 90, 70)];
+        var refused = 0;
+        for (var round = 0; round < 3000; round++)
+        {
+            var file = (byte[])files[round % 3].Clone();
+            var pixels = file.AsSpan().IndexOf([(byte)0xFF, (byte)0xDA]) + 14;
+            if (round > 2) file[random.Next(pixels, file.Length - 2)] = (byte)random.Next(255);
+            var whole = Jpeg.Decode(file) is null;
+            if (whole) refused++;
+            foreach (var scale in (double[])[0.5, 0.25, 0.125]) Assert.Equal(whole, Jpeg.Decode(file, scale) is null);
+        }
+        Assert.InRange(refused, 300, 2990);
+    }
+
     [Fact]
     public void Parts_of_a_profile_in_jpeg_have_to_be_numbered_well()
     {

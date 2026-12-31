@@ -93,19 +93,32 @@ public static class Photo
     private static PhotoResult[] Run(ReadOnlySpan<byte> data, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        var results = new PhotoResult[requests.Length];
+        if (!Array.TrueForAll(requests, request => request.PageIndex == requests[0].PageIndex)) return Pages(data, requests, limits, ct);
         Codecs.TiffPages? pages = null;
         var read = 0L;
+        return requests.Length == 0 ? [] : Page(data, requests[0].PageIndex, requests, limits, ref pages, ref read, ct);
+    }
+
+    private static PhotoResult[] Pages(ReadOnlySpan<byte> data, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
+    {
+        Codecs.TiffPages? pages = null;
+        var read = 0L;
+        var results = new PhotoResult[requests.Length];
         // Every page is a picture of its own, with a size and limits of its own. Only how much is read in all counts for them together.
         foreach (var page in requests.Index().GroupBy(one => one.Item.PageIndex))
         {
             ct.ThrowIfCancellationRequested();
-            PhotoRequest[] some = [.. page.Select(one => one.Item)];
-            var made = Check(data, page.Key, limits, ref pages, ref read, out var header, out var table) is { } no ? All(no, some) : Engine.Process(data, header, table, some, limits, ct);
-            From(header, made);
+            var made = Page(data, page.Key, [.. page.Select(one => one.Item)], limits, ref pages, ref read, ct);
             foreach (var (one, result) in page.Zip(made)) results[one.Index] = result;
         }
         return results;
+    }
+
+    private static PhotoResult[] Page(ReadOnlySpan<byte> data, int page, PhotoRequest[] requests, PhotoLimits limits, ref Codecs.TiffPages? pages, ref long read, CancellationToken ct)
+    {
+        var made = Check(data, page, limits, ref pages, ref read, out var header, out var table) is { } no ? All(no, requests) : Engine.Process(data, header, table, requests, limits, ct);
+        From(header, made);
+        return made;
     }
 
     private static PhotoResult[] Run(PhotoPixels pixels, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)

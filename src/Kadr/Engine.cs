@@ -65,7 +65,6 @@ internal static class Engine
     /// One result for every request, all of them for the same page, which a TIFF has a <paramref name="table"/> for. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
     /// Those are written over.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null)
     {
         if (Motion.Wanted(data, header, requests, out var reel)) return Motion.Process(data, header, reel, requests, limits, ct);
@@ -79,7 +78,13 @@ internal static class Engine
         if (orders.Count == 0) return results;
 
         // Twice the target keeps the detail that the final resize needs.
-        var scale = orders.Max(order => Math.Max(order.Across / order.Part.Width, order.Down / order.Part.Height)) * 2;
+        var (scale, all) = (0d, orders[0].Part);
+        for (var i = 0; i < orders.Count; i++)
+        {
+            var part = orders[i].Part;
+            scale = Math.Max(scale, Math.Max(orders[i].Across / part.Width, orders[i].Down / part.Height) * 2);
+            if (i > 0) all = Area.Around(all, part);
+        }
         var colour = Colour.Of(data, header.Format, table);
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
@@ -94,7 +99,7 @@ internal static class Engine
             }
             if (given) data = bare.File; // so that whoever gets this file gets one that has been read in full
         }
-        var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
+        var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, all) : null;
         string? missing = null;
         var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, table, limits, ref colour, out missing, ct);
         if (jpeg is null && picture is null)
@@ -415,7 +420,6 @@ internal static class Engine
     /// By how much a decoder has shrunk the photo. It works in eighths and rounds sides up, so 97 pixels become 13 at 1/8, and the sizes alone would put
     /// everything in a slightly wrong place.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     internal static double? Shrunk(PhotoHeader header, Frame picture)
     {
         foreach (var eighths in header.Format == PhotoFormat.Jpeg ? (ReadOnlySpan<int>)[8, 4, 2, 1] : [8])
@@ -493,7 +497,6 @@ internal readonly record struct Frame(int Left, int Top, int Width, int Height);
 internal static class Turn
 {
     /// <summary>Where a part of the upright photo lies in the stored one.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static Area Back(Area part, int orientation, double storedWidth, double storedHeight)
     {
         var (x, y, w, h) = part;
