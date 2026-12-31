@@ -21,7 +21,11 @@ jobs:
       - run: |
           version="${GITHUB_REF_NAME#v}"
           grep -qF "<Version>$version</Version>" Directory.Build.props
-          awk -v head="## $version (" 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+          # A trial such as 0.1.0-rc.1 may be described under 0.1.0.
+          for described in "$version" "${version%%-*}"; do
+            awk -v head="## $described (" 'index($0, head) == 1 { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > notes.md
+            if grep -q '[^[:space:]]' notes.md; then break; fi
+          done
           grep -q '[^[:space:]]' notes.md
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

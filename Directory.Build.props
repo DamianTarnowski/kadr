@@ -6,12 +6,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
-    <Version>0.1.0-preview.5</Version>
+    <Version>0.1.0-rc.1</Version>
     <Authors>Damian Tarnowski</Authors>
     <Copyright>Copyright 2026 Damian Tarnowski</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/DamianTarnowski/kadr</PackageProjectUrl>
-    <PackageTags>image;photo;thumbnail;resize;webp;jpeg;png;exif;icc;upload;smart-crop;document-scanner;watermark</PackageTags>
+    <PackageTags>image;photo;thumbnail;resize;webp;avif;jpeg;png;gif;tiff;exif;icc;hdr;upload;smart-crop;document-scanner;watermark</PackageTags>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
     <!-- Release binaries hold no folder names of the machine that built them. The mapping comes from Git, so a copy without .git is built without it. -->

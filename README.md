@@ -18,6 +18,16 @@ else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}"
 ```
 
 ```csharp
+// An upload in ASP.NET Core. What the browser says about the file does not matter, only what is in it.
+app.MapPost("/photo", async (IFormFile file, CancellationToken ct) =>
+{
+    await using var stream = file.OpenReadStream();
+    var result = await Photo.ProcessAsync(stream, new PhotoRequest { Width = 1200 }, cancellationToken: ct);
+    return result is PhotoResult.Done photo ? Results.File(photo.Bytes, photo.ContentType) : Results.BadRequest();
+});
+```
+
+```csharp
 // Several sizes from one read of the photo, faster than one after another.
 var results = Photo.ProcessMany(bytes, [new() { Width = 96, Height = 96, Fit = PhotoFit.Cover }, new() { Width = 480 }, new() { Width = 1920 }]);
 
