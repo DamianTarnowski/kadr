@@ -55,13 +55,18 @@ public sealed class AvifWriterTests
     }
 
     /// <summary>What ffmpeg says, or null when it is not there.</summary>
-    private static string? Ffmpeg(string arguments)
+    private static string? Ffmpeg(string arguments) => Run("ffmpeg", "-nostdin " + arguments);
+
+    private static string? Run(string program, string arguments)
     {
         try
         {
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ffmpeg", arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false })!;
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(program, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false })!;
             var errors = process.StandardError.ReadToEndAsync(Ct);
-            return process.StandardOutput.ReadToEnd() + errors.GetAwaiter().GetResult();
+            var text = process.StandardOutput.ReadToEnd() + errors.GetAwaiter().GetResult();
+            process.WaitForExit();
+            Assert.True(process.ExitCode == 0, $"{program} ended with {process.ExitCode}: {text}");
+            return text;
         }
         catch (System.ComponentModel.Win32Exception)
         {
@@ -159,7 +164,53 @@ public sealed class AvifWriterTests
             }
     }
 
-    /// <summary>The two pictures in the file, as dav1d and ffmpeg find them there without us.</summary>
+    /// <summary>The whole file, with the way its transparency belongs to it, as libavif reads it.</summary>
+    [Fact]
+    public void Libavif_finds_the_transparency_in_the_file()
+    {
+        if (Run("avifdec", "--version") is null) Assert.Skip("avifdec is not installed.");
+        var folder = Directory.CreateTempSubdirectory("kadr-alpha-").FullName;
+        try
+        {
+            foreach (var mask in Enum.GetValues<Mask>())
+            {
+                var file = AvifWriter.Encode(Masked(mask, 97, 75), 75, Ct)!;
+                var path = Path.Combine(folder, mask + ".avif");
+                File.WriteAllBytes(path, file);
+                Assert.NotNull(Run("avifdec", $"-j 1 -d 8 \"{path}\" \"{path}.png\""));
+                var (seen, back) = (Png.Decode(File.ReadAllBytes(path + ".png"))!, Back(file));
+                Assert.Equal((97, 75), (seen.Width, seen.Height));
+                for (var i = 3; i < back.Rgba.Length; i += 4) Assert.Equal(back.Rgba[i], seen.Rgba[i]);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    /// <summary>Four pixels share one colour in the file. One that can hardly be seen has almost no say in it.</summary>
+    [Theory, InlineData(PhotoOutput.Avif), InlineData(PhotoOutput.WebP)]
+    public void A_pixel_hardly_seen_does_not_tint_its_neighbour(PhotoOutput output)
+    {
+        var picture = new Pixels(32, 32, new byte[32 * 32 * 4]);
+        for (var i = 0; i < 32 * 32; i++) (i % 2 == 0 ? (ReadOnlySpan<byte>)[255, 0, 0, 255] : [0, 0, 255, 1]).CopyTo(picture.Rgba.AsSpan(i * 4));
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(Png.Encode(picture), new() { Output = output, Quality = 90 }, cancellationToken: Ct));
+        var back = Png.Decode(Assert.IsType<PhotoResult.Done>(Photo.Process(done.Bytes, new() { Output = PhotoOutput.Png }, cancellationToken: Ct)).Bytes)!;
+        for (var i = 0; i < 32 * 32; i += 2) Assert.True(back.Rgba[i * 4] > 215 && back.Rgba[i * 4 + 2] < 40, $"{i}: {back.Rgba[i * 4]}, {back.Rgba[i * 4 + 1]}, {back.Rgba[i * 4 + 2]}");
+    }
+
+    /// <summary>The Baseline Profile of AVIF ends at level 5.1.</summary>
+    [Theory, InlineData(8192, 8, true), InlineData(8193, 8, false), InlineData(8, 4352, true), InlineData(8, 4353, false)]
+    public void A_picture_too_large_for_the_baseline_profile_does_not_claim_it(int width, int height, bool baseline)
+    {
+        var file = AvifWriter.Encode(Drawn(Kind.Even, width, height), 50, Ct)!;
+        Assert.Equal(baseline, file.AsSpan(0, file[3]).IndexOf("MA1B"u8) >= 0);
+        Assert.Equal((width, height), (Back(file).Width, Back(file).Height));
+        Assert.True(Av1Writer.Level(4096, 2176) <= 13 && Av1Writer.Level(4096, 2177) > 13); // the same by the number of pixels
+    }
+
+    /// <summary>The transparency alone, because ffmpeg finds the second picture of a file only in newer versions.</summary>
     [Fact]
     public void Dav1d_sees_the_same_transparency()
     {
@@ -173,8 +224,9 @@ public sealed class AvifWriterTests
                 var (mask, width, height) = ((Mask)(i % 6), random.Next(1, 131), random.Next(1, 131));
                 var file = AvifWriter.Encode(Masked(mask, width, height), random.Next(1, 101), Ct)!;
                 var seen = Back(file);
-                File.WriteAllBytes(path, file);
-                Assert.Equal("", Ffmpeg($"-v error -y -c:v libdav1d -f mov -i \"{path}\" -map 0:1 -f rawvideo -pix_fmt gray \"{path}.gray\""));
+                var parts = AvifFile.Read(file)!;
+                File.WriteAllBytes(path, [0x12, 0, .. parts.Bytes(file, parts.Alpha(file, parts.Main)!.Value)]); // ffmpeg wants a sign that a new time begins
+                Assert.Equal("", Ffmpeg($"-v error -y -c:v libdav1d -f obu -i \"{path}\" -frames:v 1 -f rawvideo -pix_fmt gray \"{path}.gray\""));
                 Assert.True(File.ReadAllBytes(path + ".gray").AsSpan().SequenceEqual([.. Enumerable.Range(0, width * height).Select(at => seen.Rgba[at * 4 + 3])]), $"{mask}, {width}×{height}");
             }
         }

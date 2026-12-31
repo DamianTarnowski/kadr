@@ -99,7 +99,7 @@ internal sealed class Vp8Writer
     public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default, int mostModes = MostModes)
     {
         if (picture.Width > MaxSide || picture.Height > MaxSide) return null;
-        return Encode(Hide(picture), null, picture.Width, picture.Height, quality, new(), ct, mostModes);
+        return Encode(Hide(picture, ct), null, picture.Width, picture.Height, quality, new(), ct, mostModes);
     }
 
     /// <summary>The same for a picture without transparency that comes row by row. Null as well when the file it comes from is damaged.</summary>
@@ -157,18 +157,21 @@ internal sealed class Vp8Writer
     /// is visible in its square of 8×8 or in one beside it, and farther away the mean of all that is visible. Without such pixels the picture itself comes back.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    internal static Pixels Hide(Pixels picture)
+    internal static Pixels Hide(Pixels picture, CancellationToken ct)
     {
         const int Side = 8;
         var (width, height, rgba) = picture;
         var pixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
         if (pixels.IndexOfAnyInRange(0u, 0x00FFFFFFu) < 0) return picture;
-        pixels = pixels.ToArray();
+        var hidden = rgba.ToArray();
+        pixels = MemoryMarshal.Cast<byte, uint>(hidden.AsSpan());
         var (wide, high) = ((width + Side - 1) / Side, (height + Side - 1) / Side);
         var means = new uint[wide * high]; // with the upper byte set where the colour is known
         var seen = new List<int>();
         ulong reds = 0, greens = 0, blues = 0, total = 0;
         for (var y = 0; y < height; y += Side)
+        {
+            ct.ThrowIfCancellationRequested();
             for (var x = 0; x < width; x += Side)
             {
                 uint red = 0, green = 0, blue = 0, all = 0;
@@ -184,6 +187,7 @@ internal sealed class Vp8Writer
                 (reds, greens, blues, total) = (reds + red, greens + green, blues + blue, total + all);
                 seen.Add(square);
             }
+        }
         foreach (var square in seen)
         {
             var (x, y, mean) = (square % wide, square / wide, means[square]);
@@ -196,7 +200,7 @@ internal sealed class Vp8Writer
         total = Math.Max(total, 1);
         means.AsSpan().Replace(0u, (uint)(reds / total | greens / total << 8 | blues / total << 16));
         for (var i = 0; i < pixels.Length; i++) if (pixels[i] >> 24 == 0) pixels[i] = means[i / width / Side * wide + i % width / Side] & 0x00FFFFFF;
-        return new(width, height, MemoryMarshal.AsBytes(pixels).ToArray());
+        return new(width, height, hidden);
 
         void Spread(int to, uint mean)
         {
@@ -286,7 +290,6 @@ internal sealed class Vp8Writer
             {
                 var (a, b) = (x * 8, Math.Min(x * 2 + 1, width - 1) * 4);
                 int r = upper[a] + upper[b] + lower[a] + lower[b], g = upper[a + 1] + upper[b + 1] + lower[a + 1] + lower[b + 1], v = upper[a + 2] + upper[b + 2] + lower[a + 2] + lower[b + 2];
-                // A pixel that can hardly be seen must not tint the one beside it.
                 var opacity = upper[a + 3] + upper[b + 3] + lower[a + 3] + lower[b + 3];
                 if (opacity is > 0 and < 4 * 255) (r, g, v) = (Seen(upper, lower, a, b, opacity), Seen(upper, lower, a + 1, b + 1, opacity), Seen(upper, lower, a + 2, b + 2, opacity));
                 blue[x] = (byte)(-9_719 * r - 19_081 * g + 28_800 * v + (128 << 18) + (1 << 17) >> 18);
@@ -295,11 +298,11 @@ internal sealed class Vp8Writer
             blue[half..].Fill(blue[half - 1]);
             red[half..].Fill(red[half - 1]);
         }
-
-        // Four times the mean of a colour in a square of 2×2, by opacity.
-        static int Seen(ReadOnlySpan<byte> upper, ReadOnlySpan<byte> lower, int a, int b, int opacity) =>
-            ((upper[a] * upper[a | 3] + upper[b] * upper[b | 3] + lower[a] * lower[a | 3] + lower[b] * lower[b | 3]) * 4 + opacity / 2) / opacity;
     }
+
+    /// <summary>Four times the mean of a colour in a square of 2×2, by opacity, which is the sum for all four. A pixel that can hardly be seen must not tint the one beside it.</summary>
+    internal static int Seen(ReadOnlySpan<byte> upper, ReadOnlySpan<byte> lower, int a, int b, int opacity) =>
+        ((upper[a] * upper[a | 3] + upper[b] * upper[b | 3] + lower[a] * lower[a | 3] + lower[b] * lower[b | 3]) * 4 + opacity / 2) / opacity;
 
     // ---- Segments ----
 

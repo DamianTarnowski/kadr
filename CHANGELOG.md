@@ -9,6 +9,7 @@ AVIF files, written by our own encoder.
 - For a screenshot full of text `WebPLossless` or `Auto` is still the choice: it is smaller and exact.
 - `KeepAnimation` does not go with it, and `KeepEncoded` has no effect on AVIF.
 - The library grows by 63 KB.
+- `MaxOutputBytes` no longer refuses a WebP or JPEG that would fit at a quality just above `MinQuality`. Now and then such a file is a few bytes smaller than one at the lowest quality. It only mattered where the limit was that close, and at most 13 tries are made, as before.
 
 ## 0.1.0-preview.6 (2026-12-31)
 

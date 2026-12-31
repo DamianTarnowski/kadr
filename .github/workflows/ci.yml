@@ -38,6 +38,10 @@ jobs:
           global-json-file: global.json
       - id: build
         run: dotnet build Kadr.slnx -c Release
+      # With them the AVIF files we write are also read by dav1d and libavif. Elsewhere those tests are skipped.
+      - name: Other readers of AVIF
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg libavif-bin
       # Each of these runs even if the one before it fails.
       - name: Tests on .NET 11
         run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll

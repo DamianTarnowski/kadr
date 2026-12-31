@@ -333,17 +333,22 @@ internal static class Engine
     {
         const double Near = 0.98; // one step of quality changes the size by 1 to 4%, so what is this close to the limit stays
         const int Foreseen = 5; // tries; then the rest is halved, for a picture that behaves unlike others
+        const int Most = 13; // tries in all
+        const int Little = 32; // bytes
         (byte[]? File, int Quality) best = (save(source, request.Quality), request.Quality);
         if (request.MaxOutputBytes is not { } most || best.File?.Length <= most) return best;
-        var (fits, over) = (Math.Max(1, request.MinQuality ?? request.Quality / 2) - 1, request.Quality);
+        var lowest = Math.Max(1, request.MinQuality ?? request.Quality / 2);
+        var (fits, over, tries) = (lowest - 1, request.Quality, 1);
+        var tried = new HashSet<int> { steps(over) };
         var (step, size, slope) = (Step(over), Math.Log(best.File?.Length ?? 0), -0.6);
-        for (var tries = 1; over - fits > 1; tries++)
+        for (; over - fits > 1; tries++)
         {
             var quality = over - 1;
             // A quality at which the format could not hold the picture says nothing about sizes. A lower one may do.
             if (tries > Foreseen || !double.IsFinite(size)) quality = (fits + over) / 2;
             else for (var wanted = step + (Math.Log(most * (1 + Near) / 2) - size) / slope; quality > fits + 1 && Step(quality) < wanted;) quality--;
             var file = save(source, quality);
+            tried.Add(steps(quality));
             var (lastStep, lastSize) = (step, size);
             (step, size) = (Step(quality), Math.Log(file?.Length ?? 0));
             if (step != lastStep && (size - lastSize) / (step - lastStep) is < -0.1 and > -3 and var measured) slope = measured;
@@ -355,6 +360,16 @@ internal static class Engine
             }
             best = (file, fits = quality);
             if (file.Length >= most * Near) break;
+        }
+        // Now and then a file is a few bytes smaller at a higher quality, most often at one of the next. Where hardly anything is in the picture it can be any,
+        // so the way up is made in ever longer steps.
+        if (best.File is not { } last || last.Length <= most || last.Length - most > Little) return best;
+        for (int up = 1, next = 2; lowest + up < request.Quality && tries < Most; (up, next) = (next, up + next))
+        {
+            var quality = lowest + up;
+            if (!tried.Add(steps(quality))) continue;
+            tries++;
+            if (save(source, quality) is { } file && file.Length <= most) return (file, quality);
         }
         return best;
 

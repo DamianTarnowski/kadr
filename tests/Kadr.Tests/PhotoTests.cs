@@ -540,6 +540,48 @@ public sealed class PhotoTests
         }
     }
 
+    /// <summary>Drawn pictures of which each takes less at a quality above the lowest.</summary>
+    [Theory, InlineData(PhotoOutput.Jpeg, 35, 19), InlineData(PhotoOutput.WebP, 55, 29), InlineData(PhotoOutput.Avif, 70, 58)]
+    public void A_higher_quality_is_taken_when_only_that_fits(PhotoOutput output, int asked, int enough)
+    {
+        var rgba = new byte[64 * 64 * 4];
+        for (var i = 0; i < 64 * 64; i++)
+            (output == PhotoOutput.Jpeg ? (ReadOnlySpan<byte>)[122, 33, 160, (byte)Math.Clamp(127 + (i % 64 - 32) * 15, 0, 255)] : [128, 37, 90, 100]).CopyTo(rgba.AsSpan(i * 4));
+        var picture = new PhotoPixels(rgba, 64, 64, PhotoPixelFormat.Rgba);
+        var request = new PhotoRequest { Output = output, Quality = asked, MinQuality = asked / 2 };
+        var most = Done(Photo.Process(picture, request with { Quality = enough })).Bytes.Length;
+        Assert.True(Done(Photo.Process(picture, request with { Quality = asked / 2 })).Bytes.Length > most);
+        Assert.InRange(Done(Photo.Process(picture, request with { MaxOutputBytes = most })).Bytes.Length, 1, most);
+    }
+
+    /// <summary>Real files are now and then a few bytes smaller at the next quality, so the lowest one is not always the smallest.</summary>
+    [Fact]
+    public void A_quality_just_above_the_lowest_may_be_the_one_that_fits()
+    {
+        var random = new Random(4);
+        for (var round = 0; round < 3_000; round++)
+        {
+            var sizes = new int[101];
+            for (var i = 1; i <= 100; i++) sizes[i] = 2_000 + i * random.Next(25, 35);
+            var lowest = random.Next(1, 90);
+            var (highest, small) = (random.Next(lowest + 4, 101), lowest + random.Next(1, 4));
+            for (var i = lowest; i <= 100; i++) sizes[i] += sizes[lowest]; // every one takes more than the lowest,
+            var most = sizes[small] = sizes[lowest] - random.Next(1, 33); // but for this one
+            var tries = 0;
+            byte[]? Save(int quality)
+            {
+                tries++;
+                return new byte[sizes[quality]];
+            }
+            var (file, quality) = Engine.Fitting(Save, Codecs.JpegWriter.Percent, new() { Quality = highest, MinQuality = lowest, MaxOutputBytes = most });
+            Assert.True(quality == small && file!.Length == most, $"round {round}: {quality} instead of {small}");
+            Assert.InRange(tries, 1, 13);
+            // Without one that fits it is still the lowest that is refused.
+            (file, quality) = Engine.Fitting(Save, Codecs.JpegWriter.Percent, new() { Quality = highest, MinQuality = lowest, MaxOutputBytes = most - 1 });
+            Assert.True(quality == lowest && file!.Length > most, $"round {round}: {quality} is refused instead of {lowest}");
+        }
+    }
+
     [Theory, InlineData(PhotoOutput.Png), InlineData(PhotoOutput.WebPLossless)]
     public void A_lossless_result_fits_or_not(PhotoOutput output)
     {

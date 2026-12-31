@@ -396,7 +396,7 @@ Of the 1984 pages 1650 are the same, and so is every fax. 216 with colours multi
 
 One AV1 picture in 8 bits and 4:2:0, and a second one for transparency, written from the specification in 2,950 lines and 63 KB of the library. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
 
-**Size at the same quality** against our lossy WebP, the average over the whole range of qualities (BD-rate). libaom 1.3 is Pillow's, at speed 6. Smaller is better.
+**Size at the same quality** against our lossy WebP, the average over the whole range of qualities (BD-rate). libaom is 3.12.1, in Pillow 12.1 with libavif 1.3.0, at speed 6. Smaller is better.
 
 | | SSIMULACRA 2 | Butteraugli, 3-norm | PSNR |
 |---|---|---|---|
@@ -410,6 +410,8 @@ One AV1 picture in 8 bits and 4:2:0, and a second one for transparency, written 
 | the same, libaom | −46% | −46% | −45% |
 | the same 7 at 480 px | −26% | −23% | −25% |
 | the same, libaom | −32% | −34% | −33% |
+
+A newer libaom, 3.14.1, has caught up. In a separate run on the 24 Kodak photos at 480 px, made by a reviewer with other tools, our files were 3% larger than its by SSIMULACRA 2, 3% smaller by Butteraugli and 5% larger by PSNR.
 
 Single photos at 480 px gain between 12% and 28% by SSIMULACRA 2 and between 10% and 24% by Butteraugli. PSNR gains less because high frequencies get larger steps (quantizer matrices) and calm places smaller ones, which the eye prefers.
 

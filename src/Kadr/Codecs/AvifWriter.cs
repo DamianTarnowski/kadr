@@ -8,6 +8,7 @@ namespace Kadr.Codecs;
 internal static class AvifWriter
 {
     private const int MaxSide = 65_536;
+    private const int Baseline = 13; // level 5.1, the highest that the Baseline Profile of AVIF allows: up to 8,912,896 pixels, 8192 wide and 4352 high
     private const int Clear = 10; // the quantizer for transparency at any quality: no pixel is off by more than a few of 255
 
     /// <summary>Null when a side is longer than the format can hold.</summary>
@@ -28,7 +29,7 @@ internal static class AvifWriter
     internal static byte[] Encode(Pixels picture, int quantizer, ref byte[]? alpha, out Av1Writer writer, CancellationToken ct)
     {
         alpha ??= Alpha(picture, ct);
-        var data = Av1Writer.Encode(Planes(alpha.Length == 0 ? picture : Vp8Writer.Hide(picture), ct), picture.Width, picture.Height, quantizer, out writer, ct);
+        var data = Av1Writer.Encode(Planes(alpha.Length == 0 ? picture : Vp8Writer.Hide(picture, ct), ct), picture.Width, picture.Height, quantizer, out writer, ct);
         return File(picture.Width, picture.Height, writer.SequenceUnit(), data, alpha);
     }
 
@@ -96,6 +97,8 @@ internal static class AvifWriter
             {
                 var (a, b) = (x * 8, Math.Min(x * 2 + 1, width - 1) * 4);
                 int r = upper[a] + upper[b] + lower[a] + lower[b], g = upper[a + 1] + upper[b + 1] + lower[a + 1] + lower[b + 1], v = upper[a + 2] + upper[b + 2] + lower[a + 2] + lower[b + 2];
+                var opacity = upper[a + 3] + upper[b + 3] + lower[a + 3] + lower[b + 3];
+                if (opacity is > 0 and < 4 * 255) (r, g, v) = (Vp8Writer.Seen(upper, lower, a, b, opacity), Vp8Writer.Seen(upper, lower, a + 1, b + 1, opacity), Vp8Writer.Seen(upper, lower, a + 2, b + 2, opacity));
                 blue[x] = (ushort)Math.Min(-11_058 * r - 21_710 * g + 32_768 * v + (128 << 18) + (1 << 17) >> 18, 255);
                 red[x] = (ushort)Math.Min(32_768 * r - 27_439 * g - 5_329 * v + (128 << 18) + (1 << 17) >> 18, 255);
             }
@@ -117,7 +120,8 @@ internal static class AvifWriter
         var box = Open("ftyp", null);
         Text("avif");
         Number(0, 4);
-        Text("avifmif1miafMA1B");
+        Text("avifmif1miaf");
+        if (Av1Writer.Level(width, height) <= Baseline) Text("MA1B");
         Close(box);
         var meta = Open("meta", 0);
         box = Open("hdlr", 0);
