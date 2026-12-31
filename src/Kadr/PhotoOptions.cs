@@ -10,7 +10,9 @@ public sealed record PhotoLimits
     // Written out, so that a new format is let in only by a decision, which the changelog then tells.
     private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif];
 
-    /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all six formats, and animations of up to 1000 frames with 250 million pixels in all of them.</summary>
+    /// <summary>
+    /// The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, every format but TIFF, and animations of up to 1000 frames with 250 million pixels in all of them.
+    /// </summary>
     public static PhotoLimits Default { get; } = new();
 
     /// <summary>Largest accepted file.</summary>
@@ -35,8 +37,18 @@ public sealed record PhotoLimits
     /// </summary>
     public long MaxAnimationPixels { get; init; } = 250_000_000;
 
-    /// <summary>Accepted formats.</summary>
+    /// <summary>
+    /// Accepted formats: by default those that browsers show. TIFF is read as well, but only where an application asks for it, because few of them expect scans
+    /// and faxes: <c>PhotoLimits.Default.Accepting(PhotoFormat.Tiff)</c>.
+    /// </summary>
     public IReadOnlySet<PhotoFormat> Formats { get; init; } = All;
+
+    /// <summary>The same limits with more formats accepted.</summary>
+    public PhotoLimits Accepting(params ReadOnlySpan<PhotoFormat> formats)
+    {
+        HashSet<PhotoFormat> all = [.. Formats, .. formats];
+        return this with { Formats = all.ToFrozenSet() };
+    }
 
     internal void Validate()
     {
@@ -107,6 +119,9 @@ public readonly record struct PhotoColor(byte Red, byte Green, byte Blue)
 {
     /// <summary>White.</summary>
     public static PhotoColor White { get; } = new(255, 255, 255);
+
+    /// <summary>As CSS writes it, for example <c>#ff8000</c>.</summary>
+    public override string ToString() => $"#{Red:x2}{Green:x2}{Blue:x2}";
 }
 
 /// <summary>
@@ -172,6 +187,12 @@ public sealed record PhotoRequest
     /// <summary>Largest height of the result; null keeps it free.</summary>
     public int? Height { get; init; }
 
+    /// <summary>
+    /// Which page of a TIFF to take, counted from 0; <see cref="PhotoInfo.Pages"/> tells how many there are. Everything else has one page. For a page that is not there the
+    /// answer is <see cref="PhotoRejection.NoSuchPage"/>.
+    /// </summary>
+    public int PageIndex { get; init; }
+
     /// <summary>How the photo meets <see cref="Width"/> and <see cref="Height"/>.</summary>
     public PhotoFit Fit { get; init; } = PhotoFit.Inside;
 
@@ -208,6 +229,14 @@ public sealed record PhotoRequest
     public int Quality { get; init; } = 80;
 
     /// <summary>
+    /// Leaves the picture as it is compressed in the file, so that it loses nothing, when nothing about it has to change: it is no larger than asked for, in the format of
+    /// <see cref="Output"/>, upright, in sRGB, and within <see cref="MaxOutputBytes"/>. All else in the file is left out, such as the place where the photo was taken. It is still read
+    /// in full first, and any other photo is saved anew at <see cref="Quality"/>. <see cref="PhotoResult.Done.Quality"/> is null when the picture was kept.
+    /// The palette and the tables that its compression needs stay whole, also what the picture does not use of them. Frames of an animation are always compressed anew.
+    /// </summary>
+    public bool KeepEncoded { get; init; }
+
+    /// <summary>
     /// Most bytes the result may take; null for no limit. A WebP or JPEG that is larger is saved again at a lower quality, but no lower than
     /// <see cref="MinQuality"/>, until it fits, usually two to four times.
     /// The size in pixels stays. When it cannot be done, and for a lossless file that is too large, the answer is <see cref="PhotoRejection.OutputTooLarge"/>.
@@ -224,6 +253,7 @@ public sealed record PhotoRequest
     {
         if (Width is { } width) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width, nameof(Width));
         if (Height is { } height) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height, nameof(Height));
+        ArgumentOutOfRangeException.ThrowIfNegative(PageIndex);
         if (!Enum.IsDefined(Fit)) throw new ArgumentOutOfRangeException(nameof(Fit), Fit, "There is no such way to fit.");
         if (!Enum.IsDefined(Output)) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
         ArgumentOutOfRangeException.ThrowIfLessThan(Quality, 1);

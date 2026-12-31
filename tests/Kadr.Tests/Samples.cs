@@ -67,6 +67,7 @@ internal static class Samples
             PhotoFormat.WebP => Encode(bitmap, SKEncodedImageFormat.Webp),
             PhotoFormat.Gif => Gif(),
             PhotoFormat.Avif => AvifTests.Sample("plain"), // always this one, because Skia cannot write any
+            PhotoFormat.Tiff => Tiff(bitmap),
             _ => Bmp(bitmap),
         };
     }
@@ -212,6 +213,13 @@ internal static class Samples
         }
     }
 
+    /// <summary>In colour, packed with LZW in strips of sixteen rows.</summary>
+    public static byte[] Tiff(SKBitmap bitmap)
+    {
+        var pixels = bitmap.Bytes;
+        return TiffSample.Write(new TiffSample(bitmap.Width, bitmap.Height, (x, y, c) => pixels[y * bitmap.RowBytes + x * 4 + c]) { Packing = Codecs.TiffPage.Lzw, Rows = 16 });
+    }
+
     /// <summary>A valid 1×1 grey TIFF, little endian.</summary>
     public static byte[] Tiff()
     {
@@ -241,7 +249,7 @@ internal static class Samples
         var (length, taken) = (random.Next(Math.Min(300, file.Length - at)), random.Next(Math.Min(300, other.Length - from) + 1));
         return random.Next(4) switch
         {
-            0 => [.. file.AsSpan(0, at), .. file.AsSpan(at + length)],
+            0 => [.. file.AsSpan(0, at), .. file.AsSpan(Math.Min(file.Length - 1, at + length))], // something always remains
             1 => [.. file.AsSpan(0, at + length), .. file.AsSpan(at)],
             2 => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(at)],
             _ => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(Math.Min(file.Length, at + taken))],

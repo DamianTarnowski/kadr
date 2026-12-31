@@ -14,10 +14,11 @@ internal static class Avif
 
     /// <summary>
     /// The picture as it is stored, before it is turned: <see cref="Orientation"/> tells how. Null for a damaged file, for one with more than
-    /// <paramref name="maxPixels"/> pixels and when something is <paramref name="missing"/> here to read it.
+    /// <paramref name="maxPixels"/> pixels and when something is <paramref name="missing"/> here to read it. HDR colours come out in sRGB when they are described
+    /// by <paramref name="bright"/>, because eight bits are too few for them.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels, out string? missing, CancellationToken ct = default)
+    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels, out string? missing, CancellationToken ct = default, HighRange? bright = null)
     {
         missing = null;
         if (AvifFile.Read(file) is not { } avif) return null;
@@ -49,14 +50,16 @@ internal static class Avif
         if (planes is null) return null;
         if (codes.Length == 7)
             planes = planes with { Primaries = BinaryPrimitives.ReadUInt16BigEndian(codes), Matrix = BinaryPrimitives.ReadUInt16BigEndian(codes[4..]), Full = codes[6] >= 128 };
-        var rgba = planes.ToRgba(seen.Left, seen.Top, seen.Width, seen.Height, ref missing, ct);
+        var over = main is null ? picture.Cells[0] : avif.Main;
+        var premultiplied = alpha is not null && Array.IndexOf(avif.To(file, over, "prem"), main ?? alpha.Cells[0]) >= 0;
+        var rgba = planes.ToRgba(seen.Left, seen.Top, seen.Width, seen.Height, premultiplied ? null : bright, ref missing, ct);
         if (rgba is null || alpha is null) return rgba;
 
         planes = null; // it takes more memory than the result
         planes = Read(file, avif, alpha, ref missing, ct);
         if (planes is null) return null;
-        var premultiplied = Array.IndexOf(avif.To(file, main is null ? picture.Cells[0] : avif.Main, "prem"), main ?? alpha.Cells[0]) >= 0;
         planes.ToAlpha(rgba, seen.Left, seen.Top, premultiplied, ct);
+        if (premultiplied) bright?.Apply(rgba, ct); // only now are the colours what they were
         return rgba;
     }
 
@@ -91,17 +94,26 @@ internal static class Avif
         return (avif.Animated, clear || avif.Type(avif.Main) == "grid" && Alphas(file, avif, avif.To(file, avif.Main, "dimg")).Length > 0);
     }
 
-    /// <summary>The colours of the picture as four numbers of which the first two count here, or as a profile.</summary>
-    public static void Colours(ReadOnlySpan<byte> file, out (int Primaries, int Transfer) codes, out ReadOnlySpan<byte> profile)
+    /// <summary>
+    /// The colours of the picture as four numbers of which the first two count here, or as a profile. The peak is that of an HDR picture in nits: its brightest
+    /// pixel or, when that is not known, what the screen could show on which it was made, or zero.
+    /// </summary>
+    public static void Colours(ReadOnlySpan<byte> file, out (int Primaries, int Transfer) codes, out ReadOnlySpan<byte> profile, out double peak)
     {
         codes = (2, 2);
+        peak = 0;
         profile = default;
         if (AvifFile.Read(file) is not { } avif) return;
         avif.Colours(file, avif.Main, out var numbers, out profile);
         var first = avif.Type(avif.Main) == "grid" && avif.To(file, avif.Main, "dimg") is [var cell, ..] ? cell : avif.Main;
         if (numbers.IsEmpty && profile.IsEmpty) avif.Colours(file, first, out numbers, out profile);
         if (!numbers.IsEmpty) codes = (BinaryPrimitives.ReadUInt16BigEndian(numbers), BinaryPrimitives.ReadUInt16BigEndian(numbers[2..]));
-        else if (Av1.Sequence(avif.Bytes(file, first)) is { } sequence) codes = (sequence.Primaries, sequence.Transfer);
+        else if (profile.IsEmpty && Av1.Sequence(avif.Bytes(file, first)) is { } sequence) codes = (sequence.Primaries, sequence.Transfer);
+        foreach (var id in (ReadOnlySpan<uint>)[avif.Main, first])
+        {
+            if (peak == 0 && avif.Property(file, id, "clli") is { Length: >= 4 } brightest) peak = BinaryPrimitives.ReadUInt16BigEndian(brightest);
+            if (peak == 0 && avif.Property(file, id, "mdcv") is { Length: >= 24 } screen) peak = BinaryPrimitives.ReadUInt32BigEndian(screen[16..]) / 10_000d;
+        }
     }
 
     public static ReadOnlySpan<byte> Exif(ReadOnlySpan<byte> file) => AvifFile.Read(file) is { } avif ? avif.Exif(file) : default;

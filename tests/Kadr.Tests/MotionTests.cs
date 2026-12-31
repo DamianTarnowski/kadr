@@ -317,6 +317,19 @@ public sealed class MotionTests
     }
 
     [Fact]
+    public void It_looks_like_its_first_frame()
+    {
+        var file = Gif(5, 40, 30, 6);
+        foreach (var output in new[] { PhotoOutput.WebP, PhotoOutput.WebPLossless, PhotoOutput.Auto })
+        {
+            var (moving, still) = (Done(file, Exact with { Output = output }), Done(file, new() { Output = output }));
+            Assert.True(moving.Frames > 1);
+            Assert.NotNull(moving.Fingerprint);
+            Assert.Equal((still.AverageColor, still.Fingerprint), (moving.AverageColor, moving.Fingerprint));
+        }
+    }
+
+    [Fact]
     public void Still_and_moving_results_are_made_together()
     {
         var file = Scene(100, 80, 5);
@@ -401,11 +414,14 @@ public sealed class MotionTests
     [Fact]
     public void Work_can_be_cancelled_between_frames()
     {
-        var file = GifOf(700, 700, 0, [.. Enumerable.Range(0, 400).Select(i => (new Step(0, 0, 700, 1, 100, Leaves.Everything, true, false, 0), Enumerable.Repeat((byte)(i % 4), 700).ToArray()))]);
-        using var stop = new CancellationTokenSource(150);
+        var file = GifOf(700, 700, 0, [.. Enumerable.Range(0, 5000).Select(i => (new Step(0, 0, 700, 1, 100, Leaves.Everything, true, false, 0), Enumerable.Repeat((byte)(i % 4), 700).ToArray()))]);
+        using var stop = new CancellationTokenSource();
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Throws<OperationCanceledException>(() => Photo.Process(file, new() { KeepAnimation = true, Width = 650, Output = PhotoOutput.WebPLossless }, cancellationToken: stop.Token));
-        Assert.InRange(clock.ElapsedMilliseconds, 100, 1500);
+        // Its own thread: the timer of the source would wait for the threads that run the other tests.
+        var asked = 0L;
+        new Thread(() => { Thread.Sleep(100); Volatile.Write(ref asked, clock.ElapsedMilliseconds); stop.Cancel(); }).Start();
+        Assert.Throws<OperationCanceledException>(() => Photo.Process(file, new() { KeepAnimation = true, Width = 650, Output = PhotoOutput.WebPLossless }, new() { MaxFrames = 5000, MaxAnimationPixels = 3_000_000_000 }, stop.Token));
+        Assert.InRange(clock.ElapsedMilliseconds - Volatile.Read(ref asked), 0, 1500);
     }
 
     // ---- Samples ----

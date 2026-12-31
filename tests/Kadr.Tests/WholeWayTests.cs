@@ -11,14 +11,12 @@ namespace Kadr.Tests;
 /// <summary>Through <see cref="Photo.Process"/> from end to end, as an application calls it.</summary>
 public sealed class WholeWayTests
 {
-    [Theory, InlineData("PQ"), InlineData("HLG"), InlineData("video"), InlineData("packing"), InlineData("dictionary"), InlineData("profile"), InlineData("curve")]
+    [Theory, InlineData("video"), InlineData("packing"), InlineData("dictionary"), InlineData("profile"), InlineData("curve")]
     public async Task A_colour_description_we_cannot_follow_changes_nothing(string what)
     {
         var plain = Samples.File(PhotoFormat.Png);
         var file = With(plain, what switch
         {
-            "PQ" => Chunk("cICP", [9, 16, 0, 1]),
-            "HLG" => Chunk("cICP", [9, 18, 0, 1]),
             "video" => Chunk("cICP", [1, 1, 1, 0]),
             "packing" => Chunk("iCCP", "name\0\0garbage"u8.ToArray()),
             "dictionary" => Chunk("iCCP", [.. "name\0\0"u8, 0x78, 0x20, 1, 2, 3, 4, 5, 6, 7, 8]),
@@ -290,21 +288,22 @@ public sealed class WholeWayTests
         var seconds = int.TryParse(Environment.GetEnvironmentVariable("KADR_FUZZ")?.Split(' ')[0], out var wanted) ? wanted : 0;
         var (seed, clock) = (seconds > 0 ? Random.Shared.Next() : 41, System.Diagnostics.Stopwatch.StartNew());
         var random = new Random(seed);
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"seed {seed}"); // known also when the test fails
         using var space = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.TwoDotTwo, SKColorSpaceXyz.DisplayP3);
         using var wide = new SKBitmap(new SKImageInfo(48, 36, SKColorType.Rgba8888, SKAlphaType.Opaque, space));
         wide.Erase(new SKColor(200, 90, 40));
         List<byte[]> files = [Samples.WebP(48, 36, 90, 60), Samples.WebP(48, 36, 90, null), Samples.Gif(40, 30), Samples.File(PhotoFormat.Bmp), Samples.Progressive(),
             Samples.Encode(wide, SKEncodedImageFormat.Png), Samples.Encode(wide, SKEncodedImageFormat.Jpeg), Samples.Encode(wide, SKEncodedImageFormat.Webp),
             Samples.WithExif(Samples.File(PhotoFormat.Jpeg), 6), With(Samples.File(PhotoFormat.Png), Chunk("cICP", [12, 13, 0, 1])), With(Samples.File(PhotoFormat.Png), Chunk("gAMA", [0, 0, 0x80, 0])),
-            .. AvifTests.Samples, .. ColourTableTests.Photos(), .. Enumerable.Range(0, 6).SelectMany(i => (byte[][])[MotionTests.Gif(i, 40, 30, 5), MotionTests.WebPOf(i, 40, 30, 4)])];
+            .. AvifTests.Samples, .. ColourTableTests.Photos(), .. HighRangeTests.Photos(), .. TiffTests.Samples, .. Enumerable.Range(0, 6).SelectMany(i => (byte[][])[MotionTests.Gif(i, 40, 30, 5), MotionTests.WebPOf(i, 40, 30, 4)])];
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
-        var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 };
+        var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 }.Accepting(PhotoFormat.Tiff);
         var (round, done) = (0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
             var broken = random.Next(6) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
-            for (var i = random.Next(1, 6); i > 0; i--) broken[random.Next(random.Next(3) > 0 ? Math.Min(400, broken.Length) : broken.Length)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
+            for (var i = random.Next(1, 6); i > 0; i--) broken[Place(broken)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
             if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
             var requests = new PhotoRequest[random.Next(3) == 0 ? random.Next(2, 5) : 1];
             for (var i = 0; i < requests.Length; i++) requests[i] = Any();
@@ -321,11 +320,21 @@ public sealed class WholeWayTests
         Assert.InRange(done, round / 10, round);
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
 
+        // Mostly where the photo is described: at the beginning, and in our TIFF files at the end.
+        int Place(byte[] file)
+        {
+            if (random.Next(3) == 0) return random.Next(file.Length);
+            var tables = file.AsSpan().StartsWith("II*\0"u8) || file.AsSpan().StartsWith("MM\0*"u8);
+            var place = random.Next(Math.Min(tables ? 260 : 400, file.Length));
+            return tables ? file.Length - 1 - place : place;
+        }
+
         PhotoRequest Any() => random.Next(2) == 0 ? Still() : Still() with { KeepAnimation = true, Document = null, Output = random.Next(3) switch { 0 => PhotoOutput.WebP, 1 => PhotoOutput.WebPLossless, _ => PhotoOutput.Auto } };
 
-        PhotoRequest Still() => new()
+        // One in four asks for no size and for no other change, as those do who only want the metadata gone.
+        PhotoRequest Still() => random.Next(4) == 0 ? new() { KeepEncoded = true, Output = outputs[random.Next(outputs.Length)], MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null } : new()
         {
-            Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
+            PageIndex = random.Next(8) == 0 ? random.Next(4) : 0, Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
             Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,

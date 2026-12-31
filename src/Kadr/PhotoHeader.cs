@@ -22,11 +22,17 @@ public enum PhotoFormat
 
     /// <summary>AVIF; of an animation only the picture that stands for it is used.</summary>
     Avif,
+
+    /// <summary>TIFF, mostly scans and faxes. Browsers do not show it, so <see cref="PhotoLimits.Formats"/> leaves it out until an application asks for it.</summary>
+    Tiff,
+
+    /// <summary>No file at all, but <see cref="PhotoPixels"/> from the program.</summary>
+    Pixels,
 }
 
 /// <summary>
 /// Format and size read from the first bytes, in managed code and without decoding. The declared content type and the file
-/// extension play no part, so a TIFF named <c>photo.png</c> is not recognised at all.
+/// extension play no part, so a TIFF named <c>photo.png</c> is a TIFF. Of a file with several pages it is the size of the first.
 /// </summary>
 /// <param name="Format">Format found in the bytes.</param>
 /// <param name="Width">Stored width in pixels, before it is turned the right way up.</param>
@@ -46,13 +52,14 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
         // "BM" alone is two letters of ordinary text, so the info header size has to make sense as well.
         if (data.Length >= 26 && data.StartsWith("BM"u8)
             && BinaryPrimitives.ReadUInt32LittleEndian(data[14..]) is 12 or 40 or 52 or 56 or 64 or 108 or 124) return PhotoFormat.Bmp;
+        if (data.StartsWith("II*\0"u8) || data.StartsWith("MM\0*"u8)) return PhotoFormat.Tiff;
         return Other(data) == "AVIF" ? PhotoFormat.Avif : null;
     }
 
     /// <summary>The name of a picture format that is known but not read.</summary>
     internal static string? Other(ReadOnlySpan<byte> data)
     {
-        if (data.StartsWith("II*\0"u8) || data.StartsWith("MM\0*"u8)) return "TIFF";
+        if (data.StartsWith("II+\0"u8) || data.StartsWith("MM\0+"u8)) return "BigTIFF";
         if (data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0x0A]) || data.StartsWith((ReadOnlySpan<byte>)[0, 0, 0, 12, 0x4A, 0x58, 0x4C, 0x20])) return "JPEG XL";
         if (data.Length < 12 || !data[4..8].SequenceEqual("ftyp"u8)) return null;
         // The first brand may say only that it is a picture of this family. Then one of the next tells which.
@@ -79,6 +86,7 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
             PhotoFormat.Gif => data.Length < 10 ? null
                 : (BinaryPrimitives.ReadUInt16LittleEndian(data[6..]), BinaryPrimitives.ReadUInt16LittleEndian(data[8..])),
             PhotoFormat.Avif => Codecs.Avif.Size(data, out _, out _),
+            PhotoFormat.Tiff => Codecs.Tiff.Size(data, 0, out _),
             _ => Bmp(data),
         };
         if (size is not { Width: > 0, Height: > 0 } found) return false;

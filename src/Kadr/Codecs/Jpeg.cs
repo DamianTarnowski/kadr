@@ -29,6 +29,7 @@ internal sealed class Jpeg : Rows
     private int _width, _height, _hMax, _vMax, _mcuWide, _mcuHigh, _restart, _size, _adobe = -1;
     private int _left, _top, _right, _bottom; // the pixels wanted, at the size decoded
     private bool _progressive, _jfif, _inks, _rgb;
+    private bool? _luma;
     private Area? _part;
     private CancellationToken _ct;
 
@@ -60,15 +61,32 @@ internal sealed class Jpeg : Rows
         return picture;
     }
 
-    /// <summary>The same row by row. Null for a file that is seen to be damaged before the first row; <see cref="Sound"/> tells about the rest.</summary>
+    /// <summary>
+    /// The same row by row. Null for a file that is seen to be damaged before the first row; <see cref="Sound"/> tells about the rest. Where a JPEG is only a part of
+    /// something else, its <paramref name="tables"/> may be kept apart, and whether three components are <paramref name="luma"/> and two differences is said there.
+    /// Four then come as they are.
+    /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static Jpeg? Open(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part)
+    public static Jpeg? Open(ReadOnlySpan<byte> file, double scale, long maxPixels, CancellationToken ct, bool inks, Area? part, Jpeg? tables = null, bool? luma = null)
     {
-        var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part, _ct = ct };
+        var jpeg = new Jpeg { _inks = inks, _size = scale <= 1 / 8d ? 1 : scale <= 1 / 4d ? 2 : scale <= 1 / 2d ? 4 : 8, _part = part, _ct = ct, _luma = luma };
+        tables?._quantisation.CopyTo(jpeg._quantisation, 0);
+        tables?._dc.CopyTo(jpeg._dc, 0);
+        tables?._ac.CopyTo(jpeg._ac, 0);
         if (!jpeg.Read(file, maxPixels)) return null;
         jpeg.Prepare();
         return jpeg;
     }
+
+    /// <summary>Only the tables of a file, which need not have a picture.</summary>
+    public static Jpeg Tables(ReadOnlySpan<byte> file)
+    {
+        var jpeg = new Jpeg();
+        jpeg.Read(file, 0);
+        return jpeg;
+    }
+
+    public int Channels => _components.Length;
 
     /// <summary>Where the rows lie in the whole picture.</summary>
     public Frame Frame => new(_left, _top, Up(_width * _size, 8), Up(_height * _size, 8));
@@ -111,7 +129,7 @@ internal sealed class Jpeg : Rows
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static bool NextMarker(ReadOnlySpan<byte> file, ref int at, out byte marker)
+    internal static bool NextMarker(ReadOnlySpan<byte> file, ref int at, out byte marker)
     {
         for (; at + 1 < file.Length; at++)
         {
@@ -352,7 +370,7 @@ internal sealed class Jpeg : Rows
         _lines = new byte[_components.Length][];
         for (var i = 0; i < _lines.Length; i++) _lines[i] = new byte[Up(_width * _size, 8) + 16];
         _sums = new ushort[Up(_width * _size, 8) + 2];
-        _rgb = _components.Length == 3 && (_adobe == 0 || (_adobe < 0 && !_jfif && _components is [{ Id: 'R' }, { Id: 'G' }, { Id: 'B' }]));
+        _rgb = _components.Length == 3 && (_luma is { } luma ? !luma : _adobe == 0 || (_adobe < 0 && !_jfif && _components is [{ Id: 'R' }, { Id: 'G' }, { Id: 'B' }]));
     }
 
     /// <summary>Makes the samples down to this row of MCUs.</summary>
@@ -404,7 +422,7 @@ internal sealed class Jpeg : Rows
             case 1: Grey(one, row); break;
             case 3 when _rgb: Interleave(one, two, three, row); break;
             case 3: ToRgb(one, two, three, row); break;
-            default: Ink(one, two, three, four, _adobe == 2, _inks, row); break;
+            default: Ink(one, two, three, four, _adobe == 2 && _luma is null, _inks, row); break;
         }
         if (++_given == Height) foreach (var c in _components) (c.Coefficients, c.Filled) = ([], []); // whoever asks for rows has much left to do with them
         return true;
@@ -487,9 +505,25 @@ internal sealed class Jpeg : Rows
         for (var x = 0; x < pixels.Length && x < line.Length; x++) pixels[x] = line[x] * 0x010101u | 0xFF000000;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Interleave(ReadOnlySpan<byte> red, ReadOnlySpan<byte> green, ReadOnlySpan<byte> blue, Span<byte> row)
     {
-        for (int x = 0, to = 0; to + 3 < row.Length; x++, to += 4) (row[to], row[to + 1], row[to + 2], row[to + 3]) = (red[x], green[x], blue[x], 255);
+        var x = 0;
+        if (Vector128.IsHardwareAccelerated)
+        {
+            var opaque = Vector128.Create((byte)255);
+            for (; x * 4 + 64 <= row.Length; x += 16)
+            {
+                var (r, g, b) = (Vector128.Create(red.Slice(x, 16)), Vector128.Create(green.Slice(x, 16)), Vector128.Create(blue.Slice(x, 16)));
+                var (low, high) = (Lanes.Low(r, g).AsInt16(), Lanes.High(r, g).AsInt16());
+                var (lowRest, highRest) = (Lanes.Low(b, opaque).AsInt16(), Lanes.High(b, opaque).AsInt16());
+                Lanes.Low(low, lowRest).AsByte().CopyTo(row[(x * 4)..]);
+                Lanes.High(low, lowRest).AsByte().CopyTo(row[(x * 4 + 16)..]);
+                Lanes.Low(high, highRest).AsByte().CopyTo(row[(x * 4 + 32)..]);
+                Lanes.High(high, highRest).AsByte().CopyTo(row[(x * 4 + 48)..]);
+            }
+        }
+        for (var to = x * 4; to + 3 < row.Length; x++, to += 4) (row[to], row[to + 1], row[to + 2], row[to + 3]) = (red[x], green[x], blue[x], 255);
     }
 
     // Colour equations of JFIF in 16-bit fixed point.

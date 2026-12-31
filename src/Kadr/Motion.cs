@@ -43,7 +43,7 @@ internal static class Motion
         }
         if (still.Count > 0)
         {
-            var made = Engine.Process(data, header, still.ToArray(), limits, ct);
+            var made = Engine.Process(data, header, 0, still.ToArray(), limits, ct);
             for (int i = 0, next = 0; i < results.Length; i++) if (!requests[i].KeepAnimation) results[i] = made[next++];
         }
         if (prints.Count == 0) return results;
@@ -77,8 +77,8 @@ internal static class Motion
                 }
             }
             // When all frames look the same at this size, it is a picture.
-            return writer!.Still ? Engine.Process(data, header, [request with { KeepAnimation = false }], limits, ct)[0]
-                : Engine.Result(file, quality, print.Order with { Request = request with { Output = output } }, header, null, writer.Frames);
+            return writer!.Still ? Engine.Process(data, header, 0, [request with { KeepAnimation = false }], limits, ct)[0]
+                : Engine.Result(file, quality, print.Look, print.Order with { Request = request with { Output = output } }, header, null, writer.Frames);
         }
     }
 
@@ -135,6 +135,9 @@ internal static class Motion
         public WebPMotion? Lossy { get; private set; }
         public WebPMotion? Exact { get; private set; }
 
+        /// <summary>What the first frame looks like, also when the file is made again at another quality. There is none until it has been added.</summary>
+        public Look Look { get; private set; } = null!;
+
         public void Begin(Pixels first, bool solid, int? quality, CancellationToken ct)
         {
             _placed ??= Order.Request.Fit == PhotoFit.Smart ? Place(first, solid, ct) : Order;
@@ -149,6 +152,7 @@ internal static class Motion
             var small = Small(picture, _placed!, solid, ct);
             colour?.Apply(small, ct);
             small = Engine.Dress(Turn.Upright(small, _orientation), Order, _overlay);
+            Look ??= Look.At(small);
             if (Order.Request.Output == PhotoOutput.Auto && Exact is { Frames: 0 } && !Engine.Flat(small)) Exact = null;
             Exact?.Add(small, milliseconds, ct);
             Lossy?.Add(small, milliseconds, ct); // may change the picture

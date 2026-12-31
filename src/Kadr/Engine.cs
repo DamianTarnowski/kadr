@@ -13,36 +13,65 @@ internal static class Engine
     /// <summary>
     /// One result to make: the part of the photo as it is stored, the size of that part afterwards, still before it is turned upright, and the size of the file.
     /// </summary>
-    internal sealed record Order(int Index, PhotoRequest Request, Area Part, int Across, int Down, int Width, int Height);
+    internal sealed record Order(int Index, PhotoRequest Request, Area Part, int Across, int Down, int Width, int Height)
+    {
+        /// <summary>The file to hand out instead of a new one, when the picture turns out to be sound.</summary>
+        public Bare? Kept { get; init; }
+
+        /// <summary>Whether the result has the pixels of the stored picture and no others.</summary>
+        public bool Same(PhotoHeader header) => Request is { Overlay: null, Document: null } && (Across, Down, Width, Height) == (header.Width, header.Height, header.Width, header.Height)
+            && Part.Width > header.Width - 0.001 && Part.Height > header.Height - 0.001; // a part hardly smaller than the whole rounds to the same size
+    }
+
+    /// <summary>The whole picture after the ordinary results, for those of a document, so that it is not decoded again.</summary>
+    internal sealed class Leftover
+    {
+        public bool Tried { get; set; }
+        public Pixels? Picture { get; set; }
+
+        /// <summary>What still has to be done to its colours.</summary>
+        public Colour? Colour { get; set; }
+
+        /// <summary>What was missing here to read it.</summary>
+        public string? Missing { get; set; }
+    }
 
     /// <summary>
     /// The whole photo in any format but JPEG, which is read row by row. Null when it is damaged, and when something is <paramref name="missing"/> here to read it.
+    /// The colours of an HDR photo with more than 8 bits are converted on the way, and there is none left in <paramref name="colour"/>.
+    /// Four inks stay what they are when there is a colour profile for them.
     /// </summary>
-    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, out string? missing, CancellationToken ct)
+    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, ref Colour? colour, out string? missing, CancellationToken ct)
     {
         missing = null;
+        var bright = header.Format is PhotoFormat.Png or PhotoFormat.Avif ? colour as HighRange : null;
+        if (bright is not null) colour = null;
         return header.Format switch
         {
-            PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
+            PhotoFormat.Png => Png.Decode(data, header.Pixels, ct, bright),
             PhotoFormat.WebP => WebP.Decode(data, header.Pixels, ct),
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
-            PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct),
+            PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct, bright),
+            PhotoFormat.Tiff => Tiff.Decode(data, page, colour is { Ink: true }, header.Pixels, out missing, ct),
             _ => throw new UnreachableException($"There is no decoder for {header.Format}."),
         };
     }
 
     internal static PhotoResult.Rejected Unreadable(PhotoHeader header, string? missing) =>
-        Photo.NotSupported(missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
+        Photo.NotSupported(header.Format, missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
 
-    /// <summary>One result for every request. The photo is read once, as large as the largest of them needs.</summary>
+    /// <summary>
+    /// One result for every request, all of them for the same page. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
+    /// Those are written over.
+    /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null)
     {
         if (Motion.Wanted(data, header, requests, out var reel)) return Motion.Process(data, header, reel, requests, limits, ct);
-        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, requests, limits, ct);
+        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, page, requests, limits, ct, ready);
         var results = new PhotoResult[requests.Length];
-        var orientation = new Exif(data, header.Format).Orientation;
+        var orientation = new Exif(data, header.Format, page).Orientation;
         var orders = new List<Order>(requests.Length);
         for (var i = 0; i < requests.Length; i++)
             if (Plan(i, requests[i], header, orientation, limits, out var order) is { } no) results[i] = no;
@@ -51,12 +80,28 @@ internal static class Engine
 
         // Twice the target keeps the detail that the final resize needs.
         var scale = orders.Max(order => Math.Max(order.Across / order.Part.Width, order.Down / order.Part.Height)) * 2;
-        var colour = Colour.Of(data, header.Format);
+        var colour = Colour.Of(data, header.Format, page);
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
+        if (orientation == 1 && (colour is null || colour == Colour.Unknown) && orders.Exists(order => order.Request.KeepEncoded && order.Same(header)) && Bare.Of(data, header) is { } bare)
+        {
+            var given = false;
+            for (var i = 0; i < orders.Count; i++)
+            {
+                if (!orders[i].Request.KeepEncoded || !orders[i].Same(header) || !Fits(orders[i].Request, bare)) continue;
+                orders[i] = orders[i] with { Kept = given ? bare with { File = [.. bare.File] } : bare }; // whoever changes the bytes of one result must not change another
+                given = true;
+            }
+            if (given) data = bare.File; // so that whoever gets this file gets one that has been read in full
+        }
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
         string? missing = null;
-        var picture = header.Format == PhotoFormat.Jpeg ? null : Decode(data, header, limits, out missing, ct);
+        var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, page, limits, ref colour, out missing, ct);
+        if (jpeg is null && picture is null)
+        {
+            if (left is not null) (left.Tried, left.Missing) = (true, missing);
+            return Damaged();
+        }
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
         // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
         if (Shrunk(header, frame) is not { } shrunk) return Damaged();
@@ -68,14 +113,19 @@ internal static class Engine
         var early = colour is { LevelsFromSrgb: > 2 } ? colour : null;
         var late = early is null ? colour : null;
         if (jpeg is not null) return FromRows(data, jpeg);
-        if (picture is null) return Damaged();
 
-        early?.Apply(picture, ct);
+        early?.Apply(picture!, ct);
         for (var i = 0; i < orders.Count; i++)
         {
-            var small = Resizer.Resize(picture, orders[i].Part.Scale(shrunk), right, bottom, orders[i].Across, orders[i].Down, ct, frame);
+            var small = Resizer.Resize(picture!, orders[i].Part.Scale(shrunk), right, bottom, orders[i].Across, orders[i].Down, ct, frame);
             // What comes next writes over the pixels, and the large picture is still needed until the last of the results.
-            if (i == orders.Count - 1) picture = null!;
+            if (i == orders.Count - 1)
+            {
+                if (left is not null && ready is not null && small == picture) small = small with { Rgba = [.. small.Rgba] }; // the document is made of the same pixels
+                // Next to a large result it would take too much memory.
+                if (left is not null && small.Rgba.Length <= picture!.Rgba.Length / 4) (left.Tried, left.Picture, left.Colour) = (true, picture, late);
+                picture = null!;
+            }
             else if (small == picture) small = small with { Rgba = [.. small.Rgba] };
             late?.Apply(small, ct);
             Finish(small, orders[i]);
@@ -103,6 +153,14 @@ internal static class Engine
                 }
                 return results;
             }
+            if (only.Kept is { } kept)
+            {
+                var read = new Seen(large);
+                var row = new byte[large.Width * 4];
+                for (var y = 0; y < large.Height; y++) if (!read.Next(data, row)) return Damaged();
+                results[only.Index] = jpeg.Sound(data) ? Result(kept, read.Look, only, header) : Unreadable(header, null);
+                return results;
+            }
             var rows = Smaller(large, only);
             if (orientation != 1)
             {
@@ -114,9 +172,10 @@ internal static class Engine
             {
                 // These two are saved as the rows come.
                 if (request.Overlay is { } overlay) rows = new Covered(rows, overlay, ct);
-                var file = request.Output == PhotoOutput.Jpeg ? JpegWriter.Encode(rows, data, request.Quality, FullChroma(request.Quality), ct) : WebP.EncodeLossy(rows, data, request.Quality, ct);
+                var seen = new Seen(rows);
+                var file = request.Output == PhotoOutput.Jpeg ? JpegWriter.Encode(seen, data, request.Quality, FullChroma(request.Quality), ct) : WebP.EncodeLossy(seen, data, request.Quality, ct);
                 if (!jpeg.Sound(data)) return Damaged();
-                results[only.Index] = Result(file, request.Quality, only, header);
+                results[only.Index] = Result(file, request.Quality, seen.Look, only, header);
                 return results;
             }
             if (rows.Whole(data) is not { } whole || !jpeg.Sound(data)) return Damaged();
@@ -182,9 +241,12 @@ internal static class Engine
     internal static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct, PhotoPage? page = null)
     {
         var request = order.Request;
+        // Colours under full transparency must not get out, and here they would. Of 16 bits only the upper ones are seen, so black may be another colour.
+        if (order.Kept is { } kept && MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(kept.Deep ? 0u : 1u, 0xFFFFFFu) < 0) return Result(kept, Look.At(picture), order, header);
         if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         picture = Dress(picture, order, request.Overlay?.For(order.Width, order.Height, ct));
         ct.ThrowIfCancellationRequested();
+        var look = Look.At(picture);
         if (request.Output == PhotoOutput.Auto)
         {
             // In a photo hardly any pixels are equal, and lossless files of photos are many times larger. There is no need to try.
@@ -192,11 +254,17 @@ internal static class Engine
             var (lossy, lowered) = Encode(picture, request with { Output = output }, ct);
             if (Flat(picture) && WebP.EncodeLossless(picture, ct) is { } exact && !(exact.Length > request.MaxOutputBytes) && (lossy is null || lowered < request.Quality || exact.Length <= lossy.Length * 5L / 4))
                 (lossy, lowered, output) = (exact, null, PhotoOutput.WebPLossless);
-            return Result(lossy, lowered, order with { Request = request with { Output = output } }, header, page);
+            return Result(lossy, lowered, look, order with { Request = request with { Output = output } }, header, page);
         }
         var (file, quality) = Encode(picture, request, ct);
-        return Result(file, quality, order, header, page);
+        return Result(file, quality, look, order, header, page);
     }
+
+    /// <summary>Whether a file that is there already is what was asked for.</summary>
+    private static bool Fits(PhotoRequest request, Bare bare) => (bare.Output == request.Output || request.Output == PhotoOutput.Auto && bare.Output is PhotoOutput.WebP or PhotoOutput.WebPLossless)
+        && (request.Background is null || bare.Output == PhotoOutput.Jpeg) && !(bare.File.Length > request.MaxOutputBytes);
+
+    private static PhotoResult.Done Result(Bare kept, Look look, Order order, PhotoHeader header) => new(kept.File, kept.Output, null, order.Width, order.Height, look, header);
 
     /// <summary>What is around the small upright picture, under it and over it. All but the frame around it is done in place.</summary>
     internal static Pixels Dress(Pixels picture, Order order, PhotoOverlay.Fitted? overlay)
@@ -210,13 +278,13 @@ internal static class Engine
         return picture;
     }
 
-    internal static PhotoResult Result(byte[]? file, int? quality, Order order, PhotoHeader header, PhotoPage? page = null, int frames = 1)
+    internal static PhotoResult Result(byte[]? file, int? quality, Look look, Order order, PhotoHeader header, PhotoPage? page = null, int frames = 1)
     {
         var (request, width, height) = (order.Request, order.Width, order.Height);
         if (file is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
         if (file.Length > request.MaxOutputBytes)
             return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} as {request.Output} takes {file.Length} bytes{(quality is null ? "" : $" at quality {quality}")}, over the limit of {request.MaxOutputBytes}.");
-        return new PhotoResult.Done(file, request.Output, quality, width, height, header, page, frames);
+        return new PhotoResult.Done(file, request.Output, quality, width, height, look, header, page, frames);
     }
 
     /// <summary>Whether a JPEG keeps colour at full resolution. On a document red and blue letters would blur without it.</summary>

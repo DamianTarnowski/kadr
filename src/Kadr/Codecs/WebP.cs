@@ -49,12 +49,12 @@ internal static class WebP
         var (width, height, _) = picture;
         alpha ??= Alpha(picture, ct);
         if (alpha.Length == 0) return File(("VP8 ", body));
-        var header = new byte[10];
-        header[0] = HasAlpha;
-        (header[4], header[5], header[6]) = ((byte)(width - 1), (byte)(width - 1 >> 8), 0);
-        (header[7], header[8], header[9]) = ((byte)(height - 1), (byte)(height - 1 >> 8), 0);
-        return File(("VP8X", header), ("ALPH", alpha), ("VP8 ", body));
+        return File(("VP8X", Extended(width, height)), ("ALPH", alpha), ("VP8 ", body));
     }
+
+    /// <summary>The header of a file with transparency.</summary>
+    private static byte[] Extended(int width, int height) =>
+        [HasAlpha, 0, 0, 0, (byte)(width - 1), (byte)(width - 1 >> 8), 0, (byte)(height - 1), (byte)(height - 1 >> 8), 0];
 
     [MethodImpl(Lanes.Hot)]
     private static byte[] Alpha(Pixels picture, CancellationToken ct)
@@ -91,6 +91,21 @@ internal static class WebP
             at += 8 + body.Length + (body.Length & 1);
         }
         return file;
+    }
+
+    /// <summary>The compressed picture alone, or null for an animation and for a file without a whole picture.</summary>
+    public static Bare? Bare(ReadOnlySpan<byte> file)
+    {
+        ReadOnlySpan<byte> alpha = default;
+        for (var rest = Content(file); Next(ref rest, out var type, out var body);)
+        {
+            if (type.SequenceEqual("ANMF"u8)) return null;
+            if (type.SequenceEqual("ALPH"u8)) alpha = body;
+            else if (type.SequenceEqual("VP8L"u8)) return new(File(("VP8L", body.ToArray())), PhotoOutput.WebPLossless);
+            else if (type.SequenceEqual("VP8 "u8))
+                return new(alpha.IsEmpty || !PhotoHeader.TryRead(file, out var size) ? File(("VP8 ", body.ToArray())) : File(("VP8X", Extended(size.Width, size.Height)), ("ALPH", alpha.ToArray()), ("VP8 ", body.ToArray())), PhotoOutput.WebP);
+        }
+        return null;
     }
 
     /// <summary>What a frame of an animation holds, lossless without a quality. Null when the format cannot hold it.</summary>

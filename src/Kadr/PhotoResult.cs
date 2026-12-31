@@ -13,12 +13,12 @@ public enum PhotoRejection
     UnknownFormat,
 
     /// <summary>
-    /// A picture in a format that Kadr recognises but does not read: HEIC, JPEG XL or TIFF, or a rare kind of AVIF. The message names it. HEIC is what iPhones take by default, so
+    /// A picture in a format that Kadr recognises but does not read: HEIC, JPEG XL or BigTIFF, or a rare kind of AVIF or TIFF. The message names it. HEIC is what iPhones take by default, so
     /// it is worth telling people to send a JPEG.
     /// </summary>
     NotSupported,
 
-    /// <summary>A known format that <see cref="PhotoLimits.Formats"/> leaves out.</summary>
+    /// <summary>A format that Kadr reads but <see cref="PhotoLimits.Formats"/> leaves out, by default TIFF.</summary>
     FormatNotAllowed,
 
     /// <summary>Too many pixels, too long a side or, when <see cref="PhotoRequest.KeepAnimation"/> is asked for, too many frames.</summary>
@@ -32,6 +32,9 @@ public enum PhotoRejection
 
     /// <summary>The result would take more than <see cref="PhotoRequest.MaxOutputBytes"/>.</summary>
     OutputTooLarge,
+
+    /// <summary>The file has no page with the number in <see cref="PhotoRequest.PageIndex"/>.</summary>
+    NoSuchPage,
 }
 
 /// <summary>
@@ -45,8 +48,8 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoHeader source, PhotoPage? page = null, int frames = 1) =>
-            (Bytes, Output, Quality, Width, Height, Source, Page, Frames) = (bytes, output, quality, width, height, source, page, frames);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, Look look, PhotoHeader source, PhotoPage? page = null, int frames = 1) =>
+            (Bytes, Output, Quality, Width, Height, AverageColor, Fingerprint, Source, Page, Frames) = (bytes, output, quality, width, height, look.Colour, look.Fingerprint(), source, page, frames);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
@@ -54,7 +57,7 @@ public abstract class PhotoResult
         /// <summary>Its format.</summary>
         public PhotoOutput Output { get; }
 
-        /// <summary>The quality it was saved with, lower than the one asked for when <see cref="PhotoRequest.MaxOutputBytes"/> required it; null for a lossless file.</summary>
+        /// <summary>The quality it was saved with, lower than the one asked for when <see cref="PhotoRequest.MaxOutputBytes"/> required it; null for a lossless file and for one that <see cref="PhotoRequest.KeepEncoded"/> kept.</summary>
         public int? Quality { get; }
 
         /// <summary>Width in pixels.</summary>
@@ -64,12 +67,20 @@ public abstract class PhotoResult
         public int Height { get; }
 
         /// <summary>
+        /// The average colour, to fill the place of the photo while it loads. Transparent pixels count as far as they are seen; when there is nothing to see it is white.
+        /// </summary>
+        public PhotoColor AverageColor { get; }
+
+        /// <summary>By which to find the same photo again among others, or null when the picture is all of one colour.</summary>
+        public PhotoFingerprint? Fingerprint { get; }
+
+        /// <summary>
         /// How many frames the file has: 1 for a picture, more for the animation that <see cref="PhotoRequest.KeepAnimation"/> asks for. There may be fewer than in the original, because
         /// one that repeats the frame before it only makes that last longer.
         /// </summary>
         public int Frames { get; }
 
-        /// <summary>What came in.</summary>
+        /// <summary>What came in. Of a file with several pages it is the one that was asked for.</summary>
         public PhotoHeader Source { get; }
 
         /// <summary>The sheet of paper that was straightened, found by itself or given in <see cref="PhotoDocument.Page"/>; null when the whole photo was kept.</summary>
@@ -81,6 +92,14 @@ public abstract class PhotoResult
             PhotoOutput.Jpeg => "image/jpeg",
             PhotoOutput.Png => "image/png",
             _ => "image/webp",
+        };
+
+        /// <summary>What to end the name of the file with: .webp, .jpg or .png.</summary>
+        public string FileExtension => Output switch
+        {
+            PhotoOutput.Jpeg => ".jpg",
+            PhotoOutput.Png => ".png",
+            _ => ".webp",
         };
 
         /// <summary>Format and size, for the log.</summary>
@@ -97,6 +116,11 @@ public abstract class PhotoResult
 
         /// <summary>Why, for the log.</summary>
         public string Message { get; }
+
+        /// <summary>What came in, for example to tell people how large their photo is; null when the file was turned away before that was known.</summary>
+        public PhotoHeader? Source { get; private init; }
+
+        internal Rejected From(PhotoHeader source) => Source is null && source.Width > 0 ? new(Reason, Message) { Source = source } : this;
 
         /// <summary>The reason and the message, for the log.</summary>
         public override string ToString() => $"{Reason}: {Message}";

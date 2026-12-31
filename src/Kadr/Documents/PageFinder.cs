@@ -30,8 +30,8 @@ internal readonly record struct Spot(double X, double Y);
 
 /// <summary>
 /// Finds a sheet of paper in a photo. In a small picture edges vote for straight lines. Every four lines that could be the sides of a sheet are compared by
-/// what is seen along them: an edge from corner to corner that does not go on beyond, plain paper inside and something else outside. The best four are
-/// then measured again in a larger picture. Only sums, products, quotients and square roots are used, so the answer is the same on every processor.
+/// what is seen along them: an edge from corner to corner that does not go on beyond, plain paper inside and something else outside, see <see cref="PageJudge"/>.
+/// The four of the best one are then measured again in a larger picture. Only sums, products, quotients and square roots are used, so the answer is the same on every processor.
 /// </summary>
 internal static class PageFinder
 {
@@ -47,21 +47,20 @@ internal static class PageFinder
         var (width, height) = ((int)Math.Round(picture.Width * scale), (int)Math.Round(picture.Height * scale));
         if (Math.Min(width, height) < 40) return null;
         var small = new Edges(scale == 1 ? picture : Resizer.Resize(picture, new(0, 0, picture.Width, picture.Height), picture.Width, picture.Height, width, height, ct));
-        var likely = new List<(Quad Quad, int Open)>();
-        var (best, most) = (0, Sure);
-        foreach (var (quad, open, seen) in Candidates(small, ct))
-        {
-            var score = Score(seen);
-            if (score <= Maybe) continue;
-            if (score > most) (best, most) = (likely.Count, score);
-            likely.Add((quad, open));
-        }
-        if (most <= Sure)
+        var likely = PageJudge.Judged(small, ct);
+        likely.RemoveAll(one => one.Score <= Maybe);
+        var best = likely.MaxBy(one => one.Score);
+        // Something small in a photo of a sheet is more often a stamp or a table on it than the sheet, and to cut that out would throw the rest away.
+        if (best is null || best.Score <= (Covered(best.Quad) < 0.1 * width * height ? SureOfSmall : Sure))
         {
             doubt = likely.Exists(one => Covered(one.Quad) < 0.8 * width * height);
             return null;
         }
-        var (sheet, ends) = likely[best];
+        var (sheet, ends) = (best.Quad, best.Open);
+        // Of several that differ by little, one side of which is only half on an edge, the one that lies on edges all round.
+        var clearest = best.Score + 3 * Clear(best);
+        foreach (var one in likely)
+            if (Alike(one, best) && one.Score + 3 * Clear(one) is var its && its > clearest) (sheet, clearest) = (one.Quad, its);
         // With two sheets side by side, one alone would be half of what was meant.
         doubt = likely.Exists(one => Apart(sheet, one.Quad));
         if (doubt) return null;
@@ -72,6 +71,26 @@ internal static class PageFinder
         return null;
 
         Spot Large(Spot s) => new((s.X + 0.5) * back - 0.5, (s.Y + 0.5) * backY - 0.5);
+
+        static float Clear(Candidate one)
+        {
+            var least = 1f;
+            for (var i = 0; i < 4; i++) if ((one.Open >> i & 1) == 0) least = Math.Min(least, one.Side(i).Along(one.Quad[i], one.Quad[i + 1]).Edge);
+            return least;
+        }
+
+        // Which corner comes first may differ, unless a side is open and has its place.
+        static bool Alike(Candidate one, Candidate other)
+        {
+            if (one.Open != other.Open) return false;
+            for (var turn = 0; turn < (one.Open == 0 ? 4 : 1); turn++)
+            {
+                double most = 0;
+                for (var i = 0; i < 4; i++) most = Math.Max(most, Math.Abs(one.Quad[i + turn].X - other.Quad[i].X) + Math.Abs(one.Quad[i + turn].Y - other.Quad[i].Y));
+                if (most <= 24) return true;
+            }
+            return false;
+        }
 
         static bool Apart(Quad one, Quad other)
         {
@@ -84,60 +103,15 @@ internal static class PageFinder
         static Spot Middle(Quad q) => new((q.A.X + q.B.X + q.C.X + q.D.X) / 4, (q.A.Y + q.B.Y + q.C.Y + q.D.Y) / 4);
     }
 
-    public const int Features = 25;
-    private const float Sure = 1, Maybe = -2; // a score from which there is a sheet, and one from which there may be another
+    public const int Features = 28;
+    private const float Sure = 0.5f, SureOfSmall = 1.5f, Maybe = -2; // scores from which there is a sheet, from which there is one that covers less than a tenth of the photo, and from which there may be another
     private const double Beyond = 0.15;
-
-    /// <summary>How sure it is, above zero when a sheet is more likely than none. The numbers were learned from drawn photos of documents, see docs/roadmap.md.</summary>
-    [MethodImpl(Lanes.Hot)]
-    public static float Score(ReadOnlySpan<float> seen)
-    {
-        float score = 0;
-        for (var i = 0; i < Features; i++) score += Direct[i] * seen[i];
-        for (var row = 0; row < Mixed.Length; row += Features + 1)
-        {
-            float sum = 0;
-            for (var i = 0; i < Features; i++) sum += Mixed[row + i] * seen[i];
-            if (sum > 0) score += sum * Mixed[row + Features];
-        }
-        return score;
-    }
-
-    // What each of the features adds to the score by itself, and below in each row a mixture of them: the features, then what the mixture adds where it is above zero.
-    private static ReadOnlySpan<float> Direct => [1.564f, 1.462f, -2.977f, 0.7304f, -2.924f, 0.03152f, 0.7427f, 0.3914f, -1.79f, -1.073f, -0.9182f, 1.706f, -0.02647f, -1.423f, -2.408f, -0.8512f, -1.079f, 2.388f, 0.736f, -0.1646f, -0.8526f, 0.6353f, -0.3194f, -1.835f, -2.929f];
-    private static ReadOnlySpan<float> Mixed =>
-    [
-        -0.1146f, -4.348f, 1.448f, -1.173f, 9.068f, 2.593f, 0.3f, -0.5844f, 0.09661f, -0.6239f, 1.863f, -1.461f, -3.606f, -0.1529f, 1.382f, 1.681f, -1.471f, 0.754f, 6.591f, -1.782f, 2.306f, -0.5429f, -1.049f, -1.597f, -4.625f, -0.528f,
-        2.897f, -3.785f, -0.09665f, -0.07584f, -1.057f, 0.8148f, 0.3288f, 0.6598f, 0.4658f, 1.318f, 0.5921f, -1.68f, -1.604f, -0.766f, 0.813f, 0.6743f, 0.07662f, 1.942f, -4.269f, 0.4114f, 1.784f, 0.1672f, -5.176f, -7.706f, 4.321f, -0.6124f,
-        1.361f, 1.069f, -0.1597f, 1.026f, 1.066f, -1.757f, 0.7142f, 0.3805f, 0.3374f, -0.6192f, -1.564f, 2.05f, -0.4473f, 0.8995f, -0.8547f, -0.04356f, -0.9135f, -2.591f, 0.3485f, -1.164f, -0.2196f, -0.09645f, -0.2658f, 1.377f, -0.818f, 0.2161f,
-        -1.258f, -6.337f, -7.87f, 3.333f, -3.572f, 5.83f, 2.307f, 1.818f, 1.606f, -4.815f, -0.9125f, -6.939f, 9.018f, -3.626f, 3.778f, 0.0065f, 0.2993f, 1.983f, -7.223f, -7.117f, -1.58f, -0.6241f, -2.802f, 4.421f, 5.086f, -1.113f,
-        -1.202f, 1.077f, 1.516f, 4.609f, 0.4492f, 5.907f, 1.38f, -1.196f, 0.2717f, -4.406f, 2.697f, -2.008f, -1.104f, -1.741f, -6.682f, -0.05667f, 0.4239f, -0.4476f, 3.081f, -4.54f, 3.226f, -0.06952f, -0.3616f, 4.998f, -5.644f, -0.5332f,
-        1.537f, 1.984f, 0.867f, -0.1919f, 0.2487f, -0.336f, 0.05776f, 0.3489f, 0.1042f, 0.4004f, -1.936f, 0.1001f, 1.218f, -1.577f, 1.42f, -0.02547f, -1.179f, 1.477f, 0.04975f, -1.06f, -1.306f, 0.3901f, 0.1906f, -0.2437f, -5.319f, 0.2305f,
-        -2.627f, 2.041f, 7.838f, 3.971f, -0.5688f, -1.722f, -0.7158f, -1.302f, 0.1085f, -1.605f, -4.667f, -1.791f, -0.59f, -1.377f, -4.897f, 1.744f, 2.225f, 0.9127f, 1.62f, 3.909f, 1.259f, -0.5093f, 0.1484f, 3.203f, 1.238f, -0.4054f,
-        0.2295f, -1.021f, 2.461f, 1.373f, 6.585f, -1.255f, -1.607f, -0.1783f, -1.901f, 1.936f, 1.129f, -2.42f, 6.39f, 1.328f, 2.973f, 0.2099f, 1.858f, 0.1606f, -0.7989f, 0.9417f, 1.161f, 0.4431f, -1.514f, 1.99f, -5.492f, -0.4077f,
-        0.02234f, -1.626f, 4.402f, 1.208f, 1.396f, -1.451f, -1.184f, -0.5269f, 1.817f, 0.9513f, 0.464f, -4.015f, -3.658f, 0.6326f, 1.454f, 1.357f, 2.187f, 1.857f, -1.298f, 2.954f, 1.323f, 0.3342f, 1.669f, 2.876f, 1.238f, -0.4662f,
-        -2.551f, 0.7617f, 4.801f, -0.326f, 2.496f, -2.184f, -2.678f, -0.8821f, 2.12f, -0.9445f, 2.889f, 2.924f, 2.986f, -1.694f, -0.4534f, 1.663f, 0.9669f, -1.306f, -1.12f, 2.961f, 1.638f, -0.762f, 2.419f, 6.286f, -1.498f, -0.4532f,
-        1.597f, 4.448f, 5.249f, 1.435f, 0.4826f, 0.1294f, 1.043f, 0.8641f, 2.444f, 1.458f, -5.178f, 0.8805f, 1.589f, -6.591f, 2.32f, 0.01997f, -3.11f, 3.887f, 2.317f, -0.2871f, -3.435f, 0.01957f, -0.2966f, 0.09317f, -14.33f, 0.9304f,
-        0.4149f, -1.335f, 3.286f, -5.711f, 5.35f, 1.867f, 4.858f, 0.1147f, -1.446f, -0.07521f, -0.1998f, -5.438f, 0.1933f, -2.433f, -0.2603f, -5.295f, -5.543f, -8.165f, 4.118f, -5.644f, 4.153f, -0.09103f, 0.6071f, 2.127f, 7.202f, -1.242f,
-        -1.117f, -1.098f, 2.758f, 4.522f, 5.116f, -1.993f, -2.812f, -0.7219f, -0.3318f, -2.603f, -1.652f, 4.781f, 2.625f, -2.521f, -0.2797f, 0.8358f, 1.775f, 1.613f, 5.394f, -1.463f, 1.204f, 1.62f, -1.104f, -4.175f, -10.12f, -0.5856f,
-        -2.501f, -5.076f, 3.876f, 0.4255f, 4.386f, -1.761f, -1.226f, -0.3842f, 0.5026f, -1.866f, -1.882f, -0.9263f, 2.263f, -0.6795f, 1.201f, 1.271f, 1.829f, -0.1136f, 0.5736f, 2.143f, 0.7582f, 0.1084f, 1.431f, 2.503f, 2.412f, -0.4946f,
-        4.177f, 5.625f, 1.906f, 6.423f, 1.374f, -3.786f, -6.247f, -0.9972f, -1.828f, -4.898f, 2.099f, 0.3126f, -0.5309f, 0.5538f, -1.217f, -0.7154f, 1.005f, 0.3132f, -2.595f, -2.116f, 2.96f, -0.6253f, -4.966f, -5.648f, -1.083f, -0.9693f,
-        10.18f, 4.02f, -10.8f, 1.409f, -8.018f, -2.964f, 2.676f, 0.8111f, -6.89f, 1.646f, -0.8682f, -4.449f, -1.147f, -1.019f, -3.641f, -0.2515f, -2.022f, -0.9807f, 2.322f, 2.23f, 2.312f, -0.8065f, -0.4394f, 2.407f, 1.743f, 1.472f,
-        -3.899f, -9.185f, 5.906f, -0.4601f, 4.277f, 1.614f, 3.314f, 0.03195f, -6.835f, 1.648f, -4.85f, 1.463f, 0.6919f, 3.675f, -2.567f, 0.6019f, -3.297f, -0.139f, 3.399f, -2.877f, 0.974f, 4.249f, 4.474f, -3.55f, -3.042f, -0.8654f,
-        5.83f, 1.835f, -9.009f, 8.325f, -2.031f, 3.267f, 1.061f, -0.6019f, 0.4005f, -4.768f, 1.089f, -6.18f, -9.323f, 1.951f, 1.086f, 1.777f, -0.9184f, -0.314f, 3.3f, -8.253f, 4.215f, -3.104f, -0.01848f, -3.265f, -2.364f, -1.268f,
-        3.937f, -2.363f, 3.238f, 0.3832f, -3.679f, 2.769f, 0.51f, 0.4482f, -1.106f, -5.185f, 1.613f, 0.6674f, -5.144f, 0.7232f, -1.63f, -1.232f, -0.4213f, 2.199f, -5.065f, -1.343f, 0.9051f, -1.354f, -2.499f, -1.691f, 3.279f, -0.696f,
-        -1.419f, -3.29f, 4.632f, 2.989f, -3.968f, -0.9236f, -0.4094f, -0.2165f, 0.8776f, 2.874f, 1.491f, 7.681f, -2.43f, -1.932f, 0.2035f, 1.749f, 3.01f, 1.811f, -0.7064f, -2.433f, 0.1634f, 2.227f, -1.419f, 1.474f, -5.62f, -0.5728f,
-        4.494f, 1.957f, 6.248f, 3.182f, 4.344f, -7.169f, 3.567f, -0.277f, -5.956f, -0.5867f, 1.449f, -1.484f, 3.327f, -0.3069f, -0.2326f, 0.5274f, 2.399f, 2.575f, -4.162f, -4.172f, -7.022f, 3.014f, -0.07062f, -3.533f, -9.097f, 1.776f,
-        0.433f, -0.1677f, 0.5143f, 0.8949f, 1.053f, 5.221f, 2.168f, 0.3984f, -0.7757f, -2.461f, 0.694f, -0.1618f, -2.836f, -2.387f, -4.796f, -0.1043f, -0.3774f, 1.449f, 3.098f, -4.608f, 1.403f, -0.9563f, -0.09398f, 0.3665f, -5.054f, -0.4471f,
-        5.606f, -2.739f, 5.132f, 3.798f, -1.979f, 0.8248f, 2.181f, -1.124f, 1.131f, 5.901f, -1.366f, -3.073f, -7.871f, 2.303f, -1.039f, 1.067f, 2.831f, 3.758f, -3.204f, -1.123f, 0.08146f, -1.974f, -2.942f, 0.5227f, 0.2849f, -0.7594f,
-        -2.768f, -1.581f, 4.422f, -1.851f, -0.2283f, 1.178f, -0.6092f, 0.2522f, 1.861f, -0.6006f, -2.231f, -1.698f, 7.784f, 1.969f, -7.109f, 0.5872f, -0.2882f, -0.8208f, -0.2888f, -0.07865f, 1.199f, 1.883f, -1.115f, -4.128f, 5.188f, -0.5584f,
-    ];
 
     /// <summary>
     /// Every four lines that could be a sheet, with what is seen along them. A sheet may reach out of the photo at one end or at two opposite ones. The border of the photo
     /// then stands in for the side that is missing, and its number, from 0 to 3, has a bit in "open". What is seen is only good until the next one.
     /// </summary>
-    public static IEnumerable<(Quad Quad, int Open, float[] Seen)> Candidates(Edges picture, CancellationToken ct)
+    public static IEnumerable<Candidate> Candidates(Edges picture, CancellationToken ct)
     {
         var lines = Lines(picture);
         ct.ThrowIfCancellationRequested();
@@ -155,7 +129,7 @@ internal static class PageFinder
         for (var i = 0; i < all; i++)
             for (var j = 0; j < all; j++)
                 if (Across(lines[i], lines[j]) && Meet(lines[i], lines[j]) is { } corner && Inside(corner)) meets[i * all + j] = corner;
-        var seen = new float[Features];
+        var found = new Candidate();
         for (var p = 0; p < pairs.Count; p++)
         {
             ct.ThrowIfCancellationRequested();
@@ -173,8 +147,8 @@ internal static class PageFinder
                 var open = Open(a, b, c, d);
                 if (area < 0) (quad, open, ta, tb, tc, td, area) = (new(one, four, three, two), Open(d, c, b, a), tracks[d], tracks[c], tracks[b], tracks[a], -area);
                 if (area < 0.05 * w * h || !quad.Turns(0)) continue;
-                if (!Look(quad, open, area, ta, tb, tc, td, picture, seen)) continue;
-                yield return (quad, open, seen);
+                (found.Quad, found.Open, found.A, found.B, found.C, found.D) = (quad, open, ta, tb, tc, td);
+                if (Look(found, area, picture)) yield return found;
             }
         }
 
@@ -184,9 +158,30 @@ internal static class PageFinder
         static bool Across(Line a, Line b) => Math.Abs(a.X * b.X + a.Y * b.Y) < 0.6;
     }
 
-    [MethodImpl(Lanes.Hot)]
-    private static bool Look(Quad quad, int open, double area, Track a, Track b, Track c, Track d, Edges picture, Span<float> seen)
+    /// <summary>Four lines that could be a sheet, and what is seen along them.</summary>
+    internal sealed class Candidate
     {
+        public Quad Quad;
+        public int Open;
+        public Track A = null!, B = null!, C = null!, D = null!; // the lines, each from a corner to the next
+        public readonly float[] Seen = new float[Features];
+        public float Score;
+
+        public Track Side(int i) => (i & 3) switch { 0 => A, 1 => B, 2 => C, _ => D };
+
+        public Candidate Copy()
+        {
+            var copy = new Candidate { Quad = Quad, Open = Open, A = A, B = B, C = C, D = D, Score = Score };
+            Seen.CopyTo(copy.Seen, 0);
+            return copy;
+        }
+    }
+
+    [MethodImpl(Lanes.Hot)]
+    private static bool Look(Candidate found, double area, Edges picture)
+    {
+        var (quad, open) = (found.Quad, found.Open);
+        Span<float> seen = found.Seen;
         Span<double> length = stackalloc double[4];
         double round = 0;
         for (var i = 0; i < 4; i++)
@@ -200,7 +195,7 @@ internal static class PageFinder
         for (var i = 0; i < 4; i++)
         {
             if ((open >> i & 1) != 0) continue;
-            var (edge, visible) = (i switch { 0 => a, 1 => b, 2 => c, _ => d }).Along(quad[i], quad[i + 1]);
+            var (edge, visible) = found.Side(i).Along(quad[i], quad[i + 1]);
             if (edge < 0.35f || visible < 0.3f) return false;
             whole = Math.Min(whole, visible);
             sum += edge * (float)(length[i] / round);
@@ -209,7 +204,7 @@ internal static class PageFinder
         }
         if (sum < 0.55f) return false;
         Span<Strip> strips = stackalloc Strip[4];
-        for (var i = 0; i < 4; i++) strips[i] = (i switch { 0 => a, 1 => b, 2 => c, _ => d }).Between(quad[i], quad[i + 1]);
+        for (var i = 0; i < 4; i++) strips[i] = found.Side(i).Between(quad[i], quad[i + 1]);
         // A side that is the border of the photo tells only what paper looks like there.
         var ends = open == 0 ? 0 : (open & open - 1) == 0 ? 1 : 2;
         float goesOn = 0, mostOn = 0, beyond = 0, rough = 0, roughOut = 0, step = 0, leastStep = 1000, darker = 1000, red = 0, green = 0, blue = 0;
@@ -229,6 +224,18 @@ internal static class PageFinder
             darker = Math.Min(darker, (s.InRed + s.InGreen + s.InBlue - s.OutRed - s.OutGreen - s.OutBlue) / 3);
         }
         var light = Math.Max(1, (red + green + blue) / 3);
+        // Where a shadow or a fold passes for the end of the sheet, the sides next to it go on beyond.
+        float on = 0, onAlike = 0, cross = 0;
+        for (var i = 0; i < 4; i++)
+        {
+            if ((open >> i & 1) != 0) continue;
+            Strip s = strips[i], before = strips[i + 3 & 3], after = strips[i + 1 & 3];
+            cross = Math.Max(cross, s.Cross);
+            if ((open >> (i + 3 & 3) & 1) != 0 || (open >> (i + 1 & 3) & 1) != 0) continue;
+            var both = Math.Min(before.After, after.Before);
+            on = Math.Max(on, both);
+            onAlike = Math.Max(onAlike, both * Math.Max(0, 1 - s.Tint / 0.15f));
+        }
         // How much the four sides differ in colour, and how much in light.
         float spread = 0, lights = 0;
         for (var i = 0; i < 4; i++)
@@ -262,7 +269,10 @@ internal static class PageFinder
         seen[19] = goesOn;
         seen[20] = mostOn;
         Within(quad, picture, red, green, blue, seen[21..24]);
-        seen[24] = 1;
+        seen[24] = on;
+        seen[25] = onAlike;
+        seen[26] = cross;
+        seen[27] = 1;
         return true;
 
         static float Square(float x) => x * x;
@@ -571,12 +581,24 @@ internal static class PageFinder
     }
 
     /// <summary>What is seen along a part of a line. "In" is the side of the sheet.</summary>
-    private readonly record struct Strip(float Beyond, float InRed, float InGreen, float InBlue, float OutRed, float OutGreen, float OutBlue, float RoughIn, float RoughOut, float GoesOn);
+    internal readonly record struct Strip(float Before, float After, float Beyond, float InRed, float InGreen, float InBlue, float OutRed, float OutGreen, float OutBlue, float RoughIn, float RoughOut, float GoesOn, float Cross)
+    {
+        /// <summary>How much the two sides differ in colour whatever the light.</summary>
+        public float Tint
+        {
+            get
+            {
+                float one = Math.Max(1, (InRed + InGreen + InBlue) / 3), other = Math.Max(1, (OutRed + OutGreen + OutBlue) / 3);
+                return Math.Abs(InRed / one - OutRed / other) + Math.Abs(InGreen / one - OutGreen / other) + Math.Abs(InBlue / one - OutBlue / other);
+            }
+        }
+    }
 
     /// <summary>Everything along a line, added up, so that any part of it can be asked about at once.</summary>
-    private sealed class Track
+    internal sealed class Track
     {
-        private const int Values = 11; // edge, then red, green, blue and roughness on one side and on the other, then how far each side goes on like the other
+        // The edge, then red, green, blue and roughness on one side and on the other, then how far each side goes on like the other, and then edges that run across the line, as those of letters do.
+        private const int Values = 12;
         private readonly float[] _sums;
         private readonly Line _line;
         private readonly double _first;
@@ -605,6 +627,9 @@ internal static class PageFinder
                     var along = MathF.Abs((float)(picture.X[at] * line.X + picture.Y[at] * line.Y)) / 32;
                     if (along > 0.85f * picture.Slope[at]) now[0] = Math.Max(now[0], along / (along + 3));
                 }
+                var middle = At(x, y);
+                var across = MathF.Abs((float)(picture.X[middle] * tx + picture.Y[middle] * ty)) / 32;
+                if (across > 0.7f * picture.Slope[middle]) now[11] = across / (across + 3);
                 for (var side = 0; side < 2; side++)
                     for (var d = 3; d <= 7; d += 2)
                     {
@@ -651,6 +676,19 @@ internal static class PageFinder
             return (Sum(first, last, 0) / Math.Max(1, last - first), (float)(last - first) / Math.Max(1, length - 3));
         }
 
+        /// <summary>The same for the weakest quarter of the way.</summary>
+        public float Weakest(Spot from, Spot to)
+        {
+            var (first, last, _, _) = Part(from, to);
+            var (least, all) = (1f, last - first);
+            for (var i = 0; all >= 4 && i < 4; i++)
+            {
+                var (low, high) = (first + all * i / 4, first + all * (i + 1) / 4);
+                least = Math.Min(least, Sum(low, high, 0) / (high - low));
+            }
+            return least;
+        }
+
         private (int First, int Last, int Length, bool Forward) Part(Spot from, Spot to)
         {
             double tx = -_line.Y, ty = _line.X;
@@ -672,10 +710,13 @@ internal static class PageFinder
             var (start, end) = (Math.Clamp(low - 4, 0, _count), Math.Clamp(high + 4, 0, _count));
             var outside = Math.Max(0, start - before) + Math.Max(0, after - end);
             // What lies past the corners, where the edge of a sheet does not go on.
-            var beyond = outside < 3 ? 0.15f : (Sum(before, Math.Max(before, start), 0) + Sum(Math.Min(end, after), after, 0)) / outside;
+            float early = Sum(before, Math.Max(before, start), 0), late = Sum(Math.Min(end, after), after, 0);
+            var beyond = outside < 3 ? 0.15f : (early + late) / outside;
+            (early, late) = (start - before < 3 ? 0.15f : early / (start - before), after - end < 3 ? 0.15f : late / (after - end));
+            if (!forward) (early, late) = (late, early);
             var other = 6 - inside;
-            return new(beyond, Sum(first, last, inside) / n, Sum(first, last, inside + 1) / n, Sum(first, last, inside + 2) / n,
-                Sum(first, last, other) / n, Sum(first, last, other + 1) / n, Sum(first, last, other + 2) / n, Sum(first, last, inside + 3) / n, Sum(first, last, other + 3) / n, Sum(first, last, inside == 1 ? 10 : 9) / n);
+            return new(early, late, beyond, Sum(first, last, inside) / n, Sum(first, last, inside + 1) / n, Sum(first, last, inside + 2) / n,
+                Sum(first, last, other) / n, Sum(first, last, other + 1) / n, Sum(first, last, other + 2) / n, Sum(first, last, inside + 3) / n, Sum(first, last, other + 3) / n, Sum(first, last, inside == 1 ? 10 : 9) / n, Sum(first, last, 11) / n);
         }
 
         private float Sum(int from, int to, int value) => to <= from ? 0 : _sums[to * Values + value] - _sums[from * Values + value];
