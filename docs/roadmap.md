@@ -213,6 +213,8 @@ An experiment: one AV1 picture in 8 bits and 4:2:0, written from the specificati
 | the same, libaom | −13% | −9% | −19% |
 | 8 Kodak photos at 768 px | −23% | −21% | −16% |
 | the same, libaom | −16% | −13% | −22% |
+| 5 photos at 1800 px | −28% | not measured | −18% |
+| the same, libaom | −26% | not measured | −23% |
 
 PSNR gains less because high frequencies get larger steps (quantizer matrices) and calm places smaller ones, which the eye prefers.
 
