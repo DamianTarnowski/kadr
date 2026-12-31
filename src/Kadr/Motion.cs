@@ -57,7 +57,7 @@ internal static class Motion
         {
             var request = print.Order.Request;
             var (lossy, exact) = (print.Lossy, print.Exact);
-            var (output, file, quality, writer) = (PhotoOutput.WebPLossless, exact?.File(reel.Plays), (int?)null, exact);
+            var (output, file, quality, made) = (PhotoOutput.WebPLossless, exact?.File(reel.Plays), (int?)null, exact is null ? default : (exact.Frames, exact.Still));
             if (lossy is not null)
             {
                 var first = lossy.File(reel.Plays);
@@ -65,20 +65,20 @@ internal static class Motion
                 if (file is null || file.Length > request.MaxOutputBytes || fits && file.Length > first!.Length * 5L / 4)
                 {
                     output = PhotoOutput.WebP;
-                    var tries = new Dictionary<int, WebPMotion> { [request.Quality] = lossy }; // small changes are left out at a low quality, so they may differ in frames
+                    var tries = new Dictionary<int, (int Frames, bool Still)> { [request.Quality] = (lossy.Frames, lossy.Still) }; // small changes are left out at a low quality, so they may differ in frames
                     (file, quality) = Engine.Fitting(data, (source, tried) =>
                     {
                         if (tried == request.Quality) return first;
                         Run(source, header, ref reel, colour, [print], tried, ct);
-                        tries[tried] = print.Lossy!;
+                        tries[tried] = (print.Lossy!.Frames, print.Lossy.Still);
                         return print.Lossy!.File(reel.Plays);
                     }, Vp8Writer.Step, request);
-                    writer = tries[quality.Value];
+                    made = tries[quality.Value];
                 }
             }
             // When all frames look the same at this size, it is a picture.
-            return writer!.Still ? Engine.Process(data, header, 0, [request with { KeepAnimation = false }], limits, ct)[0]
-                : Engine.Result(file, quality, print.Look, print.Order with { Request = request with { Output = output } }, header, null, writer.Frames);
+            return made.Still ? Engine.Process(data, header, 0, [request with { KeepAnimation = false }], limits, ct)[0]
+                : Engine.Result(file, quality, print.Look, print.Order with { Request = request with { Output = output } }, header, null, made.Frames);
         }
     }
 

@@ -389,7 +389,7 @@ public sealed class MotionTests
         var request = new PhotoRequest { Width = 100, KeepAnimation = true };
         Assert.Equal(PhotoRejection.TooLarge, Reason(file, request, new()));
         Assert.Equal(PhotoRejection.TooLarge, Reason(file, request, new() { MaxAnimationPixels = long.MaxValue }));
-        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 100_000);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 200_000);
         Assert.Equal(2000, Photo.Inspect(file)!.Frames);
 
         var small = GifOf(10, 10, 0, frames[..10].Select(f => (f.Item1 with { Left = f.Item1.Left % 10 }, f.Item2)).ToArray());

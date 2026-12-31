@@ -196,6 +196,7 @@ libwebp was called by Pillow with method 4 and got the pictures that Kadr had al
 - When something that was visible becomes transparent, nothing can be laid over it, so the whole rectangle is written again. In a lossy file of a picture with a transparent background, what stands still inside of that rectangle can therefore tremble slightly.
 - Next to something that moves, in the same square of 8×8, still pixels may tremble too when the file is smaller that way.
 - `MaxOutputBytes` makes the whole animation again for every try, two to four times as a rule.
+- In its own size a very large animation takes much memory: three frames of 8000×8000 took 3.1 GB, and 395 MB when reduced to 480 px. `MaxPixels` and `MaxAnimationPixels` are there for whoever cannot give so much.
 - There are no frames to begin from in the middle, so a player that jumps has to go through all of them from the start. Browsers do not jump.
 - A frame that is cut short makes the file `Damaged`, where a browser shows the frames before it.
 
