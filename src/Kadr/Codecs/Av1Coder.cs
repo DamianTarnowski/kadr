@@ -6,14 +6,14 @@ namespace Kadr.Codecs;
 
 /// <summary>
 /// The other end of the arithmetic decoder in <see cref="Av1Tile"/>: values with changing probabilities, what each of them would cost, and the bytes they become.
-/// Values are first kept as the part of the range they take, because a few of them are known only when all blocks are done.
+/// Values are first kept as the part of the range they take, and become bytes together at the end.
 /// </summary>
 internal sealed class Av1Coder
 {
     /// <summary>The price of one bit.</summary>
     public const int Bit = 512;
 
-    private const uint First = 1 << 24, Nothing = 1 << 25;
+    private const uint First = 1 << 24;
     private const int Half = 256;
 
     private static readonly int[] s_bits = Bits();
@@ -24,9 +24,6 @@ internal sealed class Av1Coder
 
     /// <summary>What each value of each set costs, as of the last <see cref="Reprice"/>. The places are those of the probabilities.</summary>
     public readonly int[] Prices = new int[T.Total];
-
-    /// <summary>How many values are kept.</summary>
-    public int Count => _count;
 
     private static int[] Bits()
     {
@@ -95,15 +92,6 @@ internal sealed class Av1Coder
         while (--count >= 0) WriteBit(value >> count & 1);
     }
 
-    /// <summary>All that was written.</summary>
-    public uint[] Take() => _kept.AsSpan(0, _count).ToArray();
-
-    /// <summary>Changes bits that were written before. Of those at <paramref name="at"/> only the last <paramref name="count"/> stay.</summary>
-    public static void Change(Span<uint> written, int at, int room, int value, int count)
-    {
-        for (var i = room - 1; i >= 0; i--, at++) written[at] = i < count ? Two(Half, (value >> i & 1) != 0) : Nothing;
-    }
-
     private static uint Two(int chance, bool yes) => yes ? (uint)chance << 14 : First | (uint)chance << 4 | 1;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -113,16 +101,16 @@ internal sealed class Av1Coder
         _kept[_count++] = part;
     }
 
-    /// <summary>Values as bytes.</summary>
+    /// <summary>All that was written, as bytes.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static byte[] ToBytes(ReadOnlySpan<uint> written)
+    public byte[] Take()
     {
+        var written = _kept.AsSpan(0, _count);
         var to = new byte[written.Length / 4 + 64];
         // The lowest 16 bits of the window are those the range is counted in. Above them wait the ones that are done, and one more for what is carried over.
         var (at, range, window, waiting) = (0, 1u << 15, 0UL, -1);
         foreach (var part in written)
         {
-            if (part == Nothing) continue;
             var after = part & 15;
             var end = ((range >> 8) * (part >> 4 & 1023) >> 1) + 4 * after;
             if (part < First)

@@ -8,7 +8,6 @@ namespace Kadr.Codecs;
 // The numbers of a transform: which of them are worth their bits, what they cost, and how they are written.
 internal sealed partial class Av1Writer
 {
-    internal static float DownLimit = 1f;
     private readonly float[][] _ofKinds = Enumerable.Range(0, 16).Select(_ => new float[32 * 32]).ToArray();
     private readonly float[] _turning = new float[64 * 64];
     private readonly float[][] _halfway = [new float[32 * 64], new float[32 * 64], new float[32 * 64]];
@@ -159,7 +158,7 @@ internal sealed partial class Av1Writer
                 continue;
             }
             var near = small[at..];
-            var (step, size, weight) = ((float)steps[place], MathF.Abs(numbers[place]), scale.Weight[place]);
+            var (step, size) = ((float)steps[place], MathF.Abs(numbers[place]));
             var (go, goLevel) = (float.PositiveInfinity, 0);
             var sign = i > 0 ? Av1Coder.Bit : prices[p.Sign + (numbers[0] < 0 ? 1 : 0)];
             if (end > 0)
@@ -167,16 +166,12 @@ internal sealed partial class Av1Writer
                 var more = level > 2 ? p.MoreSet(place, near) : 0;
                 go = Cost(level, set, more);
                 goLevel = level;
-                // Down is only worth a look from where the number was rounded up, or little down.
-                if (size * scale.By[place] < level + DownLimit)
-                {
-                    var less = level == 1 ? worth * set[0] : Cost(level - 1, set, more);
-                    if (less < go) (go, goLevel) = (less, level - 1);
-                }
+                var less = level == 1 ? worth * set[0] : Cost(level - 1, set, more);
+                if (less < go) (go, goLevel) = (less, level - 1);
                 go += total;
 
                 float Cost(int value, ReadOnlySpan<int> set, int more) =>
-                    weight * value * step * (value * step - 2 * size) + worth * (sign + (value < 3 ? set[value] : set[3] + MorePrice(_coder.Prices, more, value)));
+                    value * step * (value * step - 2 * size) + worth * (sign + (value < 3 ? set[value] : set[3] + MorePrice(_coder.Prices, more, value)));
             }
 
             // Or all numbers after this one are left out. Not when they win so much that a shorter way to say the others could not make up for it.
@@ -185,7 +180,7 @@ internal sealed partial class Av1Writer
                 set = prices.Slice(p.BaseEnd + p.EndContext(i + 1) * 4, 4);
                 var more = p.More + (p.Contexts[place] >> 6) * 7 * 4;
                 var (fresh, freshLevel) = (First(level, set, more), level);
-                if (level > 1 && size * scale.By[place] < level + DownLimit && First(level - 1, set, more) is var less && less < fresh) (fresh, freshLevel) = (less, level - 1);
+                if (level > 1 && First(level - 1, set, more) is var lower && lower < fresh) (fresh, freshLevel) = (lower, level - 1);
                 fresh += worth * EndPrice(prices, p, i + 1);
                 if (fresh < go)
                 {
@@ -198,7 +193,7 @@ internal sealed partial class Av1Writer
                 }
 
                 float First(int value, ReadOnlySpan<int> set, int more) =>
-                    weight * value * step * (value * step - 2 * size) + worth * (sign + (value < 3 ? set[value - 1] : set[2] + MorePrice(_coder.Prices, more, value)));
+                    value * step * (value * step - 2 * size) + worth * (sign + (value < 3 ? set[value - 1] : set[2] + MorePrice(_coder.Prices, more, value)));
             }
             total = go;
             near[0] = (byte)Math.Min(goLevel, 15);

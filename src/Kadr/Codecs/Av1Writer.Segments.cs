@@ -45,7 +45,6 @@ internal sealed partial class Av1Writer
     [MethodImpl(Lanes.Hot)]
     private void ChooseSegment()
     {
-        if (!_header.Segments) return;
         var (wide, sum, count) = (_columns >> 1, 0f, 0);
         for (var y = _row >> 1; y < Math.Min(_row + _high + 1 >> 1, _rows >> 1); y++)
             for (var x = _column >> 1; x < Math.Min(_column + _wide + 1 >> 1, wide); x++) (sum, count) = (sum + _calm[y * wide + x], count + 1);
@@ -73,7 +72,6 @@ internal sealed partial class Av1Writer
 
     private void RememberSegment(int segment)
     {
-        if (!_header.Segments) return;
         for (var y = _row; y < Math.Min(_row + _high, _rows); y++) _frame.Segments.AsSpan(y * _columns + _column, Math.Min(_wide, _columns - _column)).Fill((byte)segment);
     }
 }

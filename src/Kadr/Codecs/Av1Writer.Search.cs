@@ -87,16 +87,21 @@ internal sealed partial class Av1Writer
     private readonly ushort[] _guess = new ushort[64 * 64], _guessV = new ushort[32 * 32];
     private readonly short[] _differences = new short[64 * 64];
     private readonly short[] _some = new short[32 * 32];
-    private bool _cdefKept;
 
     // The block that is worked on, as in the decoder.
     private int _row, _column, _size, _wide, _high;
     private bool _hasUv, _hasAbove, _hasLeft, _hasAboveUv, _hasLeftUv, _smoothNear, _smoothNearUv;
 
-    // Limits of the search, found by trying.
-    internal static int LightTries = 4, ColourTries = 2, ColourWays = 0xFFFF;
-    internal static float StopError = 1.0f, SplitBits = 6f, FilterGate = 0.1f, TurnGate = 0.1f, HalfGate = 0.1f, RectMargin = 0.05f, BigMargin = 0f, GuessMargin = 1f, KindMargin = 1f, Doubt = 9f, SplitMargin = 0f;
-    internal static int RectTries = 4, KindTries = 2, Deep = 2, DeepKinds = 0, LastKinds = 1;
+    // Limits of the search, found by trying: each gives up much time for little length.
+
+    /// <summary>How many ways are worked out in full, at most.</summary>
+    private const int LightTries = 3, ColourTries = 2, Splits = 2;
+
+    /// <summary>How much worse than the best a way may look and still be tried.</summary>
+    private const float FilterGate = 0.1f, TurnGate = 0.1f, HalfGate = 0.05f, SplitGate = 0.05f;
+
+    /// <summary>How many bits a block without numbers, and one with them, may cost for every 4×4 pixels to be left whole.</summary>
+    private const float EmptyBits = 1f, WholeBits = 6f;
 
     // ---- Division. Errors are counted here in what a bit is worth where they are, as the steps differ from block to block. ----
 
@@ -126,8 +131,8 @@ internal sealed partial class Av1Writer
             Take(0, cost);
             whole = cost;
             // When nothing is left to say, smaller blocks would not say it better.
-            if (block.Skip && node.Way == 0 && cost < StopError * Av1Coder.Bit * (4 << log)) return best;
-            if (node.Way == 0 && cost < SplitBits * Av1Coder.Bit * (1 << 2 * log)) return best;
+            if (block.Skip && node.Way == 0 && cost < EmptyBits * Av1Coder.Bit * (4 << log)) return best;
+            if (node.Way == 0 && cost < WholeBits * Av1Coder.Bit * (1 << 2 * log)) return best;
         }
         if (prices[3] < best)
         {
@@ -143,7 +148,7 @@ internal sealed partial class Av1Writer
         }
         for (var way = 1; way < 3; way++)
         {
-            if (!(prices[way] < best) || divided < whole * (1 - RectMargin) || whole < divided * (1 - SplitMargin) && SplitMargin > 0) continue;
+            if (!(prices[way] < best) || divided < whole * (1 - SplitGate)) continue;
             Begin(way);
             var (size, first) = (T.Parts[way * 5 + log - 1], way * 2 - 1);
             _hints = looked ? node.Looks : null;
@@ -180,13 +185,12 @@ internal sealed partial class Av1Writer
     /// <summary>Whether a large square varies so much that it is not worth trying as one block.</summary>
     private bool TooBusy(int row, int column, int size)
     {
-        if (_calm.Length == 0) return false;
         var (wide, sum, count) = (_columns >> 1, 0f, 0);
         // A partial block may have all four partitions but no samples past the frame.
         int bottom = Math.Min(row + size, _rows) >> 1, right = Math.Min(column + size, _columns) >> 1;
         for (var y = row >> 1; y < bottom; y++)
             for (var x = column >> 1; x < right; x++, count++) sum += _calm[y * wide + x];
-        return sum / count > 2 * MathF.Log2(T.Ac[_header.Quantizer] / 8f) + BigMargin;
+        return sum / count > 2 * MathF.Log2(T.Ac[_header.Quantizer] / 8f);
     }
 
     private void WayPrices(int row, int column, int log, bool down, bool across, Span<float> to)
@@ -354,7 +358,7 @@ internal sealed partial class Av1Writer
         limit *= _steps.Worth;
         var worth = _steps.Worth;
         var skipSet = T.Skip + ((_above.Skipped[column] ? 1 : 0) + (_left.Skipped[row & 31] ? 1 : 0)) * 2;
-        var segmentPrice = _header.Segments ? _coder.Prices[_segmentSet + SegmentNumber(_segment)] : 0;
+        var segmentPrice = _coder.Prices[_segmentSet + SegmentNumber(_segment)];
         var said = worth * (_coder.Prices[skipSet] + segmentPrice);
         var cost = said + TryLight(block, limit - said);
         if (cost >= limit) return float.PositiveInfinity;
@@ -426,29 +430,27 @@ internal sealed partial class Av1Writer
             }
         if (mayFilter && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, found, 0, 0, filter);
 
-        var (result, least) = (limit, float.PositiveInfinity);
-        var tries = _wide == _high ? LightTries : RectTries;
-        for (var i = 0; i < tries; i++)
+        var result = limit;
+        for (var i = 0; i < LightTries; i++)
         {
             var at = 0;
             for (var j = 1; j < count; j++) if (found[j].Cost < found[at].Cost) at = j;
             var (rough, mode, angle, filter) = found[at];
             found[at].Cost = float.PositiveInfinity;
-            least = Math.Min(least, rough);
-            if (rough > least * (1 + Doubt)) break;
+            if (float.IsInfinity(rough)) break;
             var cost = TryLight(mode, angle, filter, tx, _steps.Worth * ModePrice(mode, angle, filter), result, 1 | 1 << T.ModeTx[mode]);
             if (cost < result) result = Take(block, cost);
         }
         if (result >= limit) return float.PositiveInfinity;
         {
             var price = _steps.Worth * ModePrice(block.Mode, block.Angle, block.Filter);
-            if (Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5 && LastKinds > 0 && block.Ends[0] > 0)
+            if (Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5 && block.Ends[0] > 0)
             {
                 var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, AllKinds & ~(1 | 1 << T.ModeTx[block.Mode]));
                 if (cost < result) result = Take(block, cost);
             }
-            var kinds = DeepKinds > 0 ? AllKinds : 1 | 1 << T.ModeTx[block.Mode] | 1 << block.Kinds[0];
-            var deepest = block.Ends[0] > 0 ? Deep : 0;
+            var kinds = 1 | 1 << T.ModeTx[block.Mode] | 1 << block.Kinds[0];
+            var deepest = block.Ends[0] > 0 ? Splits : 0;
             for (var depth = 0; depth < deepest && tx != T.Tx4; depth++)
             {
                 tx = T.SmallerTx[tx];
@@ -488,7 +490,7 @@ internal sealed partial class Av1Writer
         }
     }
 
-    internal static int AllKinds = 0xFFFF;
+    private const int AllKinds = 0xFFFF;
     private readonly float[] _ratios = Enumerable.Repeat(1f, 19).ToArray();
     private float[]? _looks, _hints;
     private int _turned, _tryNone, _tryNoneNow;
@@ -513,8 +515,6 @@ internal sealed partial class Av1Writer
         var source = AreaOf(_source, 0, out var stride, out _, out _);
         var to = AreaOf(_frame.Planes, 0, out _, out _, out _);
         var differences = _differences.AsSpan(0, wide * high);
-        Span<float> guesses = stackalloc float[16];
-        guesses.Fill(float.PositiveInfinity);
         _tryNoneNow = 0;
         if (several) Decoded(0, _row, _column, _wide, _high, false);
         for (var (y, i) = (0, 0); y < _high; y += high4)
@@ -527,37 +527,26 @@ internal sealed partial class Av1Writer
                 var levels = t.Levels.AsSpan(i * numbers, numbers);
                 var none = NoneContext(0, tx, above.Slice(x, wide4), left.Slice(y, high4));
                 var sign = SignContext(above.Slice(x, wide4), left.Slice(y, high4));
-                var best = float.PositiveInfinity;
                 var error = 64f * Av1Forward.Squares(differences);
-                var (ready, open) = (0, 0);
+                // The kind that would roughly cost least is worked out, unless even that is much against what blocks of this size cost lately.
+                var (ready, chosen, guess) = (0, -1, float.PositiveInfinity);
                 for (var k = 0; k < kinds.Length; k++)
                 {
-                    int kind = kinds[k];
-                    if ((mask >> kind & 1) == 0) continue;
-                    open++;
-                    var columns = Av1Forward.OfColumns(kind);
+                    int one = kinds[k];
+                    if ((mask >> one & 1) == 0) continue;
+                    var columns = Av1Forward.OfColumns(one);
                     if ((ready >> columns & 1) == 0) Av1Forward.Columns(differences, tx, columns, _halfway[columns], _turning);
                     ready |= 1 << columns;
-                    Av1Forward.Rows(_halfway[columns], tx, Av1Forward.OfRows(kind), _ofKinds[k], _turning);
-                    guesses[k] = Estimate(_ofKinds[k].AsSpan(0, numbers), _steps.For(0, tx, kind)) + worth * (set == 0 ? 0 : prices[set + k]);
+                    Av1Forward.Rows(_halfway[columns], tx, Av1Forward.OfRows(one), _ofKinds[k], _turning);
+                    var rough = Estimate(_ofKinds[k].AsSpan(0, numbers), _steps.For(0, tx, one)) + worth * (set == 0 ? 0 : prices[set + k]);
+                    if (rough < guess) (chosen, guess) = (k, rough);
                 }
-                for (var n = Math.Min(open, KindTries); n > 0; n--)
-                {
-                    var k = 0;
-                    for (var j = 1; j < kinds.Length; j++) if (guesses[j] < guesses[k]) k = j;
-                    // Most ways can be left out by what they would roughly cost, against what blocks of this size cost lately.
-                    var (guess, expected) = (guesses[k], guesses[k] * _ratios[tx]);
-                    if (cost + expected > limit * GuessMargin || expected > (best + error) * KindMargin) break;
-                    guesses[k] = float.PositiveInfinity;
-                    int kind = kinds[k];
-                    var one = Round(_ofKinds[k], 0, tx, kind, none, sign, set == 0 ? 0 : prices[set + k], _some, out var end);
-                    _ratios[tx] += ((one + error) / (guess + 1) - _ratios[tx]) * 0.02f;
-                    if (one >= best) continue;
-                    best = one;
-                    (t.Kinds[i], t.Ends[i]) = ((byte)(end == 0 ? 0 : kind), (short)end);
-                    if (end > 0) _some.AsSpan(0, numbers).CopyTo(levels);
-                }
-                if (best == float.PositiveInfinity) return best;
+                if (chosen < 0 || cost + guess * _ratios[tx] > limit) return float.PositiveInfinity;
+                int kind = kinds[chosen];
+                var best = Round(_ofKinds[chosen], 0, tx, kind, none, sign, set == 0 ? 0 : prices[set + chosen], _some, out var end);
+                _ratios[tx] += ((best + error) / (guess + 1) - _ratios[tx]) * 0.02f;
+                (t.Kinds[i], t.Ends[i]) = ((byte)(end == 0 ? 0 : kind), (short)end);
+                if (end > 0) _some.AsSpan(0, numbers).CopyTo(levels);
                 if (t.Ends[i] == 0) _tryNoneNow += prices[T.NoneLeft + ((T.TxWide[tx] + T.TxHigh[tx] - 3 >> 1) * 13 + none) * 2 + 1];
                 cost += best + error;
                 if (cost >= limit) return float.PositiveInfinity;
@@ -642,7 +631,6 @@ internal sealed partial class Av1Writer
             var (lastX, lastY) = ((Math.Min(_wide, _columns - _column) + txWide - 1) / txWide * txWide, (Math.Min(_high, _rows - _row) + txHigh - 1) / txHigh * txHigh);
             TakeLight(column * 4, row * 4, wide, high, (_column + lastX) * 4, (_row + lastY) * 4);
         }
-        var open = ColourWays | 1 << block.Mode;
         for (var plane = 1; plane < 3; plane++)
         {
             var source = plane == 1 ? sources.First : sources.Second;
@@ -650,7 +638,7 @@ internal sealed partial class Av1Writer
             for (var i = 0; i < 15; i++)
             {
                 var (mode, angle) = i < 13 ? (i, 0) : i == 13 ? (FromLight, 0) : (block.Mode, block.Angle);
-                if ((open >> i & 1) == 0 || i == 13 && !mayUseLight || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
+                if (i == 13 && !mayUseLight || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
                 Predict(plane, mode, angle, -1, wide, high, _guess, wide);
                 if (mode == FromLight)
                 {
@@ -665,7 +653,7 @@ internal sealed partial class Av1Writer
         for (var i = 0; i < 15; i++)
         {
             var (mode, angle) = i < 13 ? (i, 0) : i == 13 ? (FromLight, 0) : (block.Mode, block.Angle);
-            if ((open >> i & 1) == 0 || i == 13 && (!mayUseLight || (lightU | lightV) == 0) || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
+            if (i == 13 && (!mayUseLight || (lightU | lightV) == 0) || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
             found[count++] = (rough[i] + _steps.WorthRough * ModePrice(mode, angle), mode, angle);
         }
 
@@ -797,16 +785,10 @@ internal sealed partial class Av1Writer
         Enter(row, column, block.Size);
         var side = row & 31;
         _coder.Write(T.Skip + ((_above.Skipped[column] ? 1 : 0) + (_left.Skipped[side] ? 1 : 0)) * 2, block.Skip);
-        if (!block.Skip && _header.Segments)
+        if (!block.Skip)
         {
             ExpectSegment();
             _coder.Write(_segmentSet, SegmentNumber(block.Segment), 8);
-        }
-        if (!block.Skip && !_cdefKept)
-        {
-            _cdefKept = true;
-            _choices.Add((_tiles.Count, _coder.Count, (row >> 4) * (_columns + 15 >> 4) + (column >> 4)));
-            _coder.WriteBits(0, 3);
         }
         _coder.Write(T.YMode + (T.ModeContext[_above.Mode[column]] * 5 + T.ModeContext[_left.Mode[side]]) * 16, block.Mode, 13);
         var mayTurn = _size >= T.Block8;

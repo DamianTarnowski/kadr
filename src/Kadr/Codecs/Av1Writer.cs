@@ -20,8 +20,7 @@ internal sealed partial class Av1Writer
     private readonly int _columns, _rows;
     private readonly Steps[] _segments;
     private Steps _steps;
-    private readonly List<uint[]> _tiles = [];
-    private readonly List<(int Tile, int At, int Place)> _choices = []; // where the tiles say which strengths the filter for contours has
+    private readonly List<byte[]> _tiles = [];
     private int _firstRow, _endRow, _firstColumn, _endColumn;
 
     /// <summary>The steps between the values that are kept, and what a bit is worth.</summary>
@@ -55,29 +54,28 @@ internal sealed partial class Av1Writer
         }
     }
 
-    /// <summary>The steps of all numbers of a transform, what they are divided by, and what an error in them counts.</summary>
+    /// <summary>The steps of all numbers of a transform, and one divided by each.</summary>
     private sealed class Scale
     {
         public readonly int[] Step;
-        public readonly float[] By, Weight;
+        public readonly float[] By;
 
         public Scale(int dc, int ac, int tx, byte[]? matrix)
         {
             var count = Math.Min(1 << T.TxWide[tx], 32) * Math.Min(1 << T.TxHigh[tx], 32);
-            (Step, By, Weight) = (new int[count], new float[count], new float[count]);
+            (Step, By) = (new int[count], new float[count]);
             for (var i = 0; i < count; i++)
             {
                 Step[i] = i == 0 ? dc : ac;
                 if (matrix is not null) Step[i] = Step[i] * matrix[i] + 16 >> 5;
                 By[i] = 1f / Step[i];
-                Weight[i] = matrix is null ? 1 : MathF.Pow(32f / matrix[i], MatrixWeight);
             }
         }
     }
 
     // What was found out by trying, over photos of different sizes and qualities.
-    internal static float BitWorth = 0.1f, RoughWorth = 0.45f, MatrixWeight = 0f, Calm = 0.2f, CalmMiddle = 7.5f;
-    internal static int ColourStep = 0, LightMatrix = 5, ColourMatrix = 5, Segments = 8;
+    private const float BitWorth = 0.1f, RoughWorth = 0.45f, Calm = 0.2f, CalmMiddle = 7.5f;
+    private const int Matrix = 5, Segments = 8;
 
     private Av1Writer(Av1Header header, ushort[][] source)
     {
@@ -87,7 +85,7 @@ internal sealed partial class Av1Writer
         _segments = new Steps[header.LastSegment + 1];
         for (var i = 0; i < _segments.Length; i++) _segments[i] = new Steps(header, i);
         _steps = _segments[0];
-        _calm = header.Segments ? Calmness() : [];
+        _calm = Calmness();
     }
 
     /// <summary>What a decoder will see. For the tests.</summary>
@@ -103,15 +101,15 @@ internal sealed partial class Av1Writer
         writer = new Av1Writer(header, source);
         for (var row = 0; row < header.TileRows.Length - 1; row++)
             for (var column = 0; column < header.TileColumns.Length - 1; column++) writer.Tile(row, column, ct);
-        writer.Finish(ct);
-        return writer.File(writer._tiles.ConvertAll(tile => Av1Coder.ToBytes(tile)));
+        writer.SmoothEdges(ct);
+        return writer.File(writer._tiles);
     }
 
     private static Av1Header Header(int width, int height, int quantizer)
     {
         var sequence = new Av1Sequence
         {
-            Reduced = true, Still = true, FilterIntra = true, EdgeFilter = true, Cdef = true, Width = width, Height = height, Depth = 8, SubX = 1, SubY = 1,
+            Reduced = true, Still = true, FilterIntra = true, EdgeFilter = true, Width = width, Height = height, Depth = 8, SubX = 1, SubY = 1,
             Primaries = 1, Transfer = 13, Matrix = 6, FullRange = true,
         };
         var header = new Av1Header
@@ -119,13 +117,10 @@ internal sealed partial class Av1Writer
             Sequence = sequence, Shown = true, Adapts = true, SelectTx = true, Width = width, Height = height, CodedWidth = width,
             Columns = 2 * (width + 7 >> 3), Rows = 2 * (height + 7 >> 3), Quantizer = quantizer,
         };
-        header.UDc = header.VDc = header.UAc = header.VAc = ColourStep;
-        if (Math.Min(LightMatrix, ColourMatrix) < 15)
-        {
-            header.Matrices = true;
-            (header.MatrixLevels[0], header.MatrixLevels[1], header.MatrixLevels[2]) = (LightMatrix, ColourMatrix, ColourMatrix);
-        }
-        if (Calm > 0) LaySegments(header);
+        // The higher a frequency, the larger its step: that costs squared error, but the eye does not see it.
+        header.Matrices = true;
+        header.MatrixLevels.AsSpan().Fill(Matrix);
+        LaySegments(header);
         header.LoopLevels[0] = header.LoopLevels[1] = 1; // makes room for the levels; the true ones come last
         header.LayTiles();
         return header;
@@ -149,7 +144,6 @@ internal sealed partial class Av1Writer
                 _start.Keep(this, row, column, Side, Side);
                 Divide(_root, row, column, float.PositiveInfinity);
                 _start.Return(this, row, column, Side, Side);
-                _cdefKept = false;
                 Write(_root, row, column);
             }
         }
@@ -304,13 +298,6 @@ internal sealed partial class Av1Writer
         }
         bits.Add(h.Sharpness, 3);
         bits.Add(false);
-        bits.Add(h.CdefDamping - 3, 2);
-        bits.Add(h.CdefBits, 2);
-        for (var i = 0; i < 1 << h.CdefBits; i++)
-        {
-            bits.Add(h.CdefY[i], 6);
-            if (!s.Mono) bits.Add(h.CdefUv[i], 6);
-        }
         bits.Add(h.SelectTx);
         bits.Add(h.ReducedTx);
         bits.Align();

@@ -32,7 +32,8 @@ public sealed class AvifWriterTests
     {
         if (Ffmpeg("-version") is not { } version || !version.Contains("libdav1d", StringComparison.Ordinal)) Assert.Skip("ffmpeg with dav1d is not installed.");
         var random = new Random(17);
-        var cases = Enumerable.Range(0, 80).Select(_ => (Kind: (Kind)random.Next(5), Width: random.Next(1, 101), Height: random.Next(1, 101), Quantizer: random.Next(1, 256))).ToArray();
+        var cases = Enumerable.Range(0, 80).Select(_ => (Kind: (Kind)random.Next(5), Width: random.Next(1, 101), Height: random.Next(1, 101), Quantizer: random.Next(1, 256)))
+            .Append((Kind.Rough, 4200, 70, 200)).Append((Kind.Even, 3200, 3000, 200)).ToArray(); // these two with several tiles
         var folder = Directory.CreateTempSubdirectory("kadr-avif-").FullName;
         try
         {
@@ -71,9 +72,9 @@ public sealed class AvifWriterTests
     [Fact]
     public void So_it_does_with_several_tiles()
     {
-        // No tile is wider than 4096 pixels.
+        // No tile is wider than 4096 pixels, or has more than 4096 × 2304.
         Same(Drawn(Kind.Rough, 4200, 70), 200, "wide");
-        Same(Drawn(Kind.Slope, 70, 4200), 200, "high");
+        Same(Drawn(Kind.Even, 3200, 3000), 200, "large");
     }
 
     [Fact]
