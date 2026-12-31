@@ -131,7 +131,7 @@ public sealed class SmartTests
     public void The_answer_is_the_same_on_every_processor()
     {
         int[] places = [Left(Meadow(900, 500, 110, 210, 42), 140, 250, true), Left(Meadow(900, 500, 640, 180, 30), 250, 250, true), Left(Meadow(500, 900, 250, 640, 50), 250, 160, false), Left(Samples.Encode(Samples.Rough(800, 300), SKEncodedImageFormat.Png), 100, 150, true)];
-        Assert.Equal([0, 0, 0, 0], places);
+        Assert.Equal([0, 136, 289, 135], places);
     }
 
     private static PhotoResult.Done Done(byte[] file, PhotoRequest request) => Assert.IsType<PhotoResult.Done>(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken));

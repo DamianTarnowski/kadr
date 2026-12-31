@@ -5,7 +5,7 @@
     python eng/train_subject.py train train.npz val.npz subject.pt
     python eng/train_subject.py export subject.pt src/Kadr/Subject.bin
 
-Photos and annotations: https://cocodataset.org (2017). Needs torch, numpy and pillow. A quarter of an hour on an Apple M2, a few minutes on a graphics card.
+Photos and annotations: https://cocodataset.org (2017). Needs torch, numpy and pillow. Half an hour on an Apple M2, a few minutes on a graphics card.
 The network learns from boxes around things and from the places of eyes, noses and ears; no photo is part of the result.
 """
 import argparse, json, math, pathlib, struct, time
