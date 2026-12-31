@@ -230,7 +230,7 @@ Writing the result to a stream was measured and left out. A photo may be handed 
 
 Taking arrays from a pool was considered and left out. A 12-megapixel JPEG to 480 px takes 2 MB of new arrays in all, to 1920 px 15 to 17 MB, and new arrays of 15 MB cost half a millisecond on the M2, where the whole photo takes 100 to 260. A pool hands out memory with somebody else's photo in it, which is not worth that.
 
-Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11 and 390,000 damaged colour profiles with tables on both.
+Broken files: on 31 December 2026 the workflow `damage.yml` ran for 15 minutes on two machines of GitHub, x64 and ARM. 1,047 million small damaged files went through the decoders (BMP 548, JPEG 360, GIF 69, TIFF 50, WebP 13, AVIF 6) and 9.6 million of all formats the whole way from the file to the result, on .NET 10 and 11, with and without vector instructions. None gave an exception. It runs again every week with other damage. Earlier 390,000 damaged colour profiles with tables gave none either.
 
 ## AVIF
 
