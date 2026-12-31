@@ -21,6 +21,9 @@ public sealed record PhotoInfo
     /// <summary>Height as people see the photo.</summary>
     public required int Height { get; init; }
 
+    /// <summary>How many pages the file has: scans and faxes kept as TIFF may have several, everything else has one. The size and the rest are those of the first page.</summary>
+    public int Pages { get; init; } = 1;
+
     /// <summary>Whether there is more than one frame. Kadr uses only the first.</summary>
     public bool IsAnimated { get; init; }
 
@@ -41,6 +44,7 @@ public sealed record PhotoInfo
         if (!PhotoHeader.TryRead(file, out var header)) return null;
         var exif = new Exif(file, header.Format);
         var turned = exif.Orientation >= 5;
+        var pages = 1;
         var (animated, clear) = header.Format switch
         {
             PhotoFormat.Png => InPng(file),
@@ -48,12 +52,13 @@ public sealed record PhotoInfo
             PhotoFormat.Gif => Gif.Kind(file),
             PhotoFormat.Bmp => (false, Bmp.Alpha(file) != 0),
             PhotoFormat.Avif => Avif.Kind(file),
+            PhotoFormat.Tiff => (false, Tiff.Kind(file, out pages)),
             _ => (false, false),
         };
         return new()
         {
             Format = header.Format, Width = turned ? header.Height : header.Width, Height = turned ? header.Width : header.Height,
-            IsAnimated = animated, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
+            Pages = pages, IsAnimated = animated, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
         };
     }
 

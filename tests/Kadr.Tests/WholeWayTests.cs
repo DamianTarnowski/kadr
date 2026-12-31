@@ -287,10 +287,10 @@ public sealed class WholeWayTests
         List<byte[]> files = [Samples.WebP(48, 36, 90, 60), Samples.WebP(48, 36, 90, null), Samples.Gif(40, 30), Samples.File(PhotoFormat.Bmp), Samples.Progressive(),
             Samples.Encode(wide, SKEncodedImageFormat.Png), Samples.Encode(wide, SKEncodedImageFormat.Jpeg), Samples.Encode(wide, SKEncodedImageFormat.Webp),
             Samples.WithExif(Samples.File(PhotoFormat.Jpeg), 6), With(Samples.File(PhotoFormat.Png), Chunk("cICP", [12, 13, 0, 1])), With(Samples.File(PhotoFormat.Png), Chunk("gAMA", [0, 0, 0x80, 0])),
-            .. AvifTests.Samples, .. ColourTableTests.Photos()];
+            .. AvifTests.Samples, .. ColourTableTests.Photos(), .. TiffTests.Samples];
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
-        var limits = new PhotoLimits { MaxPixels = 200_000 };
+        var limits = new PhotoLimits { MaxPixels = 200_000 }.Accepting(PhotoFormat.Tiff);
         var (round, done) = (0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
@@ -314,7 +314,7 @@ public sealed class WholeWayTests
 
         PhotoRequest Any() => new()
         {
-            Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
+            PageIndex = random.Next(8) == 0 ? random.Next(4) : 0, Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
             Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,

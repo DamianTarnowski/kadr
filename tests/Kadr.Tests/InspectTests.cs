@@ -94,7 +94,7 @@ public sealed class InspectTests
         foreach (var (start, name) in new (byte[], string)[]
         {
             ([0, 0, 0, 24, .. "ftypheic"u8, 0, 0, 0, 0, .. "mif1heic"u8], "HEIC"), ([0, 0, 0, 28, .. "ftypmif1"u8, 0, 0, 0, 0, .. "mif1miafheix"u8], "HEIC"), ([0, 0, 0, 24, .. "ftypmif1"u8, 0, 0, 0, 0, .. "mif1miaf"u8], "HEIF"),
-            ([0, 0, 0, 12, .. "JXL \r\n"u8, 0x87, 0x0A], "JPEG XL"), ([0xFF, 0x0A, 1, 2], "JPEG XL"), (Samples.Tiff(), "TIFF"),
+            ([0, 0, 0, 12, .. "JXL \r\n"u8, 0x87, 0x0A], "JPEG XL"), ([0xFF, 0x0A, 1, 2], "JPEG XL"), ([.. "II+\0"u8, 8, 0, 0, 0], "BigTIFF"),
         })
         {
             byte[] file = [.. start, .. new byte[100]];
@@ -111,7 +111,7 @@ public sealed class InspectTests
     {
         var random = new Random(5);
         var exif = Exif(true, 6, "2026:12:24 18:05:09", "+01:00", "N", [52, 1, 13, 1, 4704, 100], "W", [21, 1, 30, 1, 0, 0]);
-        foreach (var file in new[] { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP }.Select(format => Samples.WithExif(format, exif, 64, 48)).Append(Samples.Gif(64, 48)).Append(Samples.File(PhotoFormat.Bmp)))
+        foreach (var file in new[] { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP }.Select(format => Samples.WithExif(format, exif, 64, 48)).Append(Samples.Gif(64, 48)).Append(Samples.File(PhotoFormat.Bmp)).Append(Samples.Tiff()).Concat(TiffTests.Samples.TakeLast(2)))
         {
             for (var length = 0; length < Math.Min(file.Length, 700); length++) Photo.Inspect(file.AsSpan(0, length));
             for (var i = 0; i < 20_000; i++)

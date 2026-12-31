@@ -44,19 +44,23 @@ new PhotoRequest { Width = 1600, Overlay = logo }
 // A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
 new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
 
-// What the file says, without decoding it: format, size as people see it, transparency, when and where the photo was taken.
+// What the file says, without decoding it: format, size as people see it, pages, transparency, when and where the photo was taken.
 PhotoInfo? info = Photo.Inspect(bytes);
+
+// Scans and faxes in TIFF, every page. Browsers do not show TIFF, so it is let in only when asked for.
+var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
+var pages = Photo.ProcessMany(bytes, Enumerable.Range(0, info.Pages).Select(i => new PhotoRequest { Width = 1600, PageIndex = i }), limits);
 ```
 
 ![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
 
 *`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's.*
 
-- **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, AVIF, GIF and BMP get through; the declared content type is ignored.
+- **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, AVIF, GIF and BMP get through, and TIFF when you ask for it; the declared content type is ignored.
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
-An animated GIF or WebP gives its first frame, an animated PNG or AVIF the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
+An animated GIF or WebP gives its first frame, an animated PNG or AVIF the still picture it carries for programs that do not animate. Drawing, text and filters are out of scope.
 
 ## Measured
 
@@ -86,6 +90,7 @@ All of it is in this repository, written from the specifications.
 | WebP, lossy and lossless | yes | yes |
 | AVIF, in 8, 10 and 12 bits, also as a grid | yes | – |
 | GIF, BMP | yes | – |
+| TIFF, when asked for: 1 to 16 bits, grey, palette, RGB, CMYK, strips and tiles, several pages; unpacked, PackBits, LZW, Deflate, fax (group 3 and 4), JPEG | yes | – |
 | Colour profiles: ICC with curves or with tables (print), `cICP`, `gAMA` | yes | everything is saved as sRGB |
 
 **HEIC**, in which iPhones keep photos, is recognised and refused as `NotSupported`, because its codec is covered by patents that are licensed for a fee. Web applications rarely meet it: when an upload field accepts only `image/jpeg,image/png,image/webp`, an iPhone or iPad turns the photo into a JPEG by itself.

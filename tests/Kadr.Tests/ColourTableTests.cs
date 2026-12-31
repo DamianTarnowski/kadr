@@ -241,7 +241,7 @@ public sealed class ColourTableTests
         return [.. profile, .. tag];
     }
 
-    private static byte[] Profile(string kind, string channels, string target)
+    internal static byte[] Profile(string kind, string channels, string target)
     {
         var count = channels == "CMYK" ? 4 : 3;
         var lab = target == "Lab ";

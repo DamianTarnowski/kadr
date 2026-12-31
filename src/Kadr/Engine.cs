@@ -17,8 +17,9 @@ internal static class Engine
 
     /// <summary>
     /// The whole photo in any format but JPEG, which is read row by row. Null when it is damaged, and when something is <paramref name="missing"/> here to read it.
+    /// With <paramref name="inks"/> four inks stay what they are, for a colour profile.
     /// </summary>
-    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, out string? missing, CancellationToken ct)
+    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, int page, bool inks, PhotoLimits limits, out string? missing, CancellationToken ct)
     {
         missing = null;
         return header.Format switch
@@ -28,20 +29,21 @@ internal static class Engine
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
             PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct),
+            PhotoFormat.Tiff => Tiff.Decode(data, page, inks, header.Pixels, out missing, ct),
             _ => throw new UnreachableException($"There is no decoder for {header.Format}."),
         };
     }
 
     internal static PhotoResult.Rejected Unreadable(PhotoHeader header, string? missing) =>
-        Photo.NotSupported(missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
+        Photo.NotSupported(header.Format, missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
 
-    /// <summary>One result for every request. The photo is read once, as large as the largest of them needs.</summary>
+    /// <summary>One result for every request, all of them for the same page. The photo is read once, as large as the largest of them needs.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
     {
-        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, requests, limits, ct);
+        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, page, requests, limits, ct);
         var results = new PhotoResult[requests.Length];
-        var orientation = new Exif(data, header.Format).Orientation;
+        var orientation = new Exif(data, header.Format, page).Orientation;
         var orders = new List<Order>(requests.Length);
         for (var i = 0; i < requests.Length; i++)
             if (Plan(i, requests[i], header, orientation, limits, out var order) is { } no) results[i] = no;
@@ -50,12 +52,12 @@ internal static class Engine
 
         // Twice the target keeps the detail that the final resize needs.
         var scale = orders.Max(order => Math.Max(order.Across / order.Part.Width, order.Down / order.Part.Height)) * 2;
-        var colour = Colour.Of(data, header.Format);
+        var colour = Colour.Of(data, header.Format, page);
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
         string? missing = null;
-        var picture = header.Format == PhotoFormat.Jpeg ? null : Decode(data, header, limits, out missing, ct);
+        var picture = header.Format == PhotoFormat.Jpeg ? null : Decode(data, header, page, colour is { Ink: true }, limits, out missing, ct);
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
         // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
         if (Shrunk(header, frame) is not { } shrunk) return Damaged();

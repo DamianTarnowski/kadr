@@ -67,6 +67,7 @@ internal static class Samples
             PhotoFormat.WebP => Encode(bitmap, SKEncodedImageFormat.Webp),
             PhotoFormat.Gif => Gif(),
             PhotoFormat.Avif => AvifTests.Sample("plain"), // always this one, because Skia cannot write any
+            PhotoFormat.Tiff => Tiff(bitmap),
             _ => Bmp(bitmap),
         };
     }
@@ -205,6 +206,13 @@ internal static class Samples
             BinaryPrimitives.WriteUInt32LittleEndian(at[4..], count);
             BinaryPrimitives.WriteUInt32LittleEndian(at[8..], value);
         }
+    }
+
+    /// <summary>In colour, packed with LZW in strips of sixteen rows.</summary>
+    public static byte[] Tiff(SKBitmap bitmap)
+    {
+        var pixels = bitmap.Bytes;
+        return TiffSample.Write(new TiffSample(bitmap.Width, bitmap.Height, (x, y, c) => pixels[y * bitmap.RowBytes + x * 4 + c]) { Packing = Codecs.TiffPage.Lzw, Rows = 16 });
     }
 
     /// <summary>A valid 1×1 grey TIFF, little endian.</summary>

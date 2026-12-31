@@ -10,7 +10,7 @@ public sealed record PhotoLimits
     // Written out, so that a new format is let in only by a decision, which the changelog then tells.
     private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif];
 
-    /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all six formats.</summary>
+    /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, and every format but TIFF.</summary>
     public static PhotoLimits Default { get; } = new();
 
     /// <summary>Largest accepted file.</summary>
@@ -26,8 +26,18 @@ public sealed record PhotoLimits
     /// </summary>
     public long MaxPixels { get; init; } = 64_000_000;
 
-    /// <summary>Accepted formats.</summary>
+    /// <summary>
+    /// Accepted formats: by default those that browsers show. TIFF is read as well, but only where an application asks for it, because few of them expect scans
+    /// and faxes: <c>PhotoLimits.Default.Accepting(PhotoFormat.Tiff)</c>.
+    /// </summary>
     public IReadOnlySet<PhotoFormat> Formats { get; init; } = All;
+
+    /// <summary>The same limits with more formats accepted.</summary>
+    public PhotoLimits Accepting(params ReadOnlySpan<PhotoFormat> formats)
+    {
+        HashSet<PhotoFormat> all = [.. Formats, .. formats];
+        return this with { Formats = all.ToFrozenSet() };
+    }
 
     internal void Validate()
     {
@@ -161,6 +171,12 @@ public sealed record PhotoRequest
     /// <summary>Largest height of the result; null keeps it free.</summary>
     public int? Height { get; init; }
 
+    /// <summary>
+    /// Which page of a TIFF to take, counted from 0; <see cref="PhotoInfo.Pages"/> tells how many there are. Everything else has one page. For a page that is not there the
+    /// answer is <see cref="PhotoRejection.NoSuchPage"/>.
+    /// </summary>
+    public int PageIndex { get; init; }
+
     /// <summary>How the photo meets <see cref="Width"/> and <see cref="Height"/>.</summary>
     public PhotoFit Fit { get; init; } = PhotoFit.Inside;
 
@@ -205,6 +221,7 @@ public sealed record PhotoRequest
     {
         if (Width is { } width) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width, nameof(Width));
         if (Height is { } height) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height, nameof(Height));
+        ArgumentOutOfRangeException.ThrowIfNegative(PageIndex);
         if (!Enum.IsDefined(Fit)) throw new ArgumentOutOfRangeException(nameof(Fit), Fit, "There is no such way to fit.");
         if (!Enum.IsDefined(Output)) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
         ArgumentOutOfRangeException.ThrowIfLessThan(Quality, 1);
