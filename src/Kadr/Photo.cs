@@ -95,6 +95,7 @@ public static class Photo
         // Every page is a picture of its own, with a size and limits of its own.
         foreach (var page in requests.Select(request => request.PageIndex).Distinct())
         {
+            ct.ThrowIfCancellationRequested();
             var some = Array.FindAll(requests, request => request.PageIndex == page);
             var made = Check(data, page, limits, out var header) is { } no ? All(no, some) : Engine.Process(data, header, page, some, limits, ct);
             From(header, made);

@@ -39,6 +39,7 @@ internal sealed class Jpeg : Rows
     private (ulong, int, int, int) _bits;              // and this is where it goes on
     private int _done, _given;                         // rows of MCUs whose samples have been made, and rows of the picture
     private bool _damaged;
+    private bool _spare;                               // something lies between two parts of a scan or behind one
     private byte[][] _lines = [];
     private ushort[] _sums = [];
 
@@ -95,6 +96,16 @@ internal sealed class Jpeg : Rows
     /// Reads what is left of the file and says whether all of it was in order. To be asked before anything made of the rows is used. No more rows come after that.
     /// </summary>
     public bool Sound(ReadOnlySpan<byte> file) => _waiting ? Reach(file, _mcuHigh - 1) : !_damaged;
+
+    /// <summary>Whether the scans hold more than the picture. Known when <see cref="Sound"/> has been asked. It does no harm here, but must not be handed on with them.</summary>
+    public bool Spare(ReadOnlySpan<byte> file) => _spare || _waiting && Goes(file, new(file, _bits));
+
+    /// <summary>Whether a scan goes on although all of its blocks have been read.</summary>
+    private static bool Goes(ReadOnlySpan<byte> file, Bits bits)
+    {
+        var at = bits.Position;
+        return bits.Left || NextMarker(file, ref at, out var marker) && marker is >= 0xD0 and <= 0xD7;
+    }
 
     [MethodImpl(Lanes.Hot)]
     private bool Read(ReadOnlySpan<byte> file, long maxPixels)
@@ -296,6 +307,7 @@ internal sealed class Jpeg : Rows
         }
         if (!_progressive) foreach (var c in scan) if (c.Samples.Length == 0) c.Keep(c.Rows);
         for (var y = 0; y < (count == 1 ? scan[0].BlocksHigh : _mcuHigh); y++) if (!ReadRow(ref bits, y)) return false;
+        _spare |= Goes(file, bits);
         at = bits.Position;
         return true;
     }
@@ -313,6 +325,7 @@ internal sealed class Jpeg : Rows
         {
             if (_restart > 0 && _untilRestart-- == 0)
             {
+                _spare |= bits.Left;
                 if (!bits.Restart()) return false;
                 foreach (var c in scan) c.Previous = 0;
                 (_endOfBand, _untilRestart) = (0, _restart - 1);
@@ -941,6 +954,9 @@ internal sealed class Jpeg : Rows
         public readonly (ulong, int, int, int) State => (_bits, _count, _made, Position);
 
         public int Position { get; private set; } = at;
+
+        /// <summary>Whether whole bytes are left before the next marker. Single bits fill up the last one.</summary>
+        public readonly bool Left => _count - _made >= 8 || Position < _data.Length && (_data[Position] != 0xFF || Position + 1 < _data.Length && _data[Position + 1] == 0);
 
         /// <summary>True once a bit that was not in the file has been used.</summary>
         public readonly bool Exhausted => _count < _made;

@@ -24,7 +24,8 @@ public sealed record PhotoInfo
     /// <summary>Whether the picture is stored another way up, so that a program which leaves out the metadata has to turn its pixels.</summary>
     public bool IsTurned { get; init; }
 
-    /// <summary>How many pages the file has: scans and faxes kept as TIFF may have several, everything else has one. The size and the rest are those of the first page.</summary>
+    /// <summary>How many pages the file has: scans and faxes kept as TIFF may have several, everything else has one. The size and the rest are those of the first page.
+    /// A small file can have thousands of large ones, and the limits hold for each page alone, so limit how many you ask for.</summary>
     public int Pages { get; init; } = 1;
 
     /// <summary>Whether there is more than one frame. Kadr uses only the first, unless <see cref="PhotoRequest.KeepAnimation"/> is set.</summary>

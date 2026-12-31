@@ -102,6 +102,7 @@ internal static class Engine
             if (left is not null) (left.Tried, left.Missing) = (true, missing);
             return Damaged();
         }
+        if (picture is { Spare: true }) Renounce();
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
         // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
         if (Shrunk(header, frame) is not { } shrunk) return Damaged();
@@ -146,6 +147,7 @@ internal static class Engine
                 var readers = halvings.Select(times => sizes[times].Add()).ToArray();
                 var several = orders.Select((order, i) => Smaller(readers[i], order, halvings[i])).ToArray();
                 if (Shared.Collect(data, several, readers) is not { } pictures || !jpeg.Sound(data)) return Damaged();
+                if (jpeg.Spare(data)) Renounce();
                 for (var i = 0; i < pictures.Length; i++)
                 {
                     Finish(pictures[i], orders[i]);
@@ -158,7 +160,8 @@ internal static class Engine
                 var read = new Seen(large);
                 var row = new byte[large.Width * 4];
                 for (var y = 0; y < large.Height; y++) if (!read.Next(data, row)) return Damaged();
-                results[only.Index] = jpeg.Sound(data) ? Result(kept, read.Look, only, header) : Unreadable(header, null);
+                if (!jpeg.Sound(data)) return Damaged();
+                results[only.Index] = jpeg.Spare(data) ? Process(data, header, page, [only.Request with { KeepEncoded = false }], limits, ct)[0] : Result(kept, read.Look, only, header);
                 return results;
             }
             var rows = Smaller(large, only);
@@ -200,6 +203,12 @@ internal static class Engine
         }
 
         void Finish(Pixels small, Order order) => results[order.Index] = Save(Turn.Upright(small, orientation), order, header, ct);
+
+        // A file with something behind the data of its picture is not handed on.
+        void Renounce()
+        {
+            for (var i = 0; i < orders.Count; i++) orders[i] = orders[i] with { Kept = null };
+        }
 
         PhotoResult[] Damaged()
         {

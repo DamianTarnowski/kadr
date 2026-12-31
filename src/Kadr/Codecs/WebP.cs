@@ -257,15 +257,16 @@ internal static class WebP
         {
             if (!Vp8.Fits(data, width, height)) return null; // before any memory is taken
             var rgba = GC.AllocateUninitializedArray<byte>(width * height * 4); // whoever returns it has filled it
-            if (!alpha.IsEmpty && !Alpha(alpha, width, height, rgba, ct)) return null;
-            return Vp8.Decode(data, width, height, rgba, alpha.IsEmpty, ct) ? new(width, height, rgba) : null;
+            var more = false;
+            if (!alpha.IsEmpty && !Alpha(alpha, width, height, rgba, out more, ct)) return null;
+            return Vp8.Decode(data, width, height, rgba, alpha.IsEmpty, out var spare, ct) ? new(width, height, rgba) { Spare = spare || more } : null;
         }
         if (data.Length < 5 || data[0] != 0x2F) return null;
         var size = BinaryPrimitives.ReadUInt32LittleEndian(data[1..]);
         if ((size & 0x3FFF) + 1 != width || (size >> 14 & 0x3FFF) + 1 != height || size >> 29 != 0) return null;
         var whole = GC.AllocateUninitializedArray<byte>(width * height * 4);
         var pixels = MemoryMarshal.Cast<byte, uint>(whole.AsSpan());
-        if (!Vp8L.Decode(data[5..], width, height, pixels, ct)) return null;
+        if (!Vp8L.Decode(data[5..], width, height, pixels, out var left, ct)) return null;
         // Blue and red change places.
         var x = 0;
         for (; x <= pixels.Length - Vector<uint>.Count; x += Vector<uint>.Count)
@@ -274,25 +275,27 @@ internal static class WebP
             (some & new Vector<uint>(0xFF00FF00) | some >> 16 & new Vector<uint>(0xFF) | (some & new Vector<uint>(0xFF)) << 16).CopyTo(pixels[x..]);
         }
         for (; x < pixels.Length; x++) pixels[x] = pixels[x] & 0xFF00FF00 | pixels[x] >> 16 & 0xFF | (pixels[x] & 0xFF) << 16;
-        return new(width, height, whole);
+        return new(width, height, whole) { Spare = left };
     }
 
     /// <summary>Fills in the fourth byte of every pixel.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static bool Alpha(ReadOnlySpan<byte> data, int width, int height, Span<byte> rgba, CancellationToken ct)
+    private static bool Alpha(ReadOnlySpan<byte> data, int width, int height, Span<byte> rgba, out bool spare, CancellationToken ct)
     {
+        spare = false;
         var (packing, filter) = (data[0] & 3, data[0] >> 2 & 3);
         data = data[1..];
         if (packing > 1) return false;
         if (packing == 0)
         {
             if (data.Length < width * height) return false;
+            spare = data.Length > width * height;
             for (var i = 0; i < width * height; i++) rgba[i * 4 + 3] = data[i];
         }
         else
         {
             var pixels = MemoryMarshal.Cast<byte, uint>(rgba);
-            if (!Vp8L.Decode(data, width, height, pixels, ct)) return false;
+            if (!Vp8L.Decode(data, width, height, pixels, out spare, ct)) return false;
             var (x, top) = (0, new Vector<uint>(0xFF000000)); // it was stored as green
             for (; x <= pixels.Length - Vector<uint>.Count; x += Vector<uint>.Count) (new Vector<uint>(pixels[x..]) << 16 & top).CopyTo(pixels[x..]);
             for (; x < pixels.Length; x++) pixels[x] = pixels[x] << 16 & 0xFF000000;
