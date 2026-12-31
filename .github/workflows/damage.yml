@@ -1,0 +1,55 @@
+name: Damaged files
+
+# Files with random damage go through the library for a long time, other ones in every run. None may end in an exception.
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long each part takes
+        default: '900'
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  damage:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        part: [decoders, photos, photos without vectors]
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+          global-json-file: global.json
+      - run: dotnet build tests/Kadr.Tests -c Release
+      - name: Damage
+        env:
+          PART: ${{ matrix.part }}
+          TIME: ${{ inputs.seconds || '900' }}
+        run: |
+          tests() { KADR_FUZZ="$1" dotnet "tests/Kadr.Tests/bin/Release/$2/Kadr.Tests.dll" -method "Kadr.Tests.$3" -showliveoutput & running+=($!); }
+          running=()
+          case "$PART" in
+            decoders)
+              for format in Jpeg WebP Gif Bmp Avif Tiff; do tests "$TIME $format" net11.0 'DecoderTests.Broken_files*'; done
+              tests "$TIME" net11.0 'ColourTableTests.*roken*' ;;
+            *)
+              [ "$PART" = photos ] || export DOTNET_EnableHWIntrinsic=0
+              for framework in net10.0 net11.0; do for i in 1 2; do tests "$TIME" "$framework" 'WholeWayTests.Broken_photos*'; done; done ;;
+          esac
+          failed=0
+          for one in "${running[@]}"; do wait "$one" || failed=1; done
+          exit $failed

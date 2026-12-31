@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer commit of a pull request makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
@@ -28,14 +33,59 @@ jobs:
         with:
           dotnet-version: 10.0.x
           global-json-file: global.json
-      - run: dotnet build Kadr.slnx -c Release
+      - id: build
+        run: dotnet build Kadr.slnx -c Release
+      # Each of these runs even if the one before it fails.
       - name: Tests on .NET 11
         run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
       - name: Tests on .NET 10
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: dotnet tests/Kadr.Tests/bin/Release/net10.0/Kadr.Tests.dll
       # Older processors take another path through the decoders.
       - name: Tests without AVX2
-        if: runner.arch == 'X64'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.arch == 'X64' }}
         run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
         env:
           DOTNET_EnableAVX2: 0
+
+  # The package as users get it: installed in an empty project on both versions of .NET.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+          global-json-file: global.json
+      - run: dotnet pack src/Kadr -c Release -o package
+      - name: It installs and works
+        run: |
+          version="$(dotnet msbuild src/Kadr -getProperty:Version)"
+          for framework in net10.0 net11.0; do
+            mkdir -p "$RUNNER_TEMP/$framework" && cd "$RUNNER_TEMP/$framework"
+            cat > nuget.config <<X
+          <configuration><packageSources><clear /><add key="here" value="$GITHUB_WORKSPACE/package" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources><packageSourceMapping><packageSource key="here"><package pattern="Kadr" /></packageSource><packageSource key="nuget.org"><package pattern="*" /></packageSource></packageSourceMapping></configuration>
+          X
+            cat > app.csproj <<X
+          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>$framework</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="Kadr" Version="[$version]" /></ItemGroup></Project>
+          X
+            cat > app.cs <<'X'
+          var photo = System.IO.File.ReadAllBytes(args[0]);
+          var result = Kadr.Photo.Process(photo, new Kadr.PhotoRequest { Width = 64 });
+          System.Console.WriteLine($"{System.Environment.Version}: {result}");
+          return result is Kadr.PhotoResult.Done ? 0 : 1;
+          X
+            dotnet run -c Release -- "$GITHUB_WORKSPACE/src/Kadr/icon.png"
+            cd "$GITHUB_WORKSPACE"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: package/
+          if-no-files-found: error
