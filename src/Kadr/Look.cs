@@ -56,7 +56,7 @@ internal sealed class Look(int width, int height)
     private static (long Red, long Green, long Blue, long Seen) Sum(ReadOnlySpan<byte> pixels)
     {
         var (red, green, blue, seen, i) = (0L, 0L, 0L, 0L, 0);
-        if (Vector128.IsHardwareAccelerated)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixels.Length >= 16)
         {
             var (one, reds, greens, blues, alphas) = (Vector128.Create(255u), Vector128<uint>.Zero, Vector128<uint>.Zero, Vector128<uint>.Zero, Vector128<uint>.Zero);
             for (; i + 16 <= pixels.Length; i += 16)

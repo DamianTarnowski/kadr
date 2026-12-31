@@ -140,6 +140,23 @@ public sealed class PixelsTests
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1024 * 1024 * 6);
     }
 
+    [Fact]
+    public void Missing_pages_do_not_allocate_a_picture_or_change_the_result_order()
+    {
+        var pixels = new PhotoPixels(new byte[1024 * 1024], 1024, 1024, PhotoPixelFormat.Gray);
+        var missing = new PhotoRequest { PageIndex = 5 };
+        Photo.Process(pixels, missing);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var rejected = Photo.Process(pixels, missing);
+        long used = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(PhotoRejection.NoSuchPage, Assert.IsType<PhotoResult.Rejected>(rejected).Reason);
+        Assert.InRange(used, 0, 100_000);
+        var items = Photo.ProcessMany(pixels, [missing, new() { Width = 12 }, missing]);
+        Assert.Equal(PhotoRejection.NoSuchPage, Assert.IsType<PhotoResult.Rejected>(items[0]).Reason);
+        Assert.Equal(12, Done(items[1]).Width);
+        Assert.Equal(PhotoFormat.Pixels, Assert.IsType<PhotoResult.Rejected>(items[2]).Source?.Format);
+    }
+
     private static PhotoResult.Done Done(PhotoResult result) => result as PhotoResult.Done ?? throw new Xunit.Sdk.XunitException(result.ToString()!);
 
     private static PhotoResult.Rejected Rejected(PhotoResult result) => Assert.IsType<PhotoResult.Rejected>(result);

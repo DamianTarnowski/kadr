@@ -76,7 +76,7 @@ public sealed class FingerprintTests
         Assert.Equal("f97fa67b900b9c00", done.Fingerprint.ToString());
     }
 
-    [Theory, InlineData(1, 2001), InlineData(7, 768), InlineData(20, 9), InlineData(64, 1024), InlineData(1030, 40), InlineData(16_383, 3)]
+    [Theory, InlineData(1, 2001), InlineData(7, 768), InlineData(20, 9), InlineData(64, 1024), InlineData(1030, 40), InlineData(16_383, 3), InlineData(65_535, 3)]
     public void The_average_colour_is_that_of_all_pixels(int width, int height)
     {
         // Rows of black and white in turns: with only every other one of them the result would be one of the two.

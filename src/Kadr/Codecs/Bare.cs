@@ -6,7 +6,7 @@ namespace Kadr.Codecs;
 /// <summary>
 /// The compressed picture of a file, untouched, in a new file that holds nothing else: no EXIF, no place where the photo was taken, no thumbnail of what has been cut off, nothing
 /// behind the end. Only for a picture that is upright and in sRGB already, because what says otherwise goes too.
-/// <c>Deep</c> is one with 16 bits a sample, more than are looked at here.
+/// For a <c>Deep</c> PNG the decoder checks transparent pixels at their original 16-bit depth.
 /// </summary>
 internal sealed record Bare(byte[] File, PhotoOutput Output, bool Deep = false)
 {

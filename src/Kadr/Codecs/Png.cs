@@ -10,7 +10,11 @@ using System.Runtime.Intrinsics.X86;
 namespace Kadr.Codecs;
 
 /// <summary>Decoded picture: 8-bit RGBA, not premultiplied, rows from the top.</summary>
-internal sealed record Pixels(int Width, int Height, byte[] Rgba);
+internal sealed record Pixels(int Width, int Height, byte[] Rgba)
+{
+    // A fully transparent source sample may have colour even if it rounded to black.
+    public bool Hidden16 { get; init; }
+}
 
 /// <summary>
 /// PNG in managed code without <c>unsafe</c>: a damaged file ends in null, never in memory it should not touch. Colours
@@ -78,6 +82,7 @@ internal static class Png
     private static Pixels? Unpack(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency, Stream packed, HighRange? bright, CancellationToken ct)
     {
         var lookup = Lookup(h, palette, transparency);
+        var hidden16 = false;
         var result = GC.AllocateUninitializedArray<byte>(h.Width * h.Height * 4); // every pixel is written, or null returned
         using var data = new ZLibStream(packed, CompressionMode.Decompress);
         if (h is { Depth: 8, Colour: 6, Interlaced: false } or { Depth: 8, Colour: 2, Interlaced: false } && (h.Colour == 6 || transparency.Length < 6))
@@ -99,7 +104,7 @@ internal static class Png
                 if (data.ReadAtLeast(row, row.Length, throwOnEndOfStream: false) < row.Length) return null; // only as much as the picture needs
                 if (!Unfilter(row[0], row.AsSpan(1), above.AsSpan(1), Math.Max(1, h.BitsPerPixel / 8))) return null;
                 var target = result.AsSpan(line * h.Width * 4, h.Width * 4);
-                if (!Expand(h, row.AsSpan(1), lookup, transparency, target[(x * 4)..], width, stepX * 4)) return null;
+                if (!Expand(h, row.AsSpan(1), lookup, transparency, target[(x * 4)..], width, stepX * 4, ref hidden16)) return null;
                 if (fine.Length > 0)
                 {
                     Fine(row.AsSpan(1), h.BitsPerPixel / 16, fine);
@@ -109,7 +114,7 @@ internal static class Png
             }
         }
         Finish(data);
-        return new(h.Width, h.Height, result);
+        return new(h.Width, h.Height, result) { Hidden16 = hidden16 };
     }
 
     /// <summary>
@@ -234,7 +239,7 @@ internal static class Png
     private static uint Pack(int red, int green, int blue, int alpha) => (uint)(red | green << 8 | blue << 16 | alpha << 24);
 
     [MethodImpl(Lanes.Hot)]
-    private static bool Expand(Header h, ReadOnlySpan<byte> row, uint[]? lookup, ReadOnlySpan<byte> transparency, Span<byte> target, int width, int step)
+    private static bool Expand(Header h, ReadOnlySpan<byte> row, uint[]? lookup, ReadOnlySpan<byte> transparency, Span<byte> target, int width, int step, ref bool hidden16)
     {
         if (lookup is not null)
         {
@@ -260,6 +265,9 @@ internal static class Png
             into[1] = grey ? into[0] : Sample(pixel, 1, wide);
             into[2] = grey ? into[0] : Sample(pixel, 2, wide);
             into[3] = h.Colour is 4 or 6 ? Sample(pixel, channels - 1, wide) : clear && Matches(pixel, transparency, channels, wide) ? (byte)0 : (byte)255;
+            if (wide && into[3] == 0 && !hidden16 &&
+                (clear || (pixel[^2] | pixel[^1]) == 0) && pixel[..(grey ? 2 : 6)].ContainsAnyExcept((byte)0))
+                hidden16 = true;
         }
         return true;
 
