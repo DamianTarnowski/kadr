@@ -299,7 +299,7 @@ Tried and left out:
 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
-- A GIF, BMP, AVIF or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
+- A GIF, BMP, AVIF or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once. What an AVIF hides behind its crop counts as well.
 - The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.6 GB.
 - Code tables of a lossless WebP take at most 64 MB.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.

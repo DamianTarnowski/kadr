@@ -58,13 +58,6 @@ internal sealed class Av1Frame
 
         static int Count(int unit, int size) => Math.Max((size + (unit >> 1)) / unit, 1);
     }
-
-    /// <summary>How many bytes a picture of this size takes while it is read, at most.</summary>
-    public static long Memory(Av1Header header)
-    {
-        long pixels = (header.Columns * 4L + 63) * (header.Rows * 4L + 63);
-        return header.Sequence.Mono ? pixels * 2 : pixels * 2 + (pixels * 4 >> header.Sequence.SubX + header.Sequence.SubY);
-    }
 }
 
 /// <summary>One unit of the last filter: 0 for none, 1 for Wiener with three weights for the columns and three for the rows, 2 for self-guided with the set and two weights.</summary>
