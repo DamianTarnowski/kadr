@@ -914,22 +914,10 @@ internal sealed class Jpeg : Rows
         [MethodImpl(Lanes.Hot)]
         private void Fill()
         {
+            if (More(ref _bits, ref _count)) return;
             var at = Position;
             while (_count <= 56)
             {
-                if (at + 8 <= _data.Length && _made == 0)
-                {
-                    var next = BinaryPrimitives.ReadUInt64BigEndian(_data[at..]);
-                    if (((~next - 0x0101010101010101) & next & 0x8080808080808080) == 0) // none of the eight bytes is 0xFF
-                    {
-                        // Bits that do not count yet are put in again next time, with the same values.
-                        var bytes = 64 - _count >> 3;
-                        _bits |= next >> _count;
-                        _count += bytes * 8;
-                        at += bytes;
-                        break;
-                    }
-                }
                 var value = 0;
                 if (_made == 0 && at < _data.Length && (_data[at] != 0xFF || (at + 1 < _data.Length && _data[at + 1] == 0)))
                 {
@@ -941,6 +929,21 @@ internal sealed class Jpeg : Rows
                 _count += 8;
             }
             Position = at;
+        }
+
+        /// <summary>Fills up at once if none of the next eight bytes is 0xFF, which stands for something else than itself.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool More(ref ulong bits, ref int count)
+        {
+            var at = Position;
+            if (at > _data.Length - 8 || _made != 0) return false;
+            var next = BinaryPrimitives.ReadUInt64BigEndian(_data[at..]);
+            if (((~next - 0x0101010101010101) & next & 0x8080808080808080) != 0) return false;
+            // Bits that do not count yet are put in again next time, with the same values.
+            bits |= next >> count;
+            Position = at + (64 - count >> 3);
+            count += 64 - count & ~7;
+            return true;
         }
 
         /// <summary>One block of a sequential file. Returns the places of all coefficients but the first, joined by "or", or -1 for data that makes no sense.</summary>
@@ -966,7 +969,7 @@ internal sealed class Jpeg : Rows
             var (bits, count, used) = (_bits, _count, 0); // kept in registers; the fields are brought up to date before any call
             for (var k = 1; k < 64; k++)
             {
-                if (count < 32)
+                if (count < Huffman.ShortcutBits + 15 && !More(ref bits, ref count))
                 {
                     (_bits, _count) = (bits, count);
                     Fill();
