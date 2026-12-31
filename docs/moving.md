@@ -1,6 +1,6 @@
 # Moving to Kadr
 
-For applications that resize what their users upload with ImageSharp or SkiaSharp. Kadr is not a drop-in replacement: there is no image object to load, change and save. One call says what should come out.
+For applications that resize what their users upload with ImageSharp, SkiaSharp or Magick.NET. Kadr is not a drop-in replacement: there is no image object to load, change and save. One call says what should come out.
 
 ## From ImageSharp
 
@@ -62,9 +62,39 @@ var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Quality = 80 }
 
 The native packages (`SkiaSharp.NativeAssets.*`) can go when nothing else needs them.
 
+## From Magick.NET
+
+```csharp
+// before
+using var image = new MagickImage(bytes);
+image.AutoOrient();
+image.Resize(480, 480);
+image.Strip();
+image.Quality = 80;
+var small = image.ToByteArray(MagickFormat.WebP);
+
+// after
+var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Height = 480, Quality = 80 });
+```
+
+| Magick.NET | Kadr |
+|---|---|
+| `new MagickImageInfo(bytes)` | `Photo.Inspect` |
+| `AutoOrient`, `Strip` | always done |
+| `TransformColorSpace(ColorProfiles.SRGB)` | always done. `Strip` alone throws the profile away, and the colours of an iPhone photo come out pale |
+| `Resize` or `Thumbnail` | `Width`, `Height` and `PhotoFit.Inside` |
+| `FillArea` and a crop with `Gravity.Center` | `PhotoFit.Cover`, or `Smart` |
+| `Extent` with a colour | `PhotoFit.Pad` and `Background` |
+| `Composite` of a logo | `PhotoRequest.Overlay` |
+| `MagickFormat.Avif` | `PhotoOutput.Avif` |
+| `MagickImageCollection` and `Coalesce` | `PhotoRequest.KeepAnimation` |
+| `ResourceLimits`, for the whole process | `PhotoLimits`, for every call |
+| `MagickException`, and `Warning` for a file that is cut short | `PhotoResult.Rejected`, for both |
+| HEIC, PDF, PSD, SVG, raw photos | – |
+
 ## What will be different
 
-- **Nothing is enlarged.** `ResizeMode.Max` enlarges a small photo to the requested size, and `SKBitmap.Resize` does so too. Here it keeps its size, except that `PhotoFit.Pad` puts it in a frame of the requested one. A page that relied on exact dimensions needs CSS for them.
+- **Nothing is enlarged.** `ResizeMode.Max` enlarges a small photo to the requested size, and `SKBitmap.Resize` and `MagickImage.Resize` do so too. Here it keeps its size, except that `PhotoFit.Pad` puts it in a frame of the requested one. A page that relied on exact dimensions needs CSS for them.
 - **A bad file is not an exception.** A `catch` around the old call has to become a look at the result. The compiler does not remind you.
 - **Fewer files get in.** 30 MB, 64 million pixels and the formats in the table of the README. Set `PhotoLimits` when that is too little, or too much. `Rejected.Source` tells how large a photo that was refused is.
 - **An animation becomes its first frame**, unless `KeepAnimation` is set. ImageSharp keeps all frames by itself, SkiaSharp the first one.
