@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Kadr;
 using Kadr.Codecs;
 using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.Formats;
 using SixLabors.ImageSharp.Formats.Png;
 using SixLabors.ImageSharp.Formats.Webp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -213,7 +214,8 @@ static void SkiaInSrgb(byte[] file)
 }
 static void Thumbnail(byte[] file, int side, SixLabors.ImageSharp.Formats.IImageEncoder encoder)
 {
-    using var image = Image.Load<Rgba32>(file);
+    // With the size it needs the library reads a JPEG small, which is a good deal faster.
+    using var image = Image.Load<Rgba32>(new DecoderOptions { TargetSize = new(side, side), Sampler = KnownResamplers.Bicubic }, file);
     image.Mutate(x => x.AutoOrient().Resize(new ResizeOptions { Mode = ResizeMode.Max, Size = new(side, side) }));
     using var to = new MemoryStream();
     image.Save(to, encoder);
@@ -225,9 +227,9 @@ void Row(string name, Action? kadr, Action? imageSharp, Action? skia)
 }
 double Best(Action run)
 {
-    // As many runs as it takes .NET to compile the code for good, for all three alike.
-    var (best, started) = (double.MaxValue, Stopwatch.GetTimestamp());
-    for (var i = 0; i < 60 && (i < 12 || Stopwatch.GetElapsedTime(started).TotalSeconds < 2); i++)
+    // .NET compiles a method for good after thirty calls, and some are called once for a photo. With fewer runs the libraries in C# look slower than they are.
+    var best = double.MaxValue;
+    for (var i = 0; i < 60; i++)
     {
         var from = Now();
         run();

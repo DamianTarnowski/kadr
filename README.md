@@ -63,7 +63,7 @@ Drawing, text and filters are out of scope.
 
 An animated GIF or WebP gives its first frame, or with `KeepAnimation` an animated WebP: smaller, cropped, padded or with a logo, as a photo would be. `PhotoLimits` has limits for the number of frames and for the pixels in all of them. An animated PNG or AVIF gives the still picture it carries for programs that do not animate.
 
-Coming from ImageSharp or SkiaSharp? [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md) shows what becomes what, and what will be different.
+Coming from ImageSharp, SkiaSharp or Magick.NET? [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md) shows what becomes what, and what will be different.
 
 ## Measured
 
@@ -81,7 +81,7 @@ Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The Xeon 
 
 At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). At equal quality our JPEG files are 6% smaller than those of Skia (libjpeg-turbo), on the same photos. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
 
-It is not first everywhere: Skia, which is native code, reads JPEG and lossy WebP faster on ARM. All the numbers, for better and for worse, are listed in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
+It is not first everywhere: Skia, which is native code, reads JPEG and lossy WebP faster on ARM. All the numbers, for better and for worse, are listed in [docs/speed.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/speed.md).
 
 ## Formats
 
