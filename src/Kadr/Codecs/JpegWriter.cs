@@ -8,8 +8,8 @@ using System.Runtime.Intrinsics.X86;
 namespace Kadr.Codecs;
 
 /// <summary>
-/// Baseline JPEG written from ITU-T T.81. Colours are converted, halved and transformed as floating point and rounded only once, at
-/// quantisation. The Huffman tables are fitted to each photo, which needs two passes over the coefficients but makes the file smaller for free.
+/// Baseline JPEG written from ITU-T T.81. Colours are converted, halved and transformed as floating point and rounded only once, before
+/// quantisation, where whole numbers take over. The Huffman tables are fitted to each photo, which needs two passes over the coefficients but makes the file smaller for free.
 /// In a very large photo they are fitted to its first millions of symbols, so that the rest does not have to wait in memory.
 /// </summary>
 internal static class JpegWriter
@@ -42,8 +42,9 @@ internal static class JpegWriter
         var times = fullChroma ? 1 : 2; // how many luma samples share one of chroma, in each direction
         var unit = 8 * times;
         var (wide, high) = ((width + unit - 1) / unit, (height + unit - 1) / unit);
-        var tables = new[] { Scale(Luma, quality), Scale(Chroma, quality) };
-        Component[] components = [new(tables[0], 0), new(tables[1], 1), new(tables[1], 1)];
+        var percent = Percent(quality);
+        var tables = new[] { Scale(Luma, percent), Scale(Chroma, percent) };
+        Component[] components = [new(tables[0], 0, percent), new(tables[1], 1, percent), new(tables[1], 1, percent)];
 
         var file = new Output(Math.Min(width * height / 8 + 2048, 1 << 20));
         file.Bytes([0xFF, 0xD8, 0xFF, 0xE0, 0, 16, .. "JFIF\0"u8, 1, 1, 0, 0, 1, 0, 1, 0, 0]);
@@ -60,6 +61,7 @@ internal static class JpegWriter
         float[][] halves = fullChroma ? [samples[1], samples[2]] : [new float[stride / 2 * 8], new float[stride / 2 * 8]];
         var line = new byte[width * 4];
         var symbols = new Symbols();
+        symbols.Learn();
         int[]? words = null;
         for (var row = 0; row < high; row++)
         {
@@ -76,12 +78,13 @@ internal static class JpegWriter
                 for (var i = 0; i < times * times; i++) components[0].Block(samples[0].AsSpan(i / times * 8 * stride + (x * times + i % times) * 8), stride, symbols);
                 for (var c = 0; c < 2; c++) components[c + 1].Block(halves[c].AsSpan(x * 8), stride / times, symbols);
             }
+            if (BitOperations.IsPow2(row + 1)) symbols.Learn(); // always after the same rows, whenever the codes are fixed
             if (row < high - 1 && symbols.Length < mostWaiting) continue;
             if (words is null)
             {
-                if (row < high - 1) symbols.ExpectAll();
+                var counts = row < high - 1 ? symbols.ExpectAll() : symbols.Counts;
                 words = new int[4 * 256];
-                for (var i = 0; i < 4; i++) WriteCode(symbols.Counts.AsSpan(i * 256, 256), words.AsSpan(i * 256, 256), file, (i & 1) << 4 | i >> 1);
+                for (var i = 0; i < 4; i++) WriteCode(counts.AsSpan(i * 256, 256), words.AsSpan(i * 256, 256), file, (i & 1) << 4 | i >> 1);
                 file.Bytes([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]);
             }
             symbols.Write(words, file);
@@ -94,12 +97,12 @@ internal static class JpegWriter
     /// <summary>By how much a quality multiplies the steps of the example tables.</summary>
     public static int Percent(int quality) => quality < 50 ? 5000 / Math.Max(quality, 1) : 200 - 2 * quality;
 
+    /// <summary>Steps are 5% finer than the quality says elsewhere. That gives back what choosing coefficients takes, so a quality still means the same SSIM.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static byte[] Scale(ReadOnlySpan<byte> table, int quality)
+    private static byte[] Scale(ReadOnlySpan<byte> table, int percent)
     {
-        var percent = Percent(quality);
         var scaled = new byte[64];
-        for (var i = 0; i < 64; i++) scaled[i] = (byte)Math.Clamp((table[i] * percent + 50) / 100, 1, 255);
+        for (var i = 0; i < 64; i++) scaled[i] = (byte)Math.Clamp((table[i] * percent * 95 + 5000) / 10_000, 1, 255);
         return scaled;
     }
 
@@ -150,50 +153,166 @@ internal static class JpegWriter
         }
     }
 
-    /// <summary>Luma, blue or red: turns its blocks into symbols.</summary>
-    private sealed class Component(byte[] table, int kind)
+    /// <summary>
+    /// Luma, blue or red: turns its blocks into symbols. A coefficient is not simply rounded. It may become smaller or zero when that saves more bits than the
+    /// error is worth. How much a bit may cost was found by measuring: files of the same SSIM and the same PSNR became smallest.
+    /// </summary>
+    private sealed class Component(byte[] table, int kind, int percent)
     {
+        private const int Fraction = 32; // parts of a step in which coefficients are kept until they are chosen
         private readonly float[] _factors = Factors(table);
-        private readonly short[] _plain = new short[64];
+        private readonly short[] _plain = new short[64], _steps = Steps(table), _limits = Limits(table);
+        private readonly int[] _weights = Weights(table);
+        private readonly short[] _values = new short[64]; // chosen, by their place in the zigzag
+        private readonly int[] _at = new int[64], _links = new int[64], _costs = new int[64];
+        // The price of a sixteenth of a bit, where an error of one step counts 16,384. Quality 100 asks for the closest file there is, whatever it takes.
+        private readonly int _price = percent == 0 ? 0 : (kind == 0 ? 8000 : 5000) / (50 + percent);
         private int _previous;
 
         [MethodImpl(Lanes.Hot)]
         private static float[] Factors(byte[] table)
         {
             var factors = new float[64];
-            for (var k = 0; k < 64; k++) factors[Array.IndexOf(Places, (byte)k)] = 1f / table[Jpeg.ZigZag[k]];
+            for (var k = 0; k < 64; k++) factors[Origins[k]] = (float)Fraction / table[Jpeg.ZigZag[k]];
             return factors;
+        }
+
+        /// <summary>In the order the transform leaves them, and without the average.</summary>
+        [MethodImpl(Lanes.Hot)]
+        private static short[] Steps(byte[] table)
+        {
+            var steps = new short[64];
+            for (var k = 1; k < 64; k++) steps[Origins[k]] = table[Jpeg.ZigZag[k]];
+            return steps;
+        }
+
+        /// <summary>The largest values that can be multiplied by the steps in 16 bits. A block with larger ones is as busy as can be anyway.</summary>
+        [MethodImpl(Lanes.Hot)]
+        private static short[] Limits(byte[] table)
+        {
+            var limits = new short[64];
+            for (var k = 0; k < 64; k++) limits[Origins[k]] = (short)(short.MaxValue / table[Jpeg.ZigZag[k]]);
+            return limits;
+        }
+
+        /// <summary>
+        /// What an error counts, by the place in the zigzag: 16 for the lowest frequencies on average. Counted in steps, an error of a coarse step weighs more, but less
+        /// than its square would say, because the table is coarse where the eye sees less.
+        /// </summary>
+        [MethodImpl(Lanes.Hot)]
+        private static int[] Weights(byte[] table)
+        {
+            var (weights, sum) = (new int[64], 0);
+            for (var k = 1; k < 10; k++) sum += table[Jpeg.ZigZag[k]];
+            for (var k = 0; k < 64; k++) weights[k] = table[Jpeg.ZigZag[k]] * 9 * 16 / sum;
+            return weights;
         }
 
         [MethodImpl(Lanes.Hot)]
         public void Block(ReadOnlySpan<float> samples, int stride, Symbols symbols)
         {
             Transform(samples, stride, _factors, _plain);
-            ReadOnlySpan<short> plain = _plain;
+            ReadOnlySpan<short> plain = _plain, steps = _steps, limits = _limits;
             ReadOnlySpan<byte> places = Places, origins = Origins;
             ulong used = 0; // most coefficients are zero, so only the others are looked at, in the order of the zigzag
+            var energy = Vector128<int>.Zero; // squares of all coefficients but the average, in 1/65,536
+            var half = Vector128.Create((short)(Fraction / 2 - 1));
             for (var row = 0; row < 64; row += 16)
             {
-                var empty = Vector128.Narrow(Vector128.Equals(Vector128.Create(plain.Slice(row, 8)), Vector128<short>.Zero), Vector128.Equals(Vector128.Create(plain.Slice(row + 8, 8)), Vector128<short>.Zero));
-                for (var rest = ~empty.ExtractMostSignificantBits() & 0xFFFF; rest != 0; rest &= rest - 1) used |= 1ul << places[row + BitOperations.TrailingZeroCount(rest)];
+                var (a, b) = (Vector128.Abs(Vector128.Create(plain.Slice(row, 8))), Vector128.Abs(Vector128.Create(plain.Slice(row + 8, 8))));
+                for (var rest = Vector128.Narrow(Vector128.GreaterThan(a, half), Vector128.GreaterThan(b, half)).ExtractMostSignificantBits(); rest != 0; rest &= rest - 1) used |= 1ul << places[row + BitOperations.TrailingZeroCount(rest)];
+                a = Vector128.Min(a, Vector128.Create(limits.Slice(row, 8))) * Vector128.Create(steps.Slice(row, 8));
+                b = Vector128.Min(b, Vector128.Create(limits.Slice(row + 8, 8))) * Vector128.Create(steps.Slice(row + 8, 8));
+                energy += (Lanes.SumPairs(a, a) >>> 6) + (Lanes.SumPairs(b, b) >>> 6);
             }
 
             var list = symbols.Room(65);
             var counts = symbols.Counts.AsSpan(kind * 512, 512);
             var length = 0;
-            list[length++] = Symbols.Item(counts, 0, plain[0] - _previous) + First;
-            _previous = plain[0];
+            var average = plain[0] + Fraction / 2 >> 5;
+            list[length++] = Symbols.Item(counts, 0, average - _previous) + First;
+            _previous = average;
             var last = 0;
-            for (used &= ~1ul; used != 0; used &= used - 1)
+            used &= ~1ul;
+            if (used != 0)
             {
-                var k = BitOperations.TrailingZeroCount(used);
-                var zeros = k - last - 1;
-                for (; zeros > 15; zeros -= 16) list[length++] = Symbols.Item(counts, 256 + 0xF0, 0) + First;
-                list[length++] = Symbols.Item(counts, 256 + (zeros << 4), plain[origins[k]]) + First;
-                last = k;
+                // In a busy block of luma an error is seen less, so there a bit may cost up to five times as much.
+                var price = kind > 0 ? _price : _price * (int)Math.Min(256 + ((uint)Vector128.Sum(energy) >> 10), 5 * 256) >> 8;
+                ReadOnlySpan<short> values = _values;
+                for (var kept = Choose(plain, used, price, symbols.Lengths.AsSpan(kind * 256, 256)); kept != 0; kept &= kept - 1)
+                {
+                    var k = BitOperations.TrailingZeroCount(kept);
+                    var zeros = k - last - 1;
+                    for (; zeros > 15; zeros -= 16) list[length++] = Symbols.Item(counts, 256 + 0xF0, 0) + First;
+                    list[length++] = Symbols.Item(counts, 256 + (zeros << 4), values[k]) + First;
+                    last = k;
+                }
             }
             if (last < 63) list[length++] = Symbols.Item(counts, 256, 0) + First;
             symbols.Took(length);
+        }
+
+        /// <summary>
+        /// Finds the cheapest way through the coefficients that do not round to zero, where cost is the error plus the bits at the given price. The way to each of them
+        /// comes from the best of those before it, with all between them dropped. The result is a bit for each one that is kept.
+        /// </summary>
+        [MethodImpl(Lanes.Hot)]
+        private ulong Choose(ReadOnlySpan<short> plain, ulong used, int price, ReadOnlySpan<int> lengths)
+        {
+            ReadOnlySpan<byte> origins = Origins;
+            ReadOnlySpan<int> weights = _weights;
+            Span<short> values = _values;
+            Span<int> at = _at, links = _links, costs = _costs; // costs are less by what dropping everything so far would cost
+            (at[0], costs[0]) = (0, 0);
+            var (count, first) = (1, 0); // before the first one the way is settled, because it has to be kept
+            var most = price * 16 * 12; // the error above which one is always kept: hardly any takes more than twelve bits
+            var skip = lengths[0xF0] * price;
+            for (; used != 0; used &= used - 1, count++)
+            {
+                var k = BitOperations.TrailingZeroCount(used);
+                int size = plain[origins[k]], sign = size >> 31, weight = weights[k];
+                size = (size ^ sign) - sign;
+                var value = size + Fraction / 2 >> 5;
+                var rest = size - value * Fraction;
+                var dropped = Math.Min(size, 255) * Math.Min(size, 255) * weight; // enough to be kept in any case
+                var smaller = value > 1 && (value & value - 1) == 0; // one less is worth a try only where it takes a bit less.
+                at[count] = k;
+                if (dropped > most && !smaller && first == count - 1) // nothing to choose
+                {
+                    values[k] = (short)((value ^ sign) - sign);
+                    (links[count], costs[count], first) = (first, 0, count);
+                    continue;
+                }
+                var error = rest * rest * weight;
+                var more = (rest + Fraction) * (rest + Fraction) * weight - error;
+                var bits = 32 - BitOperations.LeadingZeroCount((uint)value);
+                var (least, link, less) = (int.MaxValue, first, 0);
+                for (var i = count - 1; i >= first; i--)
+                {
+                    var zeros = k - at[i] - 1;
+                    var way = costs[i] + (zeros >> 4) * skip;
+                    var symbol = (zeros & 15) << 4 | bits;
+                    var cost = way + lengths[symbol] * price;
+                    if (cost < least) (least, link, less) = (cost, i, 0);
+                    if (!smaller) continue;
+                    cost = way + lengths[symbol - 1] * price + more;
+                    if (cost < least) (least, link, less) = (cost, i, 1);
+                }
+                value -= less;
+                values[k] = (short)((value ^ sign) - sign);
+                links[count] = link;
+                if (dropped > most) (first, costs[count]) = (count, 0);
+                else costs[count] = least + error - dropped;
+            }
+            var (last, total) = (first, int.MaxValue);
+            for (var i = first; i < count; i++)
+            {
+                var cost = costs[i] + (at[i] < 63 ? lengths[0] * price : 0);
+                if (cost < total) (total, last) = (cost, i);
+            }
+            var kept = 0ul;
+            for (; last != 0; last = links[last]) kept |= 1ul << at[last];
+            return kept;
         }
 
         /// <summary>What sets the symbols of this component apart in the list.</summary>
@@ -214,22 +333,52 @@ internal static class JpegWriter
         /// <summary>How often each symbol is used: 256 places for every code.</summary>
         public int[] Counts { get; } = new int[4 * 256];
 
+        /// <summary>About how many sixteenths of a bit each symbol of AC takes, together with the value after it.</summary>
+        public int[] Lengths { get; } = new int[2 * 256];
+
         /// <summary>Makes room for a row. There are never more than <paramref name="most"/> symbols before it.</summary>
         public void Reserve(int more, int most)
         {
             if (_list.Length - _length < more) Array.Resize(ref _list, Math.Max((int)Math.Min(_list.Length * 2L, (long)most + more), _length + more));
         }
 
-        /// <summary>Makes room in the codes for symbols that have not come up yet.</summary>
+        /// <summary>Finds the lengths from what came up so far, and in the beginning from a guess: each zero skipped and each bit of the value halve the chance.</summary>
         [MethodImpl(Lanes.Hot)]
-        public void ExpectAll()
+        public void Learn()
         {
+            for (var chroma = 0; chroma < 512; chroma += 256)
+            {
+                var counts = Counts.AsSpan(chroma * 2 + 256, 256);
+                var total = 256L;
+                foreach (var count in counts) total += count;
+                for (var symbol = 0; symbol < 256; symbol++)
+                {
+                    var (zeros, size) = (symbol >> 4, symbol & 15);
+                    var guess = symbol == 0 ? 3 : symbol == 0xF0 ? 10 : Math.Min(1 + zeros + zeros / 8 + size, 16);
+                    Lengths[chroma + symbol] = Math.Clamp(Log(total << 8) - Log(((long)counts[symbol] << 8) + (65536 >> guess)), 16, 256) + size * 16;
+                }
+            }
+
+            // Sixteen times the logarithm to base two, straight between its whole values.
+            static int Log(long value)
+            {
+                var whole = BitOperations.Log2((ulong)value);
+                return whole * 16 + (int)(((ulong)value << 63 - whole) >> 59 & 15);
+            }
+        }
+
+        /// <summary>The counts with room for symbols that have not come up yet.</summary>
+        [MethodImpl(Lanes.Hot)]
+        public int[] ExpectAll()
+        {
+            var counts = (int[])Counts.Clone();
             for (var chroma = 0; chroma < 1024; chroma += 512)
             {
-                for (var size = 0; size <= 11; size++) Counts[chroma + size]++;
-                foreach (var zeros in (ReadOnlySpan<int>)[0, 15]) Counts[chroma + 256 + zeros * 16]++;
-                for (var symbol = 0; symbol < 256; symbol++) if ((symbol & 15) is >= 1 and <= 10) Counts[chroma + 256 + symbol]++;
+                for (var size = 0; size <= 11; size++) counts[chroma + size]++;
+                foreach (var zeros in (ReadOnlySpan<int>)[0, 15]) counts[chroma + 256 + zeros * 16]++;
+                for (var symbol = 0; symbol < 256; symbol++) if ((symbol & 15) is >= 1 and <= 10) counts[chroma + 256 + symbol]++;
             }
+            return counts;
         }
 
         /// <summary>Where the next symbols go. <see cref="Reserve"/> has made sure that there is room for a whole row.</summary>
@@ -351,11 +500,11 @@ internal static class JpegWriter
 
         static Vector128<float> Column(ReadOnlySpan<float> waves, int x) => Vector128.Create(waves[x], waves[4 + x], waves[8 + x], waves[12 + x]);
 
-        // To the nearest, and never outside what a baseline file can hold.
+        // To the nearest part of a step, and never outside what a baseline file can hold.
         static Vector128<int> Round(Vector128<float> values, Vector128<float> half)
         {
             var away = values + (values & Vector128.Create(-0f) | half);
-            return Vector128.Min(Vector128.Max(Vector128.ConvertToInt32(away), Vector128.Create(-1023)), Vector128.Create(1023));
+            return Vector128.Min(Vector128.Max(Vector128.ConvertToInt32(away), Vector128.Create(-1023 * 32)), Vector128.Create(1023 * 32));
         }
     }
 
@@ -385,8 +534,8 @@ internal static class JpegWriter
             var right = Vector128.Shuffle(Vector128.Create((ReadOnlySpan<float>)middle.Slice(v + 4, 4)), Vector128.Create(3, 2, 1, 0));
             var sides = Vector256.Create(left + right, left - right);
             var values = (Avx.Permute(sides, 0b00_00_00_00) * b0 + Avx.Permute(sides, 0b01_01_01_01) * b1 + Avx.Permute(sides, 0b10_10_10_10) * b2 + Avx.Permute(sides, 0b11_11_11_11) * b3) * Vector256.Create(factors.Slice(v, 8));
-            // To the nearest, and never outside what a baseline file can hold.
-            values = Avx.Min(Avx.Max(values + (values & Vector256.Create(-0f) | Vector256.Create(0.5f)), Vector256.Create(-1023f)), Vector256.Create(1023f));
+            // To the nearest part of a step, and never outside what a baseline file can hold.
+            values = Avx.Min(Avx.Max(values + (values & Vector256.Create(-0f) | Vector256.Create(0.5f)), Vector256.Create(-1023f * 32)), Vector256.Create(1023f * 32));
             var whole = Avx.ConvertToVector256Int32WithTruncation(values);
             Vector128.Narrow(whole.GetLower(), whole.GetUpper()).CopyTo(into[v..]);
         }
