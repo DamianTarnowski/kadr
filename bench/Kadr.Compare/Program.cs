@@ -31,7 +31,7 @@ foreach (var name in names) if (Start(["child", "start", name], 120) is { Error:
 names = [.. names.Where(n => !broken.ContainsKey(n))];
 
 var machine = $"{Machine()}, {Environment.ProcessorCount} threads available, {RuntimeInformation.OSDescription.Trim()}, {RuntimeInformation.FrameworkDescription}, {DateTime.UtcNow:yyyy-MM-dd}";
-Write("machine", $"{machine}\n\n{Versions()}{string.Concat(broken.Select(b => $"\n{b.Key} does not run here: {b.Value}\n"))}");
+Write("machine", $"{machine}\n\n{Versions()}{string.Concat(broken.Select(b => $"\n{b.Key} does not run here: {b.Value[..Math.Min(b.Value.Length, 160)]}\n"))}");
 
 if (chosen.Any(c => c != "published"))
 {

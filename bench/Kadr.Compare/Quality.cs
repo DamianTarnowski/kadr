@@ -87,7 +87,19 @@ public static class Quality
             }
             text.Append('\n');
         }
+        // SSIM does not see colours, so a file that keeps more of them only looks larger in the table.
+        foreach (var quality in new[] { 80, 90, 94 })
+            text.Append($"Colours in a JPEG at quality {quality}: {string.Join(", ", names.Select(n => $"{n} {Colours(makers.Single(m => m.Name == n).Create().Make(photos[0], 0, Format.Jpeg, quality))}"))}\n\n");
         return text.ToString();
+    }
+
+    // How many samples of luma there are for one of colour, from the header of the frame.
+    private static string Colours(byte[] jpeg)
+    {
+        for (var at = 2; at + 12 < jpeg.Length; at += 2 + (jpeg[at + 2] << 8 | jpeg[at + 3]))
+            if (jpeg[at + 1] is >= 0xC0 and <= 0xC2)
+                return (jpeg[at + 11], jpeg[at + 14]) switch { (0x22, 0x11) => "4:2:0", (0x21, 0x11) => "4:2:2", (0x11, 0x11) => "4:4:4", var (luma, colour) => $"{luma:X2}/{colour:X2}" };
+        return "?";
     }
 
     // On the line through the two nearest points; beyond the ends, on the line through the last two.
