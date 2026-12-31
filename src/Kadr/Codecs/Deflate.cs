@@ -19,6 +19,7 @@ internal sealed class Deflate
     private const int Nests = 13; // as a power of two
     private const int Usual = 2, Deep = 64; // how many places are looked at, in a photo and where nearly everything repeats
     private const int Enough = 16; // a repeat this long does not wait for a better one
+    private const int Lonely = 64; // after so many bytes without a repeat it does not pay to look further
     private const int Ends = 32; // bytes at both ends of a long repeat that can be found later on
     private const int Weighed = 64; // bytes of a repeat whose price is added up; the rest counts as cheap
 
@@ -138,7 +139,7 @@ internal sealed class Deflate
                     if (summed < at) sums[(summed = at) - start] = 0;
                     for (; summed < at + 8; summed++) sums[summed - start + 1] = sums[summed - start] + prices[room[summed]];
                     var eight = (int)(sums[at + 8 - start] - sums[at - start]) - head;
-                    for (var left = most; back - 1 < Window && back <= at && left > 0; left--)
+                    for (var left = at - literals > Lonely ? Math.Min(most, Usual) : most; back - 1 < Window && back <= at && left > 0; left--)
                     {
                         var other = at - (int)back;
                         var different = BinaryPrimitives.ReadUInt64LittleEndian(room[other..]) ^ many;
@@ -215,7 +216,7 @@ internal sealed class Deflate
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static uint Note(ref Vector128<uint> nest, uint tag, Span<ushort> before, uint place)
     {
-        var (known, entry) = (nest, Vector128.Create(tag & 0xFFFF0000 | place & 0xFFFF));
+        var (known, entry) = (nest, Vector128.Create(tag & 0xFFFF0000 | 0x10000 | place & 0xFFFF)); // a tag of zero is an empty place
         var alike = Vector128.Equals(known >>> 16, entry >>> 16);
         var back = 0u;
         if (alike == Vector128<uint>.Zero) nest = Vector128.ConditionalSelect(Vector128.Create(uint.MaxValue, 0, 0, 0), entry, Vector128.Shuffle(known, Vector128.Create(0u, 0, 1, 2)));
