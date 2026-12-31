@@ -8,7 +8,7 @@ namespace Kadr.Codecs;
 internal sealed partial class Av1Writer
 {
     internal static float ChoiceWorth = 1f;
-    internal static int Filtered = 3, CdefSet = 0;
+    internal static int Filtered = 1, CdefSet = 0;
 
     private void Finish(CancellationToken ct)
     {

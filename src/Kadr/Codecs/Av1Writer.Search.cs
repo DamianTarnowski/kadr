@@ -28,6 +28,8 @@ internal sealed partial class Av1Writer
         public int Way;
         public readonly Node[] Parts;
         public readonly Kept Around = new();
+        /// <summary>How well each mode looked for the whole. Halves only look at those that were not much worse than the best.</summary>
+        public readonly float[] Looks = new float[13];
         private readonly Block?[] _blocks = new Block?[9];
 
         public Node(int log)
@@ -93,8 +95,8 @@ internal sealed partial class Av1Writer
 
     // Limits of the search, found by trying.
     internal static int LightTries = 4, ColourTries = 2, ColourWays = 0xFFFF;
-    internal static float StopError = 1.0f, SplitBits = 0f, FilterGate = 99f, TurnGate = 99f, RectMargin = 1f, BigMargin = 99f, GuessMargin = 1f, KindMargin = 1f, Doubt = 9f, SplitMargin = 0f;
-    internal static int RectTries = 4, KindTries = 2, Deep = 2, DeepKinds = 1, LastKinds = 1;
+    internal static float StopError = 1.0f, SplitBits = 6f, FilterGate = 0.1f, TurnGate = 0.1f, HalfGate = 0.1f, RectMargin = 0.05f, BigMargin = 0f, GuessMargin = 1f, KindMargin = 1f, Doubt = 9f, SplitMargin = 0f;
+    internal static int RectTries = 4, KindTries = 2, Deep = 2, DeepKinds = 0, LastKinds = 1;
 
     // ---- Division. Errors are counted here in what a bit is worth where they are, as the steps differ from block to block. ----
 
@@ -111,12 +113,16 @@ internal sealed partial class Av1Writer
         var (best, last, clean) = (limit, -1, true);
         node.Way = -1;
 
+        var looked = false;
         var (whole, divided) = (float.PositiveInfinity, float.PositiveInfinity);
         if (prices[0] < best && !(log >= 3 && down && across && TooBusy(row, column, 2 * half)))
         {
             var block = node.Block(0);
             Begin(0);
+            _looks = node.Looks;
             var cost = prices[0] + Try(block, row, column, T.Parts[log - 1], best - prices[0]);
+            _looks = null;
+            looked = true;
             Take(0, cost);
             whole = cost;
             // When nothing is left to say, smaller blocks would not say it better.
@@ -140,9 +146,11 @@ internal sealed partial class Av1Writer
             if (!(prices[way] < best) || divided < whole * (1 - RectMargin) || whole < divided * (1 - SplitMargin) && SplitMargin > 0) continue;
             Begin(way);
             var (size, first) = (T.Parts[way * 5 + log - 1], way * 2 - 1);
+            _hints = looked ? node.Looks : null;
             var cost = prices[way] + Try(node.Block(first), row, column, size, best - prices[way]);
             var (y, x) = way == 1 ? (row + half, column) : (row, column + half);
             if (cost < best && y < _rows && x < _columns) cost += Try(node.Block(first + 1), y, x, size, best - cost);
+            _hints = null;
             Take(way, cost);
         }
         if (node.Way < 0) return float.PositiveInfinity;
@@ -388,7 +396,18 @@ internal sealed partial class Av1Writer
         const int Most = 13 + 5 + 8;
         Span<(float Cost, int Mode, int Angle, int Filter)> found = stackalloc (float, int, int, int)[Most];
         var count = 0;
-        for (var mode = 0; mode <= Paeth; mode++) Look(source, found, mode, 0, -1);
+        var most = float.PositiveInfinity;
+        if (_hints is not null)
+        {
+            foreach (var one in _hints) most = Math.Min(most, one);
+            most *= 1 + HalfGate;
+        }
+        for (var mode = 0; mode <= Paeth; mode++)
+        {
+            if (mode == 0 || _hints is null || _hints[mode] <= most) Look(source, found, mode, 0, -1);
+            else found[count++] = (float.PositiveInfinity, mode, 0, -1);
+        }
+        if (_looks is not null) for (var mode = 0; mode <= Paeth; mode++) _looks[mode] = found[mode].Cost;
         var lead = float.PositiveInfinity;
         foreach (var one in found[..count]) lead = Math.Min(lead, one.Cost);
         if (mayTurn)
@@ -429,8 +448,8 @@ internal sealed partial class Av1Writer
                 if (cost < result) result = Take(block, cost);
             }
             var kinds = DeepKinds > 0 ? AllKinds : 1 | 1 << T.ModeTx[block.Mode] | 1 << block.Kinds[0];
-            var most = block.Ends[0] > 0 ? Deep : 0;
-            for (var depth = 0; depth < most && tx != T.Tx4; depth++)
+            var deepest = block.Ends[0] > 0 ? Deep : 0;
+            for (var depth = 0; depth < deepest && tx != T.Tx4; depth++)
             {
                 tx = T.SmallerTx[tx];
                 var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, kinds);
@@ -471,6 +490,7 @@ internal sealed partial class Av1Writer
 
     internal static int AllKinds = 0xFFFF;
     private readonly float[] _ratios = Enumerable.Repeat(1f, 19).ToArray();
+    private float[]? _looks, _hints;
     private int _turned, _tryNone, _tryNoneNow;
 
     /// <summary>Works out the brightness of the block in one way, into <see cref="_try"/>. Only with several transforms are the pixels in the frame afterwards.</summary>

@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using T = Kadr.Codecs.Av1Tables;
 
 namespace Kadr.Codecs;
@@ -276,7 +277,16 @@ internal ref partial struct Av1Tile
         before[..2].Fill(before[2]);
         before[(count + 2)..].Fill(before[count + 1]);
         var (far, near, middle) = strength switch { 1 => (0, 4, 8), 2 => (0, 5, 6), _ => (2, 4, 4) };
-        for (var i = 1; i < count; i++)
+        var i = 1;
+        for (; i <= count - 8; i += 8)
+        {
+            // Even at 12 bits sixteen times a pixel stays below 65 536.
+            var ends = Vector128.Create<ushort>(before.Slice(i, 8)) + Vector128.Create<ushort>(before.Slice(i + 4, 8));
+            var sides = Vector128.Create<ushort>(before.Slice(i + 1, 8)) + Vector128.Create<ushort>(before.Slice(i + 3, 8));
+            var all = ends * (ushort)far + sides * (ushort)near + Vector128.Create<ushort>(before.Slice(i + 2, 8)) * (ushort)middle;
+            (all + Vector128.Create((ushort)8) >> 4).CopyTo(edge[(Edge - 1 + i)..]);
+        }
+        for (; i < count; i++)
             edge[Edge - 1 + i] = (ushort)((before[i] + before[i + 4]) * far + (before[i + 1] + before[i + 3]) * near + before[i + 2] * middle + 8 >> 4);
     }
 
