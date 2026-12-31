@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using Kadr.Codecs;
-using SkiaSharp;
 using Xunit;
 
 namespace Kadr.Tests;
@@ -182,8 +181,7 @@ public sealed class TiffTests
     [Fact]
     public void Colours_are_converted_and_the_page_is_turned()
     {
-        using var space = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Srgb, SKColorSpaceXyz.DisplayP3);
-        var sample = Sample("RGB") with { Profile = space.ToProfile().ToArray() };
+        var sample = Sample("RGB") with { Profile = ColourTableTests.Profile("mft1", "RGB ", "Lab ") };
         var expected = Decode(TiffSample.Write(sample))!;
         var colour = Colour.OfProfile(sample.Profile)!;
         Assert.NotSame(Colour.Unknown, colour);
@@ -237,7 +235,7 @@ public sealed class TiffTests
         Assert.Equal(PhotoRejection.NoSuchPage, Refused(file, page: int.MaxValue).Reason);
         foreach (var format in new[] { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.Gif }) Assert.Equal(PhotoRejection.NoSuchPage, Refused(Kadr.Tests.Samples.File(format), page: 1).Reason);
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same with { PageIndex = -1 }, Limits));
-        Assert.ThrowsAny<ArgumentException>(() => Photo.FindPage(file, -1, Limits));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.FindPage(file, Limits, -1));
     }
 
     [Fact]
@@ -266,10 +264,10 @@ public sealed class TiffTests
         var file = TiffSample.Write(Sample("grey"), table);
         var expected = Photo.FindPage(Png.Encode(new(Width, Height, table.Expected())), cancellationToken: TestContext.Current.CancellationToken);
         Assert.NotNull(expected);
-        Assert.Equal(expected, Photo.FindPage(file, 1, Limits, TestContext.Current.CancellationToken));
+        Assert.Equal(expected, Photo.FindPage(file, Limits, 1, TestContext.Current.CancellationToken));
         Assert.Null(Photo.FindPage(file, Limits, TestContext.Current.CancellationToken));
-        Assert.Null(Photo.FindPage(file, 2, Limits, TestContext.Current.CancellationToken));
-        Assert.Null(Photo.FindPage(file, 1, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Null(Photo.FindPage(file, Limits, 2, TestContext.Current.CancellationToken));
+        Assert.Null(Photo.FindPage(file, null, 1, TestContext.Current.CancellationToken));
         var many = Photo.ProcessMany(file, [Same with { PageIndex = 1, Document = new() }, Same, Same with { PageIndex = 1 }], Limits, TestContext.Current.CancellationToken);
         Assert.Equal(expected, Done(many[0]).Page);
         Assert.Equal(Sample("grey").Expected(), Png.Decode(Done(many[1]).Bytes)!.Rgba);

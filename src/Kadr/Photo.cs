@@ -43,11 +43,11 @@ public static class Photo
     /// </summary>
     /// <exception cref="ArgumentException">The limits make no sense.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, PhotoLimits? limits = null, CancellationToken cancellationToken = default) => FindPage(data, 0, limits, cancellationToken);
+    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, PhotoLimits? limits = null, CancellationToken cancellationToken = default) => FindPage(data, limits, 0, cancellationToken);
 
     /// <summary>The same for the page of a TIFF with this <paramref name="pageIndex"/>, as in <see cref="PhotoRequest.PageIndex"/>. Null when there is no such page.</summary>
     /// <inheritdoc cref="FindPage(ReadOnlySpan{byte}, PhotoLimits?, CancellationToken)" path="/exception"/>
-    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, int pageIndex, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
+    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, PhotoLimits? limits, int pageIndex, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(pageIndex);
         limits = Checked(limits);
