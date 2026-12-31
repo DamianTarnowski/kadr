@@ -151,6 +151,10 @@ public sealed class TiffTests
         Check(fax, 16, 17, 18, 19); // four together, and not more
         Check(fax, flat ? [20, 21, 22, 23, 24] : [19, 20]); // five
         Assert.Null(Decode(TiffSample.Write(fax with { Lost = [20, 21, 22, 23, 24, 25] })));
+        Check(fax with { Instead = (0, 0) }, 17); // nothing between two marks
+        // By this code pixels without any would follow, which only a file that says so may have.
+        if (!flat) Check(fax with { Instead = (0b1111, 10) }, 17);
+        if (!flat) Assert.Equal(PhotoRejection.NotSupported, Refused(TiffSample.Write(fax with { Instead = (0b1111, 10), Lost = [17], FaxOptions = options | 2 })).Reason);
         // One in twenty.
         int[] some = [.. Enumerable.Range(1, 11).Select(i => i * 16 + 3)];
         Check(fax, some[..10]);
@@ -475,7 +479,7 @@ public sealed class TiffTests
             (TiffSample.Write(rgb with { Bits = 12, Pieces = [new byte[61 * 47 * 5]] }), "12 bits"), (With((50_706, 1)), "raw photo"), (With((254, 1), (330, 8)), "raw photo"),
             (TiffSample.Write(rgb with { Packing = TiffPage.Lzw, Tags = [(317, 3)] }), "predictor"), (TiffSample.Write(Sample("4 bits") with { Packing = TiffPage.Deflate, Tags = [(317, 2)] }), "predictor"),
             (TiffSample.Write(rgb with { Packing = TiffPage.Lzw, Pieces = [[0, 1, 2, 3, .. new byte[500]]] }), "old order"), (TiffSample.Write(Sample("inks") with { Tags = [(332, 2)] }), "inks"),
-            (TiffSample.Write(fax with { Pieces = [[0b0000001_1, 0b11_000000, 0, 0, .. new byte[40]]] }), "fax with pixels"), (TiffSample.Write(Sample("JPEG, planes") with { Meaning = TiffPage.Luma }), "separate planes"),
+            (TiffSample.Write(fax with { Pieces = [[0b0000001_1, 0b11_000000, 0, 0, .. new byte[40]]], Tags = [(293, 2)] }), "fax with pixels"), (TiffSample.Write(Sample("JPEG, planes") with { Meaning = TiffPage.Luma }), "separate planes"),
         })
         {
             var no = Refused(file);

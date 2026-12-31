@@ -130,7 +130,7 @@ internal sealed class TiffPage
     public int Times { get; private init; } = 1;
 
     /// <summary>The height with every row shown as often as it has to be.</summary>
-    public int Tall => (int)Math.Min((long)Height * Times, int.MaxValue);
+    public int Tall => Height * Times;
 
     /// <summary>Bits of a sample, samples of a pixel, and how many of those say its colour.</summary>
     public int Bits { get; private set; }
@@ -176,7 +176,7 @@ internal sealed class TiffPage
         if (width is 0 or > int.MaxValue || height is 0 or > int.MaxValue) return null;
         // Only of faxes is it known that their rows are that far apart.
         var flat = file.Number(table, 259) is FaxRows or Fax3 or Fax4 && file.Fraction(table, 282) / file.Fraction(table, 283) is > 1.8 and < 2.3;
-        return new() { Width = (int)width, Height = (int)height, Times = flat ? 2 : 1 };
+        return flat && height > int.MaxValue / 2 ? null : new() { Width = (int)width, Height = (int)height, Times = flat ? 2 : 1 };
     }
 
     /// <summary>Null when the table makes no sense, and when something is <paramref name="missing"/> here to read the page.</summary>
@@ -246,7 +246,7 @@ internal sealed class TiffPage
         }
         if (missing is not null) return null;
         page.LowFirst = file.Number(table, 266, 1) == 2 && page.Packing != Jpeg;
-        page.FaxOptions = page.Packing == Fax3 ? (int)file.Number(table, 292) : 0;
+        page.FaxOptions = page.Packing switch { Fax3 => (int)file.Number(table, 292), Fax4 => (int)file.Number(table, 293), _ => 0 };
         page.Colours = file.Find(table, 320);
         if (page.Meaning == Palette && page.Colours is not { Type: 3 } || page.Meaning == Palette && page.Colours.Count < 3 << page.Bits) return null;
         page.Tables = file.Find(table, 347);

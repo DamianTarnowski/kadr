@@ -54,7 +54,7 @@ internal sealed class Fax : TiffPacking
     private static readonly ushort[][] Codes = [Build(White), Build(Black)];
 
     private readonly int _width, _kind;
-    private readonly bool _flat;
+    private readonly bool _flat, _bare;
     private int[] _above, _now; // where the colour changes, then the width of the row four times
     private long _at; // in bits
     private readonly long _most; // rows that may be lost
@@ -62,9 +62,12 @@ internal sealed class Fax : TiffPacking
     private int _together;
     private bool _marked, _astray; // whether there was a mark, and whether the row above is not the one that was sent
 
-    /// <summary>For so many rows in all pieces. The kind is the number of the packing in TIFF. Of group 3 the options say whether rows may look at the one above.</summary>
+    /// <summary>
+    /// For so many rows in all pieces. The kind is the number of the packing in TIFF. The options say in bit 0 whether rows of group 3 may look at the one above, and in
+    /// bit 1 whether there may be pixels without any code.
+    /// </summary>
     public Fax(int width, long rows, int kind, int options) =>
-        (_width, _most, _kind, _flat, _above, _now) = (width, rows / OneIn, kind, (options & 1) == 0, new int[width + 5], new int[width + 5]);
+        (_width, _most, _kind, _flat, _bare, _above, _now) = (width, rows / OneIn, kind, (options & 1) == 0, (options & 2) != 0, new int[width + 5], new int[width + 5]);
 
     /// <summary>Whether the data asked for pixels without any code, which hardly any program ever wrote.</summary>
     public bool Uncompressed { get; private set; }
@@ -82,21 +85,22 @@ internal sealed class Fax : TiffPacking
         (_above, _now) = (_now, _above);
         var (flat, known) = (_kind != TiffPage.Fax4, true);
         if (_kind == TiffPage.FaxRows) _at = _at + 7 & ~7L;
+        var from = _at;
         if (_kind == TiffPage.Fax3)
         {
             var marked = SkipMark(data);
+            from = _at;
             if (!_flat)
             {
                 // What lies between a row and a mark is most often the rest of that row, which a wrong bit has made too short, and not another one.
-                if (!marked && _marked && FindMark(data, _at)) (marked, _astray) = (SkipMark(data), true);
+                if (!marked && _marked && FindMark(data, _at)) (marked, _astray, from) = (SkipMark(data), true, _at);
                 // The bit after the mark tells how the row is written. Without the mark nobody knows.
                 flat = marked && Peek(data) >> Longest - 1 == 1;
                 known = flat || marked && !_astray;
-                if (marked) _at++;
+                if (marked) _at++; // or that is the first zero of another mark, and the row is empty: then the search begins with it
             }
             _marked |= marked;
         }
-        var from = _at;
         var count = !known ? -1 : flat ? ReadAlone(data) : ReadByAbove(data);
         if (count >= 0 && _at <= data.Length * 8L)
         {
@@ -128,7 +132,7 @@ internal sealed class Fax : TiffPacking
                 _at = i * 8 + first - Zeros;
                 return true;
             }
-            zeros = eight == 0 ? zeros + 8 : BitOperations.TrailingZeroCount(eight);
+            zeros = eight == 0 ? Math.Min(zeros, Zeros) + 8 : BitOperations.TrailingZeroCount(eight);
         }
         _at = data.Length * 8L;
         return false;
@@ -192,7 +196,7 @@ internal sealed class Fax : TiffPacking
                     }
                     break;
                 case Other:
-                    Uncompressed = length > 0 && (bits >> 3 & 7) == 7; // the other seven numbers here have no meaning yet
+                    Uncompressed = _bare && length > 0 && (bits >> 3 & 7) == 7; // the other seven numbers here have no meaning yet
                     return -1;
                 default:
                     var place = above[next] + mode;

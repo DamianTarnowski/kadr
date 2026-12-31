@@ -24,6 +24,9 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
     /// <summary>Rows of a fax with something in their place that no code begins with, and rows with a few bits too many.</summary>
     public int[] Lost { get; init; } = [];
     public int[] Longer { get; init; } = [];
+
+    /// <summary>The bits in the place of a lost row, and how many. Without any, the mark of the next one follows at once.</summary>
+    public (int Bits, int Count) Instead { get; init; } = (1, 9);
     public int Orientation { get; init; }
 
     /// <summary>Columns and rows to the inch, each as a fraction.</summary>
@@ -301,9 +304,10 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
             if (Packing == TiffPage.Fax3)
             {
                 Mark();
+                if (Instead.Count == 0 && Lost.Contains(top + y)) continue;
                 if ((FaxOptions & 1) != 0) to.Put((flat = y % 4 == 0) ? 1 : 0, 1);
             }
-            if (Lost.Contains(top + y)) to.Put(1, 9);
+            if (Lost.Contains(top + y)) to.Put(Instead.Bits, Instead.Count);
             else if (flat) Alone(row);
             else ByAbove(row, above);
             if (Longer.Contains(top + y)) to.Put(1, 3);
