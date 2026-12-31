@@ -951,7 +951,7 @@ internal sealed class Jpeg : Rows
         {
             if (_count < 32) Fill();
             int size, average = c.Dc!.Shortcut[(int)(_bits >> 64 - Huffman.ShortcutBits)];
-            if (average >> 24 != 0)
+            if (average != 0 && (average & 0xFF00) == 0) // an average has no zeros before it
             {
                 c.Previous += Value(_bits, average);
                 _bits <<= average & 255;

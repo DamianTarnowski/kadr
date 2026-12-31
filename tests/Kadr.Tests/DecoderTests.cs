@@ -188,6 +188,16 @@ public sealed class DecoderTests
     }
 
     [Fact]
+    public void An_average_of_a_jpeg_block_has_no_zeros_before_it()
+    {
+        var file = Samples.Encode(Samples.Rough(64, 64), SKEncodedImageFormat.Jpeg, 80);
+        var codes = file.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC4]) + 4;
+        Assert.Equal(0, file[codes]); // the table of the averages
+        for (var i = codes + 17; i < codes + 17 + file.AsSpan(codes + 1, 16).ToArray().Sum(count => count); i++) if (file[i] > 0) file[i] |= 0x10;
+        Assert.Null(Jpeg.Decode(file));
+    }
+
+    [Fact]
     public void Progressive_scans_have_to_fit_together()
     {
         var file = Samples.Progressive();
