@@ -54,7 +54,8 @@ new PhotoRequest { Width = 2000, Document = new() { Upright = true } }
 // The corners of the sheet, for a person to correct before they go into PhotoDocument.Sheet.
 PhotoSheet? sheet = Photo.FindSheet(bytes);
 
-// Scans and faxes in TIFF, up to 50 pages. Browsers do not show TIFF, so it is let in only when asked for. A small file can have thousands of large pages, so set a limit.
+// Scans and faxes in TIFF, up to 50 pages. Browsers do not show TIFF, so it is let in only when asked for. A small file can have thousands of large pages: one call reads up to
+// PhotoLimits.MaxTotalPagePixels of them, 115 pages of A4 at 300 dpi, and refuses the rest as TooLarge.
 var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
 var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, Math.Min(Photo.Inspect(bytes)?.Pages ?? 1, 50)).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
 

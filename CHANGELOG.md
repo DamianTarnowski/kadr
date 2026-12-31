@@ -9,6 +9,10 @@ AVIF files, written by our own encoder.
 - For a screenshot full of text `WebPLossless` or `Auto` is still the choice: it is smaller and exact.
 - `KeepAnimation` does not go with it, and `KeepEncoded` has no effect on AVIF.
 - The library grows by 63 KB.
+- A TIFF with thousands of pages: its list of pages is read once for a call and not several times for every page. 1000 pages out of 10,000 small ones take 0.9 s in place of 6.
+- `PhotoLimits.MaxTotalPagePixels` is new: most pixels in all pages of a TIFF that one call reads, 1000 million by default, enough for 115 pages of A4 at 300 dpi. A page that no longer fits is `TooLarge` and can be asked for in another call.
+- A fax of group 3 with damaged rows is read: such a row is replaced by the one before it, up to one row in twenty and five together. It was refused as a whole.
+- A fax with 204 columns and 98 rows to the inch no longer comes out flat. Every row counts twice, in `Photo.Inspect`, crops and limits as well.
 - Saving a PNG takes 1 MB less memory, and a thumbnail of 128 px is written about an eighth faster. The files are the same to the byte.
 - `MaxOutputBytes` no longer refuses a WebP or JPEG that would fit at a quality just above `MinQuality`. Now and then such a file is a few bytes smaller than one at the lowest quality. It only mattered where the limit was that close, and at most 13 tries are made, as before.
 

@@ -102,7 +102,13 @@ Of the 1984 pages 1650 are the same, and so is every fax. 216 with colours multi
 
 **Broken files:** 2.8 million damaged TIFF files through the decoder on .NET 11, a ninth of them still readable, gave no exception, nor did 105,000 damaged files of every format on the whole way. A file of 1 MB with 97,500 tiles took under a second.
 
-**Not there, and refused as `NotSupported`:** BigTIFF, JPEG in the old way (6), LZW in the old order of bits, YCbCr without JPEG, Lab, 10, 12, 24 and 32 bits, numbers with a sign or a point, inks other than CMYK, more than eight channels, tiles far larger than the page, and the raw photos of cameras. A fax with a damaged row is refused as a whole, where other programs repeat the row before. Faxes with fewer rows than columns to the inch come out as they are stored, too flat. The opacity of a CMYK page is ignored, and the page is opaque.
+**Many pages.** Every table of a TIFF leads to the next, so to find a page all before it have to be gone through. That is done once for a call: 1000 pages out of 10,000 small ones take 0.9 s of processor time, and 6 s when it was done for every page.
+
+**Damaged faxes.** In group 3 a mark before every row tells where to go on, so a row that cannot be read is replaced by the one before it. In two dimensions the rows that depend on it are lost too, up to the next that stands alone. More than one row in twenty, or more than five together, and the page is damaged; HylaFAX uses the same numbers by default. With one wrong bit at any place of a sample, 4518 of 4518 files were read in one dimension and 3327 of 3350 in two. Of 36 worse damaged pages in one dimension 28 came out the same as in FFmpeg 6.1; in two dimensions the rows differ, about as many are wrong, and six very bad ones are refused. The result does not say that rows were replaced. Group 4 has no marks and is refused.
+
+**Faxes with half the rows**, 204 × 98 to the inch, are read with every row twice, as if they were 204 × 196. `Photo.Inspect`, crops and limits see that size too. Faxes of 204 × 391 come out as they are stored, too high.
+
+**Not there, and refused as `NotSupported`:** BigTIFF, JPEG in the old way (6), LZW in the old order of bits, YCbCr without JPEG, Lab, 10, 12, 24 and 32 bits, numbers with a sign or a point, inks other than CMYK, more than eight channels, tiles far larger than the page, and the raw photos of cameras. The opacity of a CMYK page is ignored, and the page is opaque.
 
 ## Only the metadata
 

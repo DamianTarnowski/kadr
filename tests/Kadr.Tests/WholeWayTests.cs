@@ -304,12 +304,13 @@ public sealed class WholeWayTests
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
             var page = round % 20 == 0; // of text, and to be turned
+            var whole = round % 80 == 0; // one page in four stays as it is, so that some are turned whatever the damage does to the others
             var broken = page ? (byte[])pages[random.Next(pages.Length)].Clone() : random.Next(6) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
-            for (var i = random.Next(1, 6); i > 0; i--) broken[Place(broken)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
+            for (var i = whole ? 0 : random.Next(1, 6); i > 0; i--) broken[Place(broken)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
             if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
             var requests = new PhotoRequest[random.Next(3) == 0 ? random.Next(2, 5) : 1];
             for (var i = 0; i < requests.Length; i++) requests[i] = page ? Still() with { Document = Paper() with { Upright = true } } : Any();
-            var file = broken.AsMemory(0, random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length);
+            var file = broken.AsMemory(0, !whole && random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length);
             try
             {
                 var results = Photo.ProcessMany(file.Span, requests, limits, TestContext.Current.CancellationToken);
