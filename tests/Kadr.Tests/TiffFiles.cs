@@ -88,7 +88,7 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
             }
             var fields = new SortedDictionary<int, (int Type, long[] Numbers)>
             {
-                [256] = (4, [page.Width]), [257] = (3, [page.Height]), [258] = (3, [.. Enumerable.Repeat((long)page.Bits, page.Samples)]), [259] = (3, [page.Packing]), [262] = (3, [page.Meaning]),
+                [256] = (4, [page.Width]), [257] = (4, [page.Height]), [258] = (3, [.. Enumerable.Repeat((long)page.Bits, page.Samples)]), [259] = (3, [page.Packing]), [262] = (3, [page.Meaning]),
                 [277] = (3, [page.Samples]), [page.Tiled ? 324 : 273] = (4, [.. places]), [page.Tiled ? 325 : 279] = (4, [.. pieces.Select(p => (long)p.Length)]),
             };
             if (page.Tiled) (fields[322], fields[323]) = ((3, [page.Tile.Width]), (3, [page.Tile.Height]));
@@ -178,28 +178,26 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
                 }
         if (Packing == TiffPage.Jpeg)
         {
-            // The tables are the same in all of them, so they are kept once: everything from the first of them to the scan, without the frame.
-            var one = all[0];
-            Tables = [0xFF, 0xD8, .. Segments(one, true), 0xFF, 0xD9];
-            all = all.ConvertAll(piece => (byte[])[0xFF, 0xD8, .. Segments(piece, false)]);
+            // The tables of the first are kept apart. The others leave out those that are the same, and replace the rest with their own.
+            var shared = Segments(all[0]).Where(IsTable).ToArray();
+            Tables = [0xFF, 0xD8, .. shared.SelectMany(s => s), 0xFF, 0xD9];
+            all = all.ConvertAll(piece => (byte[])[0xFF, 0xD8, .. Segments(piece).Where(own => !IsTable(own) || !shared.Any(other => own.AsSpan().SequenceEqual(other))).SelectMany(s => s)]);
         }
         if (LowFirst) foreach (var piece in all) for (var i = 0; i < piece.Length; i++) piece[i] = (byte)Enumerable.Range(0, 8).Sum(bit => (piece[i] >> bit & 1) << 7 - bit);
         return [.. all];
     }
 
-    /// <summary>The tables of a JPEG, or everything else, the scan included.</summary>
-    private static List<byte> Segments(byte[] jpeg, bool tables)
+    private static bool IsTable(byte[] segment) => segment[1] is 0xC4 or 0xDB;
+
+    /// <summary>The segments of a JPEG without those of applications. The last one is the scan with everything behind it.</summary>
+    private static List<byte[]> Segments(byte[] jpeg)
     {
-        List<byte> some = [];
+        List<byte[]> all = [];
         for (var at = 2; ;)
         {
-            var length = 2 + (jpeg[at + 2] << 8 | jpeg[at + 3]);
-            if (jpeg[at + 1] == 0xDA)
-            {
-                if (!tables) some.AddRange(jpeg.AsSpan(at));
-                return some;
-            }
-            if ((jpeg[at + 1] is 0xC4 or 0xDB) == tables && jpeg[at + 1] is not (>= 0xE0 and <= 0xEF)) some.AddRange(jpeg.AsSpan(at, length));
+            var length = jpeg[at + 1] == 0xDA ? jpeg.Length - at : 2 + (jpeg[at + 2] << 8 | jpeg[at + 3]);
+            if (jpeg[at + 1] is < 0xE0 or > 0xEF) all.Add(jpeg[at..(at + length)]);
+            if (jpeg[at + 1] == 0xDA) return all;
             at += length;
         }
     }
