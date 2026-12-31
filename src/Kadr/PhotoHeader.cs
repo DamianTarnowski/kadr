@@ -76,6 +76,13 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
     /// <summary>Reads the format and size. False for an unknown format and for a header that is cut short or has no size.</summary>
     public static bool TryRead(ReadOnlySpan<byte> data, out PhotoHeader header)
     {
+        Codecs.TiffPages? pages = null;
+        return TryRead(data, out header, ref pages);
+    }
+
+    /// <summary>The same. The <paramref name="pages"/> of a TIFF are looked for when they are not known yet.</summary>
+    internal static bool TryRead(ReadOnlySpan<byte> data, out PhotoHeader header, ref Codecs.TiffPages? pages)
+    {
         header = default;
         if (DetectFormat(data) is not { } format) return false;
         (int Width, int Height)? size = format switch
@@ -86,7 +93,7 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
             PhotoFormat.Gif => data.Length < 10 ? null
                 : (BinaryPrimitives.ReadUInt16LittleEndian(data[6..]), BinaryPrimitives.ReadUInt16LittleEndian(data[8..])),
             PhotoFormat.Avif => Codecs.Avif.Size(data, out _, out _),
-            PhotoFormat.Tiff => Codecs.Tiff.Size(data, 0, out _),
+            PhotoFormat.Tiff => Codecs.Tiff.Size(data, (pages ??= Codecs.TiffPages.Of(data)).First),
             _ => Bmp(data),
         };
         if (size is not { Width: > 0, Height: > 0 } found) return false;

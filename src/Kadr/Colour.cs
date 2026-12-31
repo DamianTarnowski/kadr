@@ -23,9 +23,9 @@ internal abstract class Colour
     protected static readonly double[] ToSrgb = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427];
     private static readonly byte[] Encoded = BuildEncoded();
 
-    /// <summary>Null when the photo already is sRGB or does not say.</summary>
+    /// <summary>Null when the photo already is sRGB or does not say. A page of a TIFF is known by its <paramref name="table"/>.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format, int page = 0)
+    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format, int table = 0)
     {
         var inks = false;
         var colour = format switch
@@ -34,7 +34,7 @@ internal abstract class Colour
             PhotoFormat.Jpeg => OfJpeg(file, out inks),
             PhotoFormat.WebP => WebP.Profile(file) is { IsEmpty: false } profile ? OfProfile(profile) : null,
             PhotoFormat.Avif => OfAvif(file),
-            PhotoFormat.Tiff => Tiff.Profile(file, page, out inks) is { IsEmpty: false } profile ? OfProfile(profile) : null,
+            PhotoFormat.Tiff => Tiff.Profile(file, table, out inks) is { IsEmpty: false } profile ? OfProfile(profile) : null,
             _ => null,
         };
         return colour is null || colour == Unknown || colour.Ink == inks ? colour : null; // a profile for something else says nothing about this photo

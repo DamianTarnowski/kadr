@@ -4,53 +4,62 @@ using System.Runtime.CompilerServices;
 namespace Kadr.Codecs;
 
 /// <summary>
+/// Where the table of each page begins, and what the file has that cannot be read here. There are none when something is missing, and when the file is damaged. Every table
+/// leads to the next, so to find one all before it have to be gone through. That is why this is made once and handed on.
+/// </summary>
+internal sealed record TiffPages(List<int> Tables, string? Missing)
+{
+    /// <summary>The table of the first page, or zero.</summary>
+    public int First => Tables.Count > 0 ? Tables[0] : 0;
+
+    public static TiffPages Of(ReadOnlySpan<byte> file) => new(new TiffFile(file).Pages(out var missing), missing);
+}
+
+/// <summary>
 /// The tables of a TIFF 6.0 file: which pages there are and what is said about each. A table may lie anywhere and leads to the next one, so nothing here trusts a
 /// number before it has been compared with the length of the file.
 /// </summary>
-internal readonly ref struct TiffFile
+internal readonly ref struct TiffFile(ReadOnlySpan<byte> file)
 {
     private const int MostPages = 10_000;
 
-    private readonly ReadOnlySpan<byte> _file;
-    private readonly bool _little;
+    private readonly ReadOnlySpan<byte> _file = file;
+    private readonly bool _little = file.StartsWith("II*\0"u8);
 
-    /// <summary>Finds the pages. None when the file is damaged, and when something is <see cref="Missing"/> here to read it.</summary>
+    /// <summary>Goes through the tables from the first to the last.</summary>
     [MethodImpl(Lanes.Hot)]
-    public TiffFile(ReadOnlySpan<byte> file)
+    public List<int> Pages(out string? missing)
     {
-        _file = file;
-        (_little, Pages) = (file.StartsWith("II*\0"u8), []);
-        if (file.Length < 8 || !_little && !file.StartsWith("MM\0*"u8)) return;
+        missing = null;
+        if (_file.Length < 8 || !_little && !_file.StartsWith("MM\0*"u8)) return [];
         List<int> all = [], whole = [];
         var taken = 8L;
         for (var next = Long(4); next != 0;)
         {
-            if (next < 8 || next > file.Length - 6) return;
+            if (next < 8 || next > _file.Length - 6) return [];
             var at = (int)next;
             var size = 2 + Short(at) * 12 + 4;
             // Tables do not lie on each other. When all of them together are longer than the file, the chain leads back into itself.
-            if (size == 6 || size > file.Length - at || (taken += size) > file.Length) return;
+            if (size == 6 || size > _file.Length - at || (taken += size) > _file.Length) return [];
             if (all.Count == MostPages)
             {
-                Missing = $"more than {MostPages} pages";
-                return;
+                missing = $"more than {MostPages} pages";
+                return [];
             }
             all.Add(at);
             // A small copy of a page and a mask for one are not pages. The second tag is the older way to say it.
             if ((Number(at, 254) & 5) == 0 && Number(at, 255) != 2) whole.Add(at);
             next = Long(at + size - 4);
         }
-        if (all.Count == 0) return;
+        if (all.Count == 0) return [];
         // Cameras keep their raw photos in tables like these, with a small picture in place of the first page.
-        if (Find(all[0], 50_706).Count > 0 || whole.Count == 0 && Find(all[0], 330).Count > 0 || file[8..].StartsWith("CR\u0002"u8)) Missing = "a raw photo of a camera";
-        else Pages = whole.Count > 0 ? whole : all;
+        if (Find(all[0], 50_706).Count > 0 || whole.Count == 0 && Find(all[0], 330).Count > 0 || _file[8..].StartsWith("CR\u0002"u8))
+        {
+            missing = "a raw photo of a camera";
+            return [];
+        }
+        return whole.Count > 0 ? whole : all;
     }
-
-    /// <summary>Where the table of each page begins.</summary>
-    public List<int> Pages { get; }
-
-    /// <summary>What the file has that cannot be read here.</summary>
-    public string? Missing { get; }
 
     /// <summary>Whether the lower byte of a number comes first.</summary>
     public bool Little => _little;

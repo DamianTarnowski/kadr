@@ -83,7 +83,9 @@ public sealed class TiffTests
 
     private static ushort[] Colours(int count) => [.. Enumerable.Range(0, count * 3).Select(i => (ushort)(i * 48_271 % 65_536))];
 
-    private static Pixels? Decode(byte[] file, int page = 0) => Tiff.Decode(file, page, false, 64_000_000, out _, TestContext.Current.CancellationToken);
+    private static Pixels? Decode(byte[] file, int page = 0) => Decode(file, 64_000_000, out _, page);
+
+    private static Pixels? Decode(byte[] file, long most, out string? missing, int page = 0) => Tiff.Decode(file, TiffPages.Of(file).Tables[page], false, most, out missing, TestContext.Current.CancellationToken);
 
     private static PhotoResult.Done Done(PhotoResult result) => Assert.IsType<PhotoResult.Done>(result);
 
@@ -238,6 +240,20 @@ public sealed class TiffTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.FindSheet(file, Limits, -1));
     }
 
+    /// <summary>Each table leads to the next one, so to go through all of them again for every page would take longer than the pages themselves.</summary>
+    [Fact]
+    public void The_pages_are_looked_for_once()
+    {
+        const int Pages = 5000, Asked = 200;
+        var file = TiffSample.Write([.. Enumerable.Repeat(new TiffSample(1, 1, (_, _, _) => 0), Pages)]);
+        Photo.Process(file, Same, Limits, TestContext.Current.CancellationToken);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var results = Photo.ProcessMany(file, Enumerable.Range(0, Asked).Select(i => Same with { PageIndex = i * (Pages / Asked) }), Limits, TestContext.Current.CancellationToken);
+        var taken = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.All(results, result => Done(result));
+        Assert.InRange(taken, 0, Asked * (long)(Pages * sizeof(int))); // a list of the pages for each of those asked for would be more
+    }
+
     [Fact]
     public async Task Limits_are_those_of_the_page_that_is_read()
     {
@@ -313,7 +329,7 @@ public sealed class TiffTests
             var no = Refused(file);
             Assert.True(no.Reason == PhotoRejection.NotSupported && no.Message.Contains(name), $"{name}: {no}");
         }
-        Assert.Null(Tiff.Decode(TiffSample.Write(new TiffSample(1, 100_001, (_, _, _) => 0) { Samples = 1, Meaning = TiffPage.Black, Rows = 1 }), 0, false, 64_000_000, out var missing, TestContext.Current.CancellationToken));
+        Assert.Null(Decode(TiffSample.Write(new TiffSample(1, 100_001, (_, _, _) => 0) { Samples = 1, Meaning = TiffPage.Black, Rows = 1 }), 64_000_000, out var missing));
         Assert.Contains("100001 pieces", missing);
 
         byte[] With(params (int, long)[] tags) => TiffSample.Write(rgb with { Tags = tags });
@@ -323,7 +339,7 @@ public sealed class TiffTests
         {
             byte[] some = [.. With((339, 1)), 0, 0, 0, 0, 0, 0];
             var read = new TiffFile(some);
-            var at = read.Find(read.Pages[0], 339).At - 8;
+            var at = read.Find(TiffPages.Of(some).First, 339).At - 8;
             BinaryPrimitives.WriteInt16LittleEndian(some.AsSpan(at + 2), 3);
             BinaryPrimitives.WriteInt32LittleEndian(some.AsSpan(at + 4), 3);
             BinaryPrimitives.WriteInt32LittleEndian(some.AsSpan(at + 8), some.Length - 6);
@@ -346,7 +362,7 @@ public sealed class TiffTests
         // The first programs with tiles listed them under the tags of strips.
         var tiles = TiffSample.Write(Sample("RGB, Deflate, tiles"));
         var read = new TiffFile(tiles);
-        var table = read.Pages[0];
+        var table = TiffPages.Of(tiles).First;
         Assert.Equal(0, read.Find(table, 273).Count);
         for (var at = table + 2; at < tiles.Length - 12; at += 12)
             if (BinaryPrimitives.ReadUInt16LittleEndian(tiles.AsSpan(at)) is (324 or 325) and var old) BinaryPrimitives.WriteUInt16LittleEndian(tiles.AsSpan(at), (ushort)(old == 324 ? 273 : 279));
@@ -360,7 +376,7 @@ public sealed class TiffTests
     public void Pages_that_lead_in_a_circle_are_damaged()
     {
         var file = TiffSample.Write(Sample("RGB"), Sample("grey"), Sample("1 bit"));
-        var tables = new TiffFile(file).Pages;
+        var tables = TiffPages.Of(file).Tables;
         Assert.Equal(3, tables.Count);
         var end = file.Length - 4;
         Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(end)));
@@ -434,7 +450,7 @@ public sealed class TiffTests
         foreach (var file in new[] { TiffSample.Write(narrow with { Pieces = [.. Enumerable.Repeat(new byte[2_000_000], 4)] }), TiffSample.Write(dot with { Pieces = [[.. photo, .. new byte[9_000_000]]] }) })
         {
             var (before, clock) = (GC.GetAllocatedBytesForCurrentThread(), Stopwatch.StartNew());
-            Assert.Null(Tiff.Decode(file, 0, false, 64_000_000, out var missing, TestContext.Current.CancellationToken));
+            Assert.Null(Decode(file, 64_000_000, out var missing));
             Assert.Equal("tiles far larger than the page", missing);
             Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 1_000_000 && clock.ElapsedMilliseconds < 500);
         }
@@ -443,7 +459,7 @@ public sealed class TiffTests
             foreach (var packing in new[] { TiffPage.Jpeg, TiffPage.Lzw })
             {
                 var small = new TiffSample(1, 1, (_, _, _) => 128) { Samples = 1, Meaning = TiffPage.Black, Packing = packing, Tile = (side, side) };
-                Assert.Equal(read || packing != TiffPage.Jpeg, Tiff.Decode(TiffSample.Write(small), 0, false, most, out _, TestContext.Current.CancellationToken) is not null);
+                Assert.Equal(read || packing != TiffPage.Jpeg, Decode(TiffSample.Write(small), most, out _) is not null);
             }
         // The largest tiles that are no larger than the page.
         var half = new TiffSample(2100, 2100, (x, y, _) => x * y >> 8 & 255) { Samples = 1, Meaning = TiffPage.Black, Packing = TiffPage.Deflate, Tile = (2096, 2096) };
@@ -500,7 +516,8 @@ public sealed class TiffTests
     {
         var file = TiffSample.Write(sample with { Pieces = [piece, .. Enumerable.Repeat(Array.Empty<byte>(), count - 1)] });
         var table = new TiffFile(file);
-        var (places, lengths) = (table.Find(table.Pages[0], sample.Tile.Width > 0 ? 324 : 273), table.Find(table.Pages[0], sample.Tile.Width > 0 ? 325 : 279));
+        var page = TiffPages.Of(file).First;
+        var (places, lengths) = (table.Find(page, sample.Tile.Width > 0 ? 324 : 273), table.Find(page, sample.Tile.Width > 0 ? 325 : 279));
         for (var i = 0; i < count && count > 1; i++)
         {
             BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(places.At + i * 4), 8);
