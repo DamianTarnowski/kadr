@@ -140,28 +140,9 @@ internal ref partial struct Av1Tile
     {
         CopyPart(0, _column * 4, _row * 4, _wide * 4, _high * 4, _across, _down);
         if (!_hasUv) return;
-        // Small blocks have one colour block together, and each part of it goes with its own vector, when all of them are copies.
-        var (small, flat) = (_wide == 1 && _subX == 1, _high == 1 && _subY == 1);
-        var (wide, high) = (_wide * 4 >> _subX, _high * 4 >> _subY);
-        var (firstRow, firstColumn) = (flat ? _row - 1 : _row, small ? _column - 1 : _column);
-        var all = true;
-        for (var row = firstRow; row <= _row; row++)
-            for (var column = firstColumn; column <= _column; column++) all &= _frame.Blocks[row * _columns + column] >= Copied;
-        for (var plane = 1; plane < 3; plane++)
-        {
-            var (x, y) = ((_column >> _subX) * 4, (_row >> _subY) * 4);
-            if (!all)
-            {
-                CopyPart(plane, x, y, small ? 4 : wide, flat ? 4 : high, _across, _down);
-                continue;
-            }
-            for (var row = firstRow; row <= _row; row++)
-                for (var column = firstColumn; column <= _column; column++)
-                {
-                    var vector = _frame.Vectors[row * _columns + column];
-                    CopyPart(plane, x + (column - firstColumn) * wide, y + (row - firstRow) * high, wide, high, (short)vector, vector >> 16);
-                }
-        }
+        // Small blocks have one colour block together, which goes with the vector of the last of them.
+        var (wide, high) = (Math.Max(4, _wide * 4 >> _subX), Math.Max(4, _high * 4 >> _subY));
+        for (var plane = 1; plane < 3; plane++) CopyPart(plane, (_column >> _subX) * 4, (_row >> _subY) * 4, wide, high, _across, _down);
     }
 
     [MethodImpl(Lanes.Hot)]

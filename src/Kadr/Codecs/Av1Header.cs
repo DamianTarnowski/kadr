@@ -427,11 +427,11 @@ internal sealed class Av1Header
         if (CodedLossless && !SuperRes || IntraCopy || !Sequence.Restoration) return;
         for (var i = 0; i < Sequence.Planes; i++) RestorationType[i] = bits.Read(2) switch { 0 => 0, 1 => 3, 2 => 1, _ => 2 };
         if ((RestorationType[0] | RestorationType[1] | RestorationType[2]) == 0) return;
-        var shift = bits.Read(1);
+        var (shift, halved) = (bits.Read(1), 0);
         if (Sequence.Big) shift++;
         else if (shift == 1) shift += bits.Read(1);
         RestorationSize[0] = 64 << shift;
-        if ((Sequence.SubX & Sequence.SubY) == 1 && (RestorationType[1] | RestorationType[2]) != 0) shift -= bits.Read(1);
-        RestorationSize[1] = RestorationSize[2] = 64 << shift;
+        if ((Sequence.SubX & Sequence.SubY) == 1 && (RestorationType[1] | RestorationType[2]) != 0 && bits.Flag()) halved = 1;
+        RestorationSize[1] = RestorationSize[2] = 64 << shift >> halved;
     }
 }
