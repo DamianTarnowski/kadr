@@ -234,12 +234,30 @@ What could still be better: ImageSharp is faster on pictures that are nothing bu
 
 | Quality | Kadr | ImageSharp | Skia |
 |---|---|---|---|
-| 60 | 1153 / 32.92 / 142 / 42 | 1190 / 32.92 / 549 / 153 | 1157 / 32.91 / 263 / 43 |
-| 75 | 1541 / 34.54 / 148 / 44 | 1568 / 34.54 / 229 / 136 | 1548 / 34.52 / 288 / 49 |
-| 85 | 2101 / 36.49 / 148 / 50 | 2125 / 36.49 / 179 / 142 | 2114 / 36.46 / 356 / 57 |
-| 92 | 2923 / 38.91 / 239 / 57 | 2965 / 38.91 / 250 / 151 | 2947 / 38.86 / 351 / 67 |
+| 60 | 1082 / 32.81 / 200 / 74 | 1190 / 32.92 / 549 / 153 | 1157 / 32.91 / 263 / 43 |
+| 75 | 1445 / 34.46 / 252 / 82 | 1568 / 34.54 / 229 / 136 | 1548 / 34.52 / 288 / 49 |
+| 85 | 1995 / 36.41 / 261 / 98 | 2125 / 36.49 / 179 / 142 | 2114 / 36.46 / 356 / 57 |
+| 92 | 2839 / 38.89 / 340 / 119 | 2965 / 38.91 / 250 / 151 | 2947 / 38.86 / 351 / 67 |
 
-The next gain would be choosing coefficients by what they cost in bits (trellis quantisation), as MozJPEG does.
+Coefficients are chosen by what they cost in bits (trellis quantisation). For every block the cheapest way through its coefficients is found, where one may become zero or, if that makes its value a bit shorter, one less. What a bit may cost grows with how busy the block is, up to five times. What an error counts follows the table of steps, but not as steeply as its squares. The lengths of the codes are learned from the rows before. Steps are 5% finer than before, so that a quality still means the same SSIM.
+
+How much smaller our files are at the same result, where the size of the other file is interpolated between its nearest qualities for every photo:
+
+| Quality | 0.1.0-preview.3, same SSIM / same PSNR | Skia (libjpeg-turbo), same SSIM / same PSNR | 24 other photos, against Skia |
+|---|---|---|---|
+| 50 | 4.2% / 4.3% | 4.6% / 4.8% | 5.0% / 4.5% |
+| 75 | 5.8% / 5.9% | 6.5% / 6.7% | 6.3% / 5.7% |
+| 85 | 4.9% / 4.5% | 5.9% / 5.4% | 5.3% / 4.6% |
+| 92 | 4.5% / 3.9% | 6.1% / 5.4% | 5.6% / 4.4% |
+
+SSIM is that of the luminance, in a Gaussian window with a sigma of 1.5; PSNR is over red, green and blue. Our file was the smaller one in all 192 cases. The gain is there as well when both pictures are halved before SSIM is measured (4.3% on average), so it does not come from the finest detail alone. The other photos were reduced to about 320×240, to be rid of the traces of their own compression.
+
+Saving takes 1.6 to 2.1 times as long as in 0.1.0-preview.3, and the whole way from a JPEG of 12 megapixels to one of 1920 px 112 ms instead of 99 on the M2. Memory stays as it was.
+
+Tried and left out:
+
+- Several scans (progressive), as libjpeg-turbo writes them. With the coefficients chosen as above, they save 0.7% at quality 75, 2.4% at 85 and 3.8% at 92, and make the file larger at 50. Reading takes two to two and a half times as long, and all coefficients would have to stay in memory.
+- Flatter tables of steps, with less difference between low and high frequencies. They look like a large gain, another 2 to 7% at the same SSIM, but in the halved pictures they lose up to half of what was won: that trades coarse detail for fine.
 
 ## What a hostile file may cost
 

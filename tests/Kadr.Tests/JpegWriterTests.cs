@@ -1,4 +1,5 @@
 using Kadr.Codecs;
+using SkiaSharp;
 using Xunit;
 
 namespace Kadr.Tests;
@@ -41,6 +42,76 @@ public sealed class JpegWriterTests
             Assert.True(early.Length > whole.Length); // it did take the other way
             Assert.Equal(Jpeg.Decode(whole)!.Rgba, Jpeg.Decode(early)!.Rgba);
             Assert.Equal(CorpusTests.BySkia(early).Rgba, Jpeg.Decode(early)!.Rgba);
+        }
+    }
+
+    /// <summary>Coefficients are chosen by what they cost. The files are smaller than those of libjpeg-turbo at the same setting, and as close to the picture.</summary>
+    [Theory, InlineData(25), InlineData(50), InlineData(75), InlineData(85), InlineData(92)]
+    public void Files_are_smaller_than_those_of_skia_and_as_good(int quality)
+    {
+        List<Pixels> pictures = [Drawn()];
+        if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Directory.Exists(Path.Combine(corpus, "kodak")))
+            pictures.AddRange(Directory.GetFiles(Path.Combine(corpus, "kodak"), "*.png").Order().Take(6).Select(path => Png.Decode(File.ReadAllBytes(path))!));
+        foreach (var fullChroma in new[] { false, true })
+            foreach (var picture in pictures)
+            {
+                using var image = SKImage.FromPixelCopy(new SKImageInfo(picture.Width, picture.Height, SKColorType.Rgba8888, SKAlphaType.Opaque), picture.Rgba);
+                using var pixels = image.PeekPixels();
+                using var data = pixels.Encode(new SKJpegEncoderOptions(quality, fullChroma ? SKJpegEncoderDownsample.Downsample444 : SKJpegEncoderDownsample.Downsample420, SKJpegEncoderAlphaOption.Ignore));
+                byte[] ours = JpegWriter.Encode(picture, quality, fullChroma)!, skias = data!.ToArray();
+                Assert.InRange(ours.Length / (double)skias.Length, 0.8, 0.98);
+                Assert.InRange(Closeness(ours) - Closeness(skias), -0.3, 1);
+
+                double Closeness(byte[] file)
+                {
+                    var back = Jpeg.Decode(file)!.Rgba;
+                    double sum = 0;
+                    for (var i = 0; i < back.Length; i++) sum += (back[i] - picture.Rgba[i]) * (back[i] - picture.Rgba[i]);
+                    return -10 * Math.Log10(sum / back.Length);
+                }
+            }
+
+        // A sky, waves of several sizes, fine grain and hard edges.
+        static Pixels Drawn()
+        {
+            const int Width = 320, Height = 240;
+            var random = new Random(11);
+            var rgba = new byte[Width * Height * 4];
+            for (var i = 0; i < Width * Height; i++)
+            {
+                var (x, y) = (i % Width, i / Width);
+                var light = y < 80 ? 170 + x / 8 + y / 4 : x < 160 ? 120 + 50 * Math.Sin(x * y / 900d) + 20 * Math.Sin(x / 2.5) : (x / 9 + y / 7) % 3 * 60 + 50;
+                light += (random.NextDouble() + random.NextDouble() - 1) * (y < 80 ? 3 : 12);
+                (rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2], rgba[i * 4 + 3]) = (Byte(light), Byte(light * 0.9 + x / 10), Byte(light * 0.7 + y / 5), 255);
+            }
+            return new(Width, Height, rgba);
+
+            static byte Byte(double value) => (byte)Math.Clamp(value, 0, 255);
+        }
+    }
+
+    [Fact]
+    public void Quality_100_rounds_and_one_colour_stays_one()
+    {
+        var random = new Random(9);
+        foreach (var (width, height) in new[] { (1, 1), (8, 8), (17, 33), (130, 70) })
+        {
+            var noise = new byte[width * height * 4];
+            random.NextBytes(noise);
+            for (var i = 3; i < noise.Length; i += 4) noise[i] = 255;
+            foreach (var quality in new[] { 1, 2, 30, 99, 100 })
+                foreach (var fullChroma in new[] { false, true })
+                {
+                    var file = JpegWriter.Encode(new(width, height, noise), quality, fullChroma)!;
+                    var back = Jpeg.Decode(file)!.Rgba;
+                    if (width > 4) Assert.Equal(CorpusTests.BySkia(file).Rgba, back);
+                    if (quality == 100 && fullChroma) Assert.InRange(noise.Zip(back, (a, b) => Math.Abs(a - b)).Max(), 0, 5);
+
+                    byte[] colour = [(byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256), 255];
+                    var flat = Jpeg.Decode(JpegWriter.Encode(new(width, height, [.. Enumerable.Range(0, width * height).SelectMany(_ => colour)]), quality, fullChroma)!)!.Rgba;
+                    for (var i = 4; i < flat.Length; i++) Assert.Equal(flat[i - 4], flat[i]);
+                    if (quality > 98) Assert.InRange(colour.Zip(flat, (a, b) => Math.Abs(a - b)).Max(), 0, 2);
+                }
         }
     }
 
