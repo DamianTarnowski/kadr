@@ -115,7 +115,7 @@ public sealed class DocumentTests
     [Fact]
     public void The_numbers_that_know_a_sheet_are_all_there()
     {
-        using var stream = typeof(Photo).Assembly.GetManifestResourceStream("Kadr.Sheet.bin")!;
+        using var stream = typeof(Photo).Assembly.GetManifestResourceStream("Kadr.Page.bin")!;
         var file = new byte[stream.Length];
         stream.ReadExactly(file);
         int first = PageFinder.Features + 12 * (PageFinder.Features + 1), sides = PageJudge.Mixed * PageJudge.Sides, second = PageJudge.Together + 24 * (PageJudge.Together + 1);

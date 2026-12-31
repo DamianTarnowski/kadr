@@ -138,6 +138,22 @@ public sealed class UprightTests
     }
 
     [Fact]
+    public void A_small_picture_lies_as_the_large_one_does()
+    {
+        // So blurred that the answer hangs on a hair: made alone, some of these are turned and others are not.
+        var page = Turned(Page(Text), 1);
+        var smooth = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+        foreach (var size in new[] { 0.133, 0.128, 0.124, 0.122 })
+        {
+            using var small = page.Resize(new SKImageInfo((int)(page.Width * size), (int)(page.Height * size), page.ColorType, page.AlphaType), smooth);
+            using var large = small.Resize(new SKImageInfo(1980, 1400, page.ColorType, page.AlphaType), smooth);
+            var requests = new[] { 1400, 1100, 900, 300 }.Select(width => new PhotoRequest { Width = width, Quality = 30, Output = PhotoOutput.Jpeg, Document = new() { Upright = true, Straighten = false } }).ToArray();
+            var results = Photo.ProcessMany(Samples.Encode(large, SKEncodedImageFormat.Png), requests, cancellationToken: Token);
+            Assert.Single(results.Select(r => Assert.IsType<PhotoResult.Done>(r).Turned).Distinct());
+        }
+    }
+
+    [Fact]
     public void The_answer_is_the_same_on_every_processor()
     {
         // Run with DOTNET_EnableHWIntrinsic=0 and on other processors, this must not change to the last bit. New weights change it.

@@ -92,13 +92,18 @@ internal static class Paper
         var turns = 0;
         if (document.Upright)
         {
-            // The finished picture will do when all of the sheet is in it and the letters are large enough. Otherwise the sheet is read once more.
-            if (Whole(order!) && picture.Width * (double)picture.Height >= Math.Min(Upright.Looked, width * height)) turns = Upright.Turns(picture, ct) ?? 0;
-            else if (!turned.TryGetValue((crop, page), out turns))
+            // What was said of a sheet holds for all its pictures, so that a small one never lies another way than the large one.
+            if (!turned.TryGetValue((crop, page), out turns))
             {
-                var shrink = Math.Min(1, Math.Sqrt(Upright.Looked / (width * height)));
-                var large = order! with { Part = new(0, 0, width, height), Across = Math.Max(1, (int)Math.Round(width * shrink)), Down = Math.Max(1, (int)Math.Round(height * shrink)) };
-                if (Read(data, 0, large) is not { } seen) return Engine.Unreadable(source.Header, source.Missing);
+                // The finished picture will do when all of the sheet is in it and the letters are large enough. Otherwise the sheet is read once more.
+                var seen = picture;
+                if (!Whole(order!) || picture.Width * (double)picture.Height < Math.Min(Upright.Looked, width * height))
+                {
+                    var shrink = Math.Min(1, Math.Sqrt(Upright.Looked / (width * height)));
+                    var large = order! with { Part = new(0, 0, width, height), Across = Math.Max(1, (int)Math.Round(width * shrink)), Down = Math.Max(1, (int)Math.Round(height * shrink)) };
+                    seen = Read(data, 0, large);
+                    if (seen is null) return Engine.Unreadable(source.Header, source.Missing);
+                }
                 turned[(crop, page)] = turns = Upright.Turns(seen, ct) ?? 0;
             }
             if (turns != 0)
