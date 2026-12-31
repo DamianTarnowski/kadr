@@ -49,6 +49,12 @@ public static class Photo
         return Check(data, limits, out var header) is null ? Documents.Paper.Find(data, header, cancellationToken) : null;
     }
 
+    /// <summary>
+    /// What the file says about its photo, or null when it is not a picture that Kadr reads. The picture itself is not decoded, so this takes no time and does not
+    /// promise that it can be.
+    /// </summary>
+    public static PhotoInfo? Inspect(ReadOnlySpan<byte> data) => PhotoInfo.Of(data);
+
     private static PhotoRequest[] Checked(IEnumerable<PhotoRequest> requests)
     {
         ArgumentNullException.ThrowIfNull(requests);
@@ -114,7 +120,8 @@ public static class Photo
         header = default;
         if (data.IsEmpty) return new(PhotoRejection.Empty, "The file is empty.");
         if (data.Length > limits.MaxBytes) return TooManyBytes(limits);
-        if (PhotoHeader.DetectFormat(data) is not { } format) return new(PhotoRejection.UnknownFormat, "Not a JPEG, PNG, WebP, GIF or BMP file.");
+        if (PhotoHeader.DetectFormat(data) is not { } format)
+            return PhotoHeader.Other(data) is { } other ? new(PhotoRejection.NotSupported, $"{other} files cannot be read. JPEG, PNG, WebP, GIF and BMP can.") : new(PhotoRejection.UnknownFormat, "Not a JPEG, PNG, WebP, GIF or BMP file.");
         if (!limits.Formats.Contains(format)) return new(PhotoRejection.FormatNotAllowed, $"{format} files are not accepted here.");
         if (!PhotoHeader.TryRead(data, out header)) return new(PhotoRejection.Damaged, $"The {format} header is damaged.");
         return CheckSize(header.Width, header.Height, limits);

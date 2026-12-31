@@ -142,7 +142,7 @@ public sealed class LimitTests
     {
         var tiff = Samples.BigEndianExif(6);
         tiff[17] = count; // with more values the field holds an address, not an orientation
-        Assert.Equal(expected, Exif.Orientation(Samples.WithExif(PhotoFormat.Jpeg, tiff, 40, 30), PhotoFormat.Jpeg));
+        Assert.Equal(expected, new Exif(Samples.WithExif(PhotoFormat.Jpeg, tiff, 40, 30), PhotoFormat.Jpeg).Orientation);
     }
 
     [Theory, InlineData(PhotoFormat.Png), InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP)]

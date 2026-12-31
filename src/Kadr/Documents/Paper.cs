@@ -24,7 +24,7 @@ internal static class Paper
             var made = Engine.Process(data, header, plain.ToArray(), limits, ct);
             for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].Document is null) results[i] = made[next++];
         }
-        var source = new Source(header, Exif.Orientation(data, header.Format), Colour.Of(data, header.Format), ct);
+        var source = new Source(header, new Exif(data, header.Format).Orientation, Colour.Of(data, header.Format), ct);
         var found = new List<(PhotoCrop Crop, Quad? Page, bool Doubt)>();
         for (var i = 0; i < results.Length; i++)
         {
@@ -62,7 +62,7 @@ internal static class Paper
     /// <summary>The sheet as an application sees it, or null.</summary>
     public static PhotoPage? Find(ReadOnlySpan<byte> data, PhotoHeader header, CancellationToken ct)
     {
-        var source = new Source(header, Exif.Orientation(data, header.Format), Colour.Of(data, header.Format), ct);
+        var source = new Source(header, new Exif(data, header.Format).Orientation, Colour.Of(data, header.Format), ct);
         return source.Find(data, new(0, 0, source.Width, source.Height), out var page, out _) && page is { } quad ? source.Public(quad) : null;
     }
 

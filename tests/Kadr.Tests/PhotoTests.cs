@@ -30,9 +30,43 @@ public sealed class PhotoTests
     [Fact]
     public void Tiff_svg_and_text_never_reach_the_decoder()
     {
-        foreach (var file in new[] { Samples.Tiff(), "<svg xmlns='http://www.w3.org/2000/svg'/>"u8.ToArray(), "BM to nie jest obrazek, tylko zwykly tekst"u8.ToArray(), new byte[64] })
+        Assert.Equal(PhotoRejection.NotSupported, Rejected(Photo.Process(Samples.Tiff(), Same)));
+        foreach (var file in new[] { "<svg xmlns='http://www.w3.org/2000/svg'/>"u8.ToArray(), "BM to nie jest obrazek, tylko zwykly tekst"u8.ToArray(), new byte[64] })
             Assert.Equal(PhotoRejection.UnknownFormat, Rejected(Photo.Process(file, Same)));
         Assert.Equal(PhotoRejection.Empty, Rejected(Photo.Process([], Same)));
+    }
+
+    [Fact]
+    public void The_kind_of_webp_follows_the_picture()
+    {
+        using var drawing = new SKBitmap(600, 400);
+        using (var canvas = new SKCanvas(drawing))
+        {
+            canvas.Clear(SKColors.White);
+            using var paint = new SKPaint { Color = new(20, 60, 160) };
+            for (var i = 0; i < 60; i++) canvas.DrawRect(i * 37 % 560, i * 53 % 380, 7 + i % 40, 3 + i % 9, paint);
+        }
+        using var photo = Samples.Rough(600, 400);
+        var (drawn, taken) = (Samples.Encode(drawing, SKEncodedImageFormat.Png), Samples.Encode(photo, SKEncodedImageFormat.Png));
+        var request = new PhotoRequest { Output = PhotoOutput.Auto };
+        PhotoResult.Done As(byte[] file, PhotoRequest wanted) => Done(Photo.Process(file, wanted, cancellationToken: TestContext.Current.CancellationToken));
+
+        var exact = As(drawn, request);
+        Assert.Equal((PhotoOutput.WebPLossless, null, "image/webp"), (exact.Output, exact.Quality, exact.ContentType));
+        Assert.Equal(As(drawn, request with { Output = PhotoOutput.WebPLossless }).Bytes, exact.Bytes);
+        var lossy = As(taken, request);
+        Assert.Equal((PhotoOutput.WebP, 80), (lossy.Output, lossy.Quality));
+        Assert.Equal(As(taken, request with { Output = PhotoOutput.WebP }).Bytes, lossy.Bytes);
+
+        // A limit that only one of the two can keep to.
+        Assert.Equal(PhotoOutput.WebPLossless, As(drawn, request with { MaxOutputBytes = exact.Bytes.Length }).Output);
+        Assert.Equal(PhotoOutput.WebP, As(taken, request with { MaxOutputBytes = lossy.Bytes.Length * 3 / 4 }).Output);
+        Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(drawn, request with { MaxOutputBytes = 100 })));
+        using var line = new SKBitmap(300, 1);
+        line.Erase(SKColors.Teal);
+        Assert.Equal(PhotoOutput.WebPLossless, As(Samples.Encode(line, SKEncodedImageFormat.Png), request).Output);
+        foreach (var (width, height) in new[] { (1, 1), (1, 9), (9, 1), (2, 2) })
+            Assert.Equal((width, height), As(drawn, request with { Width = width, Height = height, Fit = PhotoFit.Cover }) is var tiny ? (tiny.Width, tiny.Height) : default);
     }
 
     [Fact]
@@ -77,7 +111,7 @@ public sealed class PhotoTests
             var file = Samples.WithExif(format, Samples.BigEndianExif(orientation), 80, 48);
             using var codec = SKCodec.Create(new MemoryStream(file)); // the judge
             if (format != PhotoFormat.Png) Assert.Equal(orientation, (int)codec.EncodedOrigin); // Skia does not look for eXIf in PNG
-            Assert.Equal(orientation, Exif.Orientation(file, format));
+            Assert.Equal(orientation, new Exif(file, format).Orientation);
             Assert.Equal(orientation >= 5 ? 48 : 80, Done(Photo.Process(file, Same)).Width);
         }
     }
@@ -443,7 +477,7 @@ public sealed class PhotoTests
     {
         PhotoRequest[] requests = [Same with { Width = 20 }, new() { Output = PhotoOutput.Jpeg }];
         var (jpeg, png) = (Samples.File(PhotoFormat.Jpeg, 200, 150), Samples.File(PhotoFormat.Png, 200, 150));
-        foreach (var (file, reason) in new[] { ([], PhotoRejection.Empty), (Samples.Tiff(), PhotoRejection.UnknownFormat), (jpeg[..(jpeg.Length / 2)], PhotoRejection.Damaged), (png[..(png.Length / 2)], PhotoRejection.Damaged) })
+        foreach (var (file, reason) in new[] { ([], PhotoRejection.Empty), (Samples.Tiff(), PhotoRejection.NotSupported), (jpeg[..(jpeg.Length / 2)], PhotoRejection.Damaged), (png[..(png.Length / 2)], PhotoRejection.Damaged) })
             Assert.All(Photo.ProcessMany(file, requests), result => Assert.Equal(reason, Rejected(result)));
         Assert.ThrowsAny<ArgumentException>(() => Photo.ProcessMany(jpeg, [Same, new() { Width = 0 }]));
         Assert.ThrowsAny<ArgumentException>(() => Photo.ProcessMany(jpeg, [Same, null!]));

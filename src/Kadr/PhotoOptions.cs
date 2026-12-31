@@ -21,7 +21,7 @@ public sealed record PhotoLimits
 
     /// <summary>
     /// Most accepted pixels, at most about 536 million. A picture takes 4 bytes a pixel, so about 256 MB at the default, and a GIF 380. A JPEG is read row by row
-    /// and takes far less. Saving a result as large as the original may take up to eight times that of the picture in a lossless format or with transparency.
+    /// and takes far less. Saving a result as large as the original may take up to seven times that of the picture in a lossless format or with transparency.
     /// Lower the limit where many photos are processed at once.
     /// </summary>
     public long MaxPixels { get; init; } = 64_000_000;
@@ -55,6 +55,12 @@ public enum PhotoOutput
 
     /// <summary>Lossless WebP, usually smaller than PNG. The choice for screenshots, drawings and scanned text. Slow for a large photo, so ask for a smaller size as well.</summary>
     WebPLossless,
+
+    /// <summary>
+    /// WebP of the kind that suits the picture: lossless for a screenshot, a drawing or text, where it takes no more than a quarter more room than the lossy one or
+    /// where that would have to lose quality to keep to <see cref="PhotoRequest.MaxOutputBytes"/>, and lossy for everything else. The result tells which it was.
+    /// </summary>
+    Auto,
 }
 
 /// <summary>How the photo meets the requested size. None of the ways enlarges it.</summary>
@@ -71,6 +77,12 @@ public enum PhotoFit
     /// <see cref="PhotoRequest.Background"/>. The frame may be larger than the photo, but not than <see cref="PhotoLimits"/> lets a photo be.
     /// </summary>
     Pad,
+
+    /// <summary>
+    /// As <see cref="Cover"/>, with the part kept in which the subject seems to be: people and their faces, animals, things. A small neural network inside this
+    /// library looks for it. It can be wrong, so <see cref="Cover"/> with a <see cref="PhotoRequest.Focus"/> is better where somebody can point at the subject.
+    /// </summary>
+    Smart,
 }
 
 /// <summary>Part of the photo to keep, in pixels of the photo as people see it (after EXIF orientation).</summary>
@@ -157,7 +169,7 @@ public sealed record PhotoRequest
 
     /// <summary>
     /// What <see cref="PhotoFit.Cover"/> brings as near the middle of the result as the edges allow, for example a face; null is the middle of what
-    /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. <see cref="PhotoFit.Inside"/> and <see cref="PhotoFit.Pad"/> cut nothing off and do not use it.
+    /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. The other ways to fit do not use it.
     /// </summary>
     public PhotoPoint? Focus { get; init; }
 

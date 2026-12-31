@@ -151,7 +151,7 @@ public sealed class DocumentTests
         using var photo = Draw(900, 1200, Slanted);
         var file = Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92);
         var whole = Done(file, new() { Document = new() });
-        foreach (var request in new PhotoRequest[] { new() { Width = 200 }, new() { Width = 200, Height = 200, Fit = PhotoFit.Cover }, new() { Width = 300, Height = 200, Fit = PhotoFit.Pad, Background = new(1, 2, 3) }, new() { Width = 9000 } })
+        foreach (var request in new PhotoRequest[] { new() { Width = 200 }, new() { Width = 200, Height = 200, Fit = PhotoFit.Cover }, new() { Width = 200, Height = 90, Fit = PhotoFit.Smart }, new() { Width = 300, Height = 200, Fit = PhotoFit.Pad, Background = new(1, 2, 3) }, new() { Width = 9000 } })
         {
             var done = Done(file, request with { Document = new() });
             if (request.Fit == PhotoFit.Inside) Assert.Equal((Math.Min(whole.Width, request.Width!.Value)), done.Width);
@@ -162,6 +162,18 @@ public sealed class DocumentTests
         var square = Done(file, new() { Width = 60, Height = 60, Fit = PhotoFit.Cover, Focus = new(stamp.X, stamp.Y), Output = PhotoOutput.Png, Document = new() });
         using var seen = SKBitmap.Decode(square.Bytes);
         Assert.Contains(Enumerable.Range(0, 60), y => Red(seen.GetPixel(48, y)));
+    }
+
+    [Fact]
+    public void The_format_can_be_chosen_by_what_the_sheet_looks_like()
+    {
+        using var photo = Draw(900, 1200, Slanted);
+        var done = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Width = 400, Output = PhotoOutput.Auto, Document = new() });
+        Assert.NotNull(done.Page);
+        var alone = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Width = 400, Output = done.Output, Document = new() });
+        Assert.Contains(done.Output, [PhotoOutput.WebP, PhotoOutput.WebPLossless]);
+        Assert.Equal(alone.Bytes, done.Bytes);
+        Assert.Equal(alone.Page, done.Page);
     }
 
     [Fact]

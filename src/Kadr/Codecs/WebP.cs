@@ -9,7 +9,8 @@ namespace Kadr.Codecs;
 /// <summary>The WebP container (RFC 9649): a lossy or lossless picture, with transparency kept apart for the lossy one, or the first frame of an animation.</summary>
 internal static class WebP
 {
-    private const byte HasProfile = 0x20, HasAlpha = 0x10;
+    private const byte HasProfile = 0x20;
+    public const byte HasAlpha = 0x10;
 
     /// <summary>Null for a damaged file and for one with more than <paramref name="maxPixels"/> pixels.</summary>
     [MethodImpl(Lanes.Hot)]
@@ -93,6 +94,14 @@ internal static class WebP
     {
         for (var rest = Content(file); Next(ref rest, out var type, out var body);) if (type.SequenceEqual(wanted)) return body;
         return default;
+    }
+
+    /// <summary>How many frames of an animation there are, whole or not.</summary>
+    public static int Frames(ReadOnlySpan<byte> file)
+    {
+        var count = 0;
+        for (var rest = Content(file); Next(ref rest, out var type, out _);) if (type.SequenceEqual("ANMF"u8)) count++;
+        return count;
     }
 
     /// <summary>The colour profile, when the header says that there is one.</summary>

@@ -20,7 +20,7 @@ internal static class Engine
     {
         if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, requests, limits, ct);
         var results = new PhotoResult[requests.Length];
-        var orientation = Exif.Orientation(data, header.Format);
+        var orientation = new Exif(data, header.Format).Orientation;
         var orders = new List<Order>(requests.Length);
         for (var i = 0; i < requests.Length; i++)
             if (Plan(i, requests[i], header, orientation, limits, out var order) is { } no) results[i] = no;
@@ -94,7 +94,7 @@ internal static class Engine
                 rows = new Kept(upright);
             }
             var request = only.Request;
-            if (request is { Fit: not PhotoFit.Pad, MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
+            if (request is { Fit: not (PhotoFit.Pad or PhotoFit.Smart), MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
             {
                 // These two are saved as the rows come.
                 var file = request.Output == PhotoOutput.Jpeg ? JpegWriter.Encode(rows, data, request.Quality, FullChroma(request.Quality), ct) : WebP.EncodeLossy(rows, data, request.Quality, ct);
@@ -140,10 +140,20 @@ internal static class Engine
         if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Measure(crop, request, width, height);
-        var (savedWidth, savedHeight) = request.Fit == PhotoFit.Pad ? (request.Width!.Value, request.Height!.Value) : (targetWidth, targetHeight);
+        var (savedWidth, savedHeight) = request.Fit switch
+        {
+            PhotoFit.Pad => (request.Width!.Value, request.Height!.Value),
+            PhotoFit.Smart when Measure(crop, request with { Fit = PhotoFit.Cover }, width, height) is var cover => (Math.Min(cover.Width, targetWidth), Math.Min(cover.Height, targetHeight)),
+            _ => (targetWidth, targetHeight),
+        };
+        if (request.Fit == PhotoFit.Smart && (targetWidth > savedWidth || targetHeight > savedHeight))
+        {
+            var times = Subject.Times(targetWidth, targetHeight, crop.Width, crop.Height);
+            (targetWidth, targetHeight) = (targetWidth * times, targetHeight * times);
+        }
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
         if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
-        var maxSide = request.Output switch { PhotoOutput.WebP => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
+        var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(savedWidth, savedHeight) > maxSide)
             return new(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
         var (across, down) = orientation >= 5 ? (targetHeight, targetWidth) : (targetWidth, targetHeight);
@@ -155,10 +165,20 @@ internal static class Engine
     {
         var request = order.Request;
         if (request.Fit == PhotoFit.Pad) picture = Pad(picture, order.Width, order.Height);
+        if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         if (request.Background is { } background) Flatten(picture, background);
         else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
         else Erase(picture);
         ct.ThrowIfCancellationRequested();
+        if (request.Output == PhotoOutput.Auto)
+        {
+            // In a photo hardly any pixels are equal, and lossless files of photos are many times larger. There is no need to try.
+            var output = PhotoOutput.WebP;
+            var (lossy, lowered) = Encode(picture, request with { Output = output }, ct);
+            if (Flat(picture) && WebP.EncodeLossless(picture, ct) is { } exact && !(exact.Length > request.MaxOutputBytes) && (lossy is null || lowered < request.Quality || exact.Length <= lossy.Length * 5L / 4))
+                (lossy, lowered, output) = (exact, null, PhotoOutput.WebPLossless);
+            return Result(lossy, lowered, order with { Request = request with { Output = output } }, header, page);
+        }
         var (file, quality) = Encode(picture, request, ct);
         return Result(file, quality, order, header, page);
     }
@@ -224,6 +244,22 @@ internal static class Engine
         double Step(int quality) => Math.Log(steps(quality) + 1);
     }
 
+    /// <summary>Whether most pixels are the same as the one to the left or the one above, as in what a computer has drawn.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static bool Flat(Pixels picture)
+    {
+        const double Most = 0.6; // photos stay below a third, screenshots that were made smaller above it
+        var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
+        var (width, same) = (picture.Width, 0L);
+        for (var row = width; row < pixels.Length; row += width)
+        {
+            var line = pixels.Slice(row, width);
+            var over = pixels.Slice(row - width, width);
+            for (var x = 1; x < line.Length; x++) if (line[x] == line[x - 1] || line[x] == over[x]) same++;
+        }
+        return same >= Most * (width - 1) * (picture.Height - 1);
+    }
+
     /// <summary>The picture in the middle of a larger transparent one.</summary>
     private static Pixels Pad(Pixels picture, int width, int height)
     {
@@ -233,6 +269,14 @@ internal static class Engine
         for (var y = 0; y < picture.Height; y++)
             picture.Rgba.AsSpan(y * picture.Width * 4, picture.Width * 4).CopyTo(rgba.AsSpan(((top + y) * width + left) * 4));
         return new(width, height, rgba);
+    }
+
+    /// <summary>The part of the picture where the subject is. The picture may have been left some times larger for this.</summary>
+    private static Pixels Cut(Pixels picture, int width, int height, CancellationToken ct)
+    {
+        var times = Math.Min(picture.Width / width, picture.Height / height);
+        var (left, top) = Subject.Place(picture, width * times, height * times, ct);
+        return Resizer.Resize(picture, new(left, top, width * times, height * times), picture.Width, picture.Height, width, height, ct);
     }
 
     /// <summary>
@@ -252,7 +296,9 @@ internal static class Engine
     {
         if (request.Fit != PhotoFit.Cover)
         {
-            var scale = Math.Min(1d, Math.Min((request.Width ?? crop.Width) / (double)crop.Width, (request.Height ?? crop.Height) / (double)crop.Height));
+            // What is cut off by its content is cut off after the resize, so all of the photo has to cover the size asked for and not to fit inside.
+            var (byWidth, byHeight) = ((request.Width ?? crop.Width) / (double)crop.Width, (request.Height ?? crop.Height) / (double)crop.Height);
+            var scale = Math.Min(1d, request.Fit == PhotoFit.Smart ? Math.Max(byWidth, byHeight) : Math.Min(byWidth, byHeight));
             return (new(crop.X, crop.Y, crop.Width, crop.Height), Side(crop.Width * scale), Side(crop.Height * scale));
         }
         double wantedWidth = request.Width!.Value, wantedHeight = request.Height!.Value;
