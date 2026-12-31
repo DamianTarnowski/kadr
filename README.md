@@ -49,7 +49,7 @@ PhotoInfo? info = Photo.Inspect(bytes);
 
 // Scans and faxes in TIFF, every page. Browsers do not show TIFF, so it is let in only when asked for.
 var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
-var pages = Photo.ProcessMany(bytes, Enumerable.Range(0, info.Pages).Select(i => new PhotoRequest { Width = 1600, PageIndex = i }), limits);
+var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, info?.Pages ?? 1).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
 ```
 
 ![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
