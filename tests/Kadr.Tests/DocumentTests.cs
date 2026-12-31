@@ -171,7 +171,7 @@ public sealed class DocumentTests
         var done = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Width = 400, Output = PhotoOutput.Auto, Document = new() });
         Assert.NotNull(done.Page);
         var alone = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Width = 400, Output = done.Output, Document = new() });
-        Assert.Contains(done.Output, [PhotoOutput.WebP, PhotoOutput.WebPLossless]);
+        Assert.True(done.Output is PhotoOutput.WebP or PhotoOutput.WebPLossless);
         Assert.Equal(alone.Bytes, done.Bytes);
         Assert.Equal(alone.Page, done.Page);
     }
