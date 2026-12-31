@@ -38,14 +38,15 @@ internal readonly record struct Step(int Left, int Top, int Width, int Height, i
 /// <param name="Plays">How many times they are played; zero is for ever.</param>
 /// <param name="Pixels">The pixels to go through: for each frame those of the canvas, or its own if there are more.</param>
 /// <param name="Clear">Whether the first frame may leave something transparent.</param>
-/// <param name="Closed">Whether a canvas without transparency stays so.</param>
+/// <param name="Closed">Whether a canvas without transparency should stay so. A colour that is not in the palette of a GIF can still open it.</param>
 internal readonly record struct Reel(int Frames, long Milliseconds, int Plays, long Pixels, bool Clear, bool Closed)
 {
     [MethodImpl(Lanes.Hot)]
     public static Reel Of(ReadOnlySpan<byte> file, PhotoHeader header)
     {
         var (at, plays, frames, time, pixels) = (Animation.Start(file, header.Format), 1, 0, 0L, 0L);
-        var (clear, closed, last) = (false, true, default(Step));
+        // A canvas that the first frame has covered may open again. What was under the last frame counts as well, because it may come back.
+        var (clear, closed, last, bare) = (false, true, default(Step), true);
         for (; Animation.Next(file, header.Format, ref at, ref plays, out var step); last = step)
         {
             if (frames++ == 0) clear = step.MayBeClear || (step.Left | step.Top) != 0 || step.Width < header.Width || step.Height < header.Height;
@@ -53,9 +54,10 @@ internal readonly record struct Reel(int Frames, long Milliseconds, int Plays, l
             {
                 // What the last one leaves open has to be covered at once.
                 var covers = !step.MayBeClear && step.Left <= last.Left && step.Top <= last.Top && step.Left + step.Width >= last.Left + last.Width && step.Top + step.Height >= last.Top + last.Height;
-                if ((last.After == Leaves.Nothing || last.After == Leaves.WhatWasBefore && frames == 2) && !covers || !step.Over && step.MayBeClear) closed = false;
+                bare = last.After == Leaves.Nothing || last.After == Leaves.WhatWasBefore && bare;
+                if (bare && !covers || !step.Over && step.MayBeClear) closed = false;
             }
-            (time, pixels) = (time + step.Milliseconds, pixels + Math.Max(header.Pixels, (long)step.Width * step.Height));
+            (time, pixels) = (time + step.Milliseconds, Math.Min(pixels + Math.Max(header.Pixels, (long)step.Width * step.Height), long.MaxValue / 2));
         }
         return new(frames, time, plays, pixels, clear, closed);
     }

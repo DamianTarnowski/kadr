@@ -120,9 +120,20 @@ With `KeepAnimation` an animated GIF or WebP becomes an animated WebP. The canva
 
 **Agreement.** Every frame of 60 random GIFs (all ways to leave a frame, transparency, small frames, palettes of their own, interlaced rows) is the same as in Skia, and of 60 random WebP animations as well, up to rounding where half transparent pixels are blended. Of 80 such files saved lossless, Skia shows the same pixels, times and repeats as in the original. So does libwebp, called by Pillow, for the six GIFs below in their own size, 675 frames.
 
-**Size.** Six GIFs from Wikimedia Commons, 9.0 MB together: moving dots, a drawing of a sextant, a heart on a transparent ground, two medical scans and an old film, reduced to at most 320 px, quality 80. libwebp 1.6.0 got the pictures that Kadr had already read and resized, so its time is for saving only. Processor time on a laptop with other work, so good only for comparing.
+**Size.** Six GIFs from Wikimedia Commons, 9.0 MB together: moving dots, a drawing of a sextant, a heart on a transparent ground, two medical scans and an old film, reduced to at most 320 px, quality 80, KB:
 
-@@TABLE@@
+| | Dots | Sextant | Heart | Brain | PET | Film | All |
+|---|---|---|---|---|---|---|---|
+| The GIF in its own size | 398 | 2155 | 3349 | 444 | 1694 | 993 | 9034 |
+| Kadr, `WebP` | 1423 | 120 | 245 | 721 | 188 | 270 | 2968 |
+| libwebp 1.6.0, lossy | 1559 | 133 | 236 | 664 | 190 | 280 | 3062 |
+| ImageSharp 3.1.12, lossy | 1431 | 169 | 245 | 1376 | 181 | 1206 | 4608 |
+| Kadr, `WebPLossless` | 206 | 765 | 1215 | 404 | 1686 | 888 | 5164 |
+| libwebp 1.6.0, lossless | 377 | 709 | 1140 | 462 | 1747 | 926 | 5362 |
+| ImageSharp 3.1.12, lossless | 209 | 800 | 1139 | 464 | 1540 | 927 | 5079 |
+| Kadr, `Auto` | 206 | 120 | 245 | 404 | 188 | 270 | 1434 |
+
+libwebp was called by Pillow with method 4 and got the pictures that Kadr had already read and resized; ImageSharp resized them itself. The same quality does not mean the same in all of them: against the lossless pictures Kadr reaches 30.8 to 38.9 dB, libwebp 30.4 to 38.0 on the same files, and is 0.3 dB better in the PET scan and 0.1 in the sextant.
 
 **Where it is weak**
 

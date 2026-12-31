@@ -98,6 +98,9 @@ internal sealed class WebPMotion
         for (var y = top; y < bottom; y++) pixels.Slice(y * _width + left, wide).CopyTo(_shown.AsSpan(y * _width + left));
     }
 
+    /// <summary>Whether nothing has moved, so that it is a picture. One that could not be saved is none.</summary>
+    public bool Still => !Failed && Frames == 1;
+
     /// <summary>The whole file, or null when a frame could not be saved.</summary>
     public byte[]? File(int plays) => Failed ? null : WebP.Animation(_width, _height, plays, _clear, _file.GetBuffer().AsSpan(0, (int)_file.Length));
 
@@ -126,7 +129,10 @@ internal sealed class WebPMotion
         bool Off(uint one, uint other, int shift) => Math.Abs((int)(one >> shift & 0xFF) - (int)(other >> shift & 0xFF)) <= _tolerance;
     }
 
-    /// <summary>A part of the picture, with <paramref name="holes"/> where whole squares of this size stand still, or without them when there is no size.</summary>
+    /// <summary>
+    /// A part of the picture as it is, or, with the size of a square, one to be laid over the canvas. That has <paramref name="holes"/> where whole squares stand still, and
+    /// where pixels are not opaque. Those stand still as well, or the part could not be laid over.
+    /// </summary>
     [MethodImpl(Lanes.Hot)]
     private Pixels Piece(ReadOnlySpan<uint> picture, int left, int top, int width, int height, int side, out int holes)
     {
@@ -139,9 +145,9 @@ internal sealed class WebPMotion
             {
                 var (bottom, wide, still) = (Math.Min(y + side, height), Math.Min(side, width - x), true);
                 for (var line = y; line < bottom && still; line++) still = pixels.Slice(line * width + x, wide).SequenceEqual(_shown.AsSpan((top + line) * _width + left + x, wide));
-                if (!still) continue;
-                for (var line = y; line < bottom; line++) pixels.Slice(line * width + x, wide).Clear();
-                holes += (bottom - y) * wide;
+                for (var line = y; line < bottom; line++)
+                    foreach (ref var pixel in pixels.Slice(line * width + x, wide))
+                        if (still || pixel < 0xFF000000) (pixel, holes) = (0, holes + 1); // half transparent and laid over itself, a pixel would cover more
             }
         return new(width, height, rgba);
     }
@@ -190,6 +196,7 @@ internal sealed class WebPMotion
         _last = _file.Length;
         _file.Write(head);
         _file.Write(body);
-        (_duration, Frames, _clear) = (milliseconds, Frames + 1, _clear | clear);
+        // What the first frame leaves free stays transparent.
+        (_duration, Frames, _clear) = (milliseconds, Frames + 1, _clear | clear | (Frames == 0 && (width < _width || height < _height)));
     }
 }
