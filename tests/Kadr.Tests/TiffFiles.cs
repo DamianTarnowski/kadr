@@ -25,6 +25,9 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
     public int[] Lost { get; init; } = [];
     public int[] Longer { get; init; } = [];
     public int Orientation { get; init; }
+
+    /// <summary>Columns and rows to the inch, each as a fraction.</summary>
+    public (long, long, long, long) Resolution { get; init; }
     public int[] Others { get; init; } = [];
     public ushort[] Palette { get; init; } = [];
     public byte[] Profile { get; init; } = [];
@@ -102,6 +105,7 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
             if (page.LowFirst) fields[266] = (3, [2]);
             if (page.FaxOptions > 0) fields[292] = (4, [page.FaxOptions]);
             if (page.Orientation > 0) fields[274] = (3, [page.Orientation]);
+            if (page.Resolution is not (0, 0, 0, 0) and var (x, partX, y, partY)) (fields[282], fields[283]) = ((5, [x, partX]), (5, [y, partY]));
             if (page.Others.Length > 0) fields[338] = (3, [.. page.Others.Select(o => (long)o)]);
             if (page.Palette.Length > 0) fields[320] = (3, [.. page.Palette.Select(p => (long)p)]);
             if (page.Profile.Length > 0) fields[34675] = (7, [.. page.Profile.Select(p => (long)p)]);
@@ -119,7 +123,7 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
                     file.AddRange(values);
                     values = Number(at, 4);
                 }
-                table.AddRange([.. Number(tag, 2), .. Number(type, 2), .. Number(numbers.Length, 4), .. values, .. new byte[4 - values.Length]]);
+                table.AddRange([.. Number(tag, 2), .. Number(type, 2), .. Number(type == 5 ? numbers.Length / 2 : numbers.Length, 4), .. values, .. new byte[4 - values.Length]]);
             }
             if (file.Count % 2 == 1) file.Add(0);
             var first = Number(file.Count, 4);

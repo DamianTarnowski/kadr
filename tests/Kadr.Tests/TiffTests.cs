@@ -73,6 +73,7 @@ public sealed class TiffTests
         .. Exact.Concat(["JPEG", "JPEG, grey, tiles", "JPEG, planes"]).Select((kind, i) => TiffSample.Write(i % 2 == 1, Sample(kind))),
         TiffSample.Write(Sample("fax, 4"), Sample("RGB, LZW, differences") with { Orientation = 6 }, Sample("JPEG")),
         TiffSample.Write(Sample("inks") with { Profile = ColourTableTests.Profile("mft1", "CMYK", "Lab ") }),
+        TiffSample.Write(Sample("fax, 3, two dimensions") with { Resolution = (204, 1, 98, 1), Lost = [40, 63] }),
     ];
 
     private static int Multiplied(int x, int y, int c)
@@ -91,6 +92,8 @@ public sealed class TiffTests
 
     private static PhotoResult.Rejected Refused(byte[] file, PhotoLimits? limits = null, int page = 0) =>
         Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Same with { PageIndex = page }, limits ?? Limits, TestContext.Current.CancellationToken));
+
+    private static PhotoResult.Rejected Refused(byte[] file, PhotoRequest request) => Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, request, Limits, TestContext.Current.CancellationToken));
 
     [Theory, MemberData(nameof(Kinds))]
     public void Every_kind_gives_the_picture_it_was_made_of(string kind)
@@ -201,6 +204,40 @@ public sealed class TiffTests
         Assert.InRange(foreign, 0, read);
 
         static string Row(byte[] rgba, int y) => Convert.ToHexString(rgba, y * 341 * 4, 341 * 4);
+    }
+
+    /// <summary>A page would come out half as high as it was, and what is made of it has no resolution that could tell.</summary>
+    [Fact]
+    public void A_fax_with_half_the_rows_is_not_flat()
+    {
+        foreach (var kind in new[] { "fax, rows", "fax, 3", "fax, 3, two dimensions", "fax, 4", "fax, 4, tiles" })
+            foreach (var resolution in new[] { (204L, 1L, 98L, 1L), (200, 1, 100, 1), (80_000, 1000, 3850, 100) })
+            {
+                var sample = Sample(kind) with { Resolution = resolution };
+                var (width, height) = (sample.Width, sample.Height * 2);
+                var rows = sample.Expected().Chunk(width * 4).SelectMany(row => new[] { row, row }).ToArray();
+                byte[] expected = [.. rows.SelectMany(row => row)];
+                var file = TiffSample.Write(sample);
+                var done = Done(Photo.Process(file, Same, Limits, TestContext.Current.CancellationToken));
+                Assert.Equal((width, height, new PhotoHeader(PhotoFormat.Tiff, width, height)), (done.Width, done.Height, done.Source));
+                Assert.Equal(expected, Png.Decode(done.Bytes)!.Rgba);
+
+                // Whatever counts pixels counts these.
+                var info = Photo.Inspect(file)!;
+                Assert.Equal((width, height), (info.Width, info.Height));
+                var part = Done(Photo.Process(file, Same with { Crop = new(0, height - 5, width, 5) }, Limits, TestContext.Current.CancellationToken));
+                Assert.Equal(rows[^5..].SelectMany(row => row), Png.Decode(part.Bytes)!.Rgba);
+                Assert.Equal(PhotoRejection.CropOutside, Refused(file, Same with { Crop = new(0, height - 5, width, 6) }).Reason);
+                Assert.Equal(PhotoRejection.TooLarge, Refused(file, Limits with { MaxPixels = width * height - 1 }).Reason);
+                Done(Photo.Process(file, Same, Limits with { MaxPixels = width * height }, TestContext.Current.CancellationToken));
+                var turned = Done(Photo.Process(TiffSample.Write(true, Sample("RGB"), sample with { Orientation = 6 }), Same with { PageIndex = 1 }, Limits, TestContext.Current.CancellationToken));
+                Assert.Equal(Turn.Upright(new(width, height, expected), 6).Rgba, Png.Decode(turned.Bytes)!.Rgba);
+            }
+        // Everything else is as it is stored.
+        foreach (var resolution in new[] { (204L, 1L, 196L, 1L), (204, 1, 391, 1), (98, 1, 204, 1), (300, 1, 100, 1), (204, 0, 98, 0), (0, 1, 0, 1), (204, 1, 0, 1), (0, 1, 98, 1) })
+            Assert.Equal(Sample("fax, 4").Expected(), Decode(TiffSample.Write(Sample("fax, 4") with { Resolution = resolution }))!.Rgba);
+        foreach (var kind in new[] { "1 bit", "RGB, LZW" })
+            Assert.Equal(Sample(kind).Expected(), Decode(TiffSample.Write(Sample(kind) with { Resolution = (204, 1, 98, 1) }))!.Rgba);
     }
 
     /// <summary>Without marks nobody knows where the next row begins.</summary>

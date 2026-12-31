@@ -36,7 +36,7 @@ public enum PhotoFormat
 /// </summary>
 /// <param name="Format">Format found in the bytes.</param>
 /// <param name="Width">Stored width in pixels, before it is turned the right way up.</param>
-/// <param name="Height">Stored height in pixels, before it is turned.</param>
+/// <param name="Height">Stored height in pixels, before it is turned. Of a fax in TIFF with half as many rows to the inch as columns, 204 × 98, every row counts twice, because it is read that way.</param>
 public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Height)
 {
     /// <summary>Total number of pixels.</summary>

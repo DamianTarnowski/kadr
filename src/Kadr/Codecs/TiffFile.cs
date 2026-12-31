@@ -100,6 +100,9 @@ internal readonly ref struct TiffFile(ReadOnlySpan<byte> file)
     /// <summary>The first number under a tag, or another one when there is none.</summary>
     public uint Number(int table, int tag, uint otherwise = 0) => Find(table, tag) is { Count: > 0 } field ? Value(field, 0) : otherwise;
 
+    /// <summary>The first fraction under a tag, or not a number.</summary>
+    public double Fraction(int table, int tag) => Find(table, tag) is { Type: 5, Count: > 0 } field ? Long(field.At) / (double)Long(field.At + 4) : double.NaN;
+
     /// <summary>The values of a field as they are, when they are bytes.</summary>
     public ReadOnlySpan<byte> Bytes(Field field) => field.Size == 1 ? _file.Slice(field.At, field.Count) : default;
 
@@ -119,6 +122,15 @@ internal sealed class TiffPage
 
     public int Width { get; private init; }
     public int Height { get; private init; }
+
+    /// <summary>
+    /// How often every row is shown. The usual faxes have 204 columns to the inch and only 98 rows. Shown once, a page would be half as high as it was, and a file made of it
+    /// could not say so. Twice is what the finer faxes have, 196.
+    /// </summary>
+    public int Times { get; private init; } = 1;
+
+    /// <summary>The height with every row shown as often as it has to be.</summary>
+    public int Tall => (int)Math.Min((long)Height * Times, int.MaxValue);
 
     /// <summary>Bits of a sample, samples of a pixel, and how many of those say its colour.</summary>
     public int Bits { get; private set; }
@@ -161,7 +173,10 @@ internal sealed class TiffPage
     public static TiffPage? Size(TiffFile file, int table)
     {
         var (width, height) = (file.Number(table, 256), file.Number(table, 257));
-        return width is 0 or > int.MaxValue || height is 0 or > int.MaxValue ? null : new() { Width = (int)width, Height = (int)height };
+        if (width is 0 or > int.MaxValue || height is 0 or > int.MaxValue) return null;
+        // Only of faxes is it known that their rows are that far apart.
+        var flat = file.Number(table, 259) is FaxRows or Fax3 or Fax4 && file.Fraction(table, 282) / file.Fraction(table, 283) is > 1.8 and < 2.3;
+        return new() { Width = (int)width, Height = (int)height, Times = flat ? 2 : 1 };
     }
 
     /// <summary>Null when the table makes no sense, and when something is <paramref name="missing"/> here to read the page.</summary>
