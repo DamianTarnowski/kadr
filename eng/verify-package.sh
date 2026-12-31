@@ -11,7 +11,8 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 repo=$PWD
 version=$(dotnet msbuild src/Kadr -getProperty:Version)
-python3 eng/release-notes.py "$version" > "$work/notes.md"
+# A release asks for the date in its first step.
+python3 eng/release-notes.py "$version" --draft > "$work/notes.md"
 python3 eng/check-package.py "$out" "$version" "$(git rev-parse HEAD)"
 
 cp global.json "$work"

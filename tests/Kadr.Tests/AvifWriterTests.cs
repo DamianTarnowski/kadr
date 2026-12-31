@@ -213,8 +213,11 @@ public sealed class AvifWriterTests
         // Also in the middle: this one takes a second or more.
         using var soon = new CancellationTokenSource();
         var large = Drawn(Kind.Rough, 1400, 1400);
-        soon.CancelAfter(50);
+        // A thread of its own: the timer of CancelAfter waits for the thread pool, which the other tests keep busy.
+        var stop = new Thread(() => { Thread.Sleep(50); soon.Cancel(); });
+        stop.Start();
         Assert.ThrowsAny<OperationCanceledException>(() => AvifWriter.Encode(large, 80, soon.Token));
+        stop.Join();
     }
 
     /// <summary>Checks the pixels, and returns the file with all planes one after another.</summary>
