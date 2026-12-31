@@ -7,7 +7,7 @@ public sealed record PhotoLimits
 {
     private const int MostSide = 65_535;
 
-    // Written out, so that a format added one day is not let in by programs that never heard of it.
+    // Written out, so that a new format is let in only by a decision, which the changelog then tells.
     private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif];
 
     /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all six formats.</summary>

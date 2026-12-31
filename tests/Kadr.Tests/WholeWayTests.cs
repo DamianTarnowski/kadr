@@ -98,6 +98,17 @@ public sealed class WholeWayTests
         Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(file))[..16]);
     }
 
+    /// <summary>All the ways through the AV1 decoder, which has other instructions on every processor.</summary>
+    [Theory]
+    [InlineData(PhotoOutput.WebPLossless, null, "55AB75F5921B0519")]
+    [InlineData(PhotoOutput.WebP, 40, "384AF31A0F598FD3")]
+    public void Pictures_from_avif_are_the_same_everywhere(PhotoOutput output, int? width, string expected)
+    {
+        using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var file in AvifTests.Samples) all.AppendData(Done(Photo.Process(file, new() { Output = output, Width = width }, cancellationToken: TestContext.Current.CancellationToken)));
+        Assert.Equal(expected, Convert.ToHexString(all.GetHashAndReset())[..16]);
+    }
+
     [Theory, InlineData(100, 50), InlineData(50, 100), InlineData(100, 100), InlineData(13, 13)]
     public void A_jpeg_hidden_in_another_is_not_shown(int width, int height)
     {
@@ -276,7 +287,7 @@ public sealed class WholeWayTests
         List<byte[]> files = [Samples.WebP(48, 36, 90, 60), Samples.WebP(48, 36, 90, null), Samples.Gif(40, 30), Samples.File(PhotoFormat.Bmp), Samples.Progressive(),
             Samples.Encode(wide, SKEncodedImageFormat.Png), Samples.Encode(wide, SKEncodedImageFormat.Jpeg), Samples.Encode(wide, SKEncodedImageFormat.Webp),
             Samples.WithExif(Samples.File(PhotoFormat.Jpeg), 6), With(Samples.File(PhotoFormat.Png), Chunk("cICP", [12, 13, 0, 1])), With(Samples.File(PhotoFormat.Png), Chunk("gAMA", [0, 0, 0x80, 0])),
-            .. ColourTableTests.Photos()];
+            .. AvifTests.Samples, .. ColourTableTests.Photos()];
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
         var limits = new PhotoLimits { MaxPixels = 200_000 };
