@@ -28,7 +28,18 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
     private const uint Bytes = 3 << 8, Second = 1 << 14, Stop = 1 << 15;
     private const int CountShift = 8, FurtherShift = 10, ValueShift = 16;
 
+    /// <summary>The order in which lengths of the code for code lengths are stored.</summary>
+    internal static ReadOnlySpan<byte> LengthOrder => [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
     private static readonly uint[] CodeEntries = BuildCodeEntries(), DistanceEntries = BuildDistanceEntries();
+
+    // The codes that every program knows. They are built once, as a block with them may take ten bits and hold nothing, and there can be millions of those.
+    private static readonly uint[] KnownCodes = BuildKnown(CodeEntries, 1 << Root, Root, [.. Enumerable.Repeat((byte)8, 144), .. Enumerable.Repeat((byte)9, 112), .. Enumerable.Repeat((byte)7, 24), .. Enumerable.Repeat((byte)8, 8)]);
+    private static readonly uint[] KnownDistances = BuildKnown(DistanceEntries, 1 << DistanceRoot, DistanceRoot, [.. Enumerable.Repeat((byte)5, 32)]);
+
+    // For a distance below 16: the bytes of a vector filled with rounds of that many bytes, and how many of them are in whole rounds.
+    private static readonly byte[] Turns = [.. Enumerable.Range(0, Vector128Size * Vector128Size).Select(i => (byte)(i % 16 % Math.Max(i / 16, 1)))];
+    private static readonly byte[] Rounds = [.. Enumerable.Range(0, Vector128Size).Select(distance => (byte)(distance == 0 ? 0 : 16 / distance * distance))];
 
     private enum State { Start, Header, Stored, Coded, Ended, Short, Broken }
 
@@ -36,9 +47,10 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
     private readonly byte[] _data = new byte[Together + sizeof(ulong)]; // some of the packed data, joined, with zeros after the last of them
     private readonly byte[] _room = GC.AllocateUninitializedArray<byte>(Window + (int)Math.Min(most + (long)Ahead, total) + Room);
     // Codes are complete, so every second table serves at least two symbols.
-    private readonly uint[] _codes = new uint[(1 << Root) + Codes / 2 * (1 << 15 - Root)];
-    private readonly uint[] _distances = new uint[(1 << DistanceRoot) + 32 / 2 * (1 << 15 - DistanceRoot)];
-    // Kept of the last code for bytes and lengths: its symbols from the shortest code on, where each length begins among them, and the code of each symbol.
+    private readonly uint[] _ownCodes = new uint[(1 << Root) + Codes / 2 * (1 << 15 - Root)];
+    private readonly uint[] _ownDistances = new uint[(1 << DistanceRoot) + 32 / 2 * (1 << 15 - DistanceRoot)];
+    private uint[] _codes = KnownCodes, _distances = KnownDistances; // those of the present block; the known ones are shared and never written to
+    // Kept of the last own code for bytes and lengths: its symbols from the shortest code on, where each length begins among them, and the code of each symbol.
     private readonly ushort[] _sorted = new ushort[Codes], _places = new ushort[Codes];
     private readonly int[] _firsts = new int[17];
     private State _state;
@@ -160,7 +172,8 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
         ct.ThrowIfCancellationRequested(); // a block may hold nothing, and there can be millions of those
         _state = Next();
         if (Over) _state = State.Short;
-        (_paired, _blockStart) = (false, _filled);
+        // No two of the known codes fit in one look, so there is nothing to join.
+        (_paired, _blockStart) = (_codes == KnownCodes, _filled);
     }
 
     private State Next()
@@ -183,14 +196,11 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
                 _at += 4;
                 return State.Stored;
             case 1:
-                Span<byte> known = stackalloc byte[Codes + 32];
-                known[..144].Fill(8);
-                known[144..256].Fill(9);
-                known[256..280].Fill(7);
-                known[280..Codes].Fill(8);
-                known[Codes..].Fill(5);
-                return Build(known[..Codes], CodeEntries, _codes, Root, _sorted, _places, _firsts) && Build(known[Codes..], DistanceEntries, _distances, DistanceRoot, stackalloc ushort[32], stackalloc ushort[32], stackalloc int[17]) ? State.Coded : State.Broken;
-            case 2: return ReadCodes() ? State.Coded : State.Broken;
+                (_codes, _distances) = (KnownCodes, KnownDistances);
+                return State.Coded;
+            case 2:
+                (_codes, _distances) = (_ownCodes, _ownDistances);
+                return ReadCodes() ? State.Coded : State.Broken;
             default: return State.Broken;
         }
     }
@@ -208,9 +218,8 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
         lengths.Clear();
         small.Clear();
         var (codes, distances, count) = (Read(5) + 257, Read(5) + 1, Read(4) + 4);
-        if (codes > 286 || distances > Distances) return false;
-        ReadOnlySpan<byte> order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
-        for (var i = 0; i < count; i++) small[order[i]] = (byte)Read(3);
+        if (codes > 286 || distances > Distances) return false; // the few symbols above stand for nothing, and zlib refuses such a block as well
+        for (var i = 0; i < count; i++) small[LengthOrder[i]] = (byte)Read(3);
         Span<uint> table = stackalloc uint[128];
         if (!Build(small, CodeEntries.AsSpan(0, 19), table, 7, stackalloc ushort[19], stackalloc ushort[19], stackalloc int[17], whole: true)) return false;
         for (var at = 0; at < codes + distances;)
@@ -226,7 +235,7 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
             if (symbol == 16) lengths.Slice(at, repeat).Fill(lengths[at - 1]); // zeros are there already
             at += repeat;
         }
-        return lengths[256] != 0 && Build(lengths[..codes], CodeEntries, _codes, Root, _sorted, _places, _firsts) && Build(lengths.Slice(codes, distances), DistanceEntries, _distances, DistanceRoot, stackalloc ushort[32], stackalloc ushort[32], stackalloc int[17]);
+        return lengths[256] != 0 && Build(lengths[..codes], CodeEntries, _ownCodes, Root, _sorted, _places, _firsts) && Build(lengths.Slice(codes, distances), DistanceEntries, _ownDistances, DistanceRoot, stackalloc ushort[32], stackalloc ushort[32], stackalloc int[17]);
     }
 
     /// <summary>False for a code that has gaps or overlaps. One symbol alone may take one bit, and none at all is right as long as no code is used.</summary>
@@ -250,9 +259,9 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
         {
             firsts.Clear();
             if (longest > 1 || whole) return false;
-            table[..(1 << root)].Fill(Stop | Second | 1);
             var only = lengths.IndexOf((byte)1);
-            if (only >= 0) for (var i = 0; i < 1 << root; i += 2) table[i] = entries[only] | 1;
+            (table[0], table[1]) = (only >= 0 ? entries[only] | 1 : Stop | Second | 1, Stop | Second | 1);
+            for (var size = 2; size < 1 << root; size *= 2) table[..size].CopyTo(table[size..]);
             return true;
         }
         next.CopyTo(firsts);
@@ -296,7 +305,7 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
     private void Pair()
     {
         _paired = true;
-        var table = _codes.AsSpan(0, 1 << Root);
+        var table = _ownCodes.AsSpan(0, 1 << Root);
         // Codes from the shortest to the longest, each with what stands in the table.
         Span<(int Code, uint Entry)> single = stackalloc (int, uint)[256];
         Span<int> ends = stackalloc int[Root + 1];
@@ -483,10 +492,11 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
     {
         if (distance < Vector128Size)
         {
-            // A few bytes over and over. After some rounds of them the same bytes also lie further back.
-            var rounds = Vector128Size / distance * distance + (Vector128Size % distance == 0 ? 0 : distance);
-            for (var i = Math.Min(rounds, count); i > 0; i--, to++, count--) room[to] = room[to - distance];
-            distance = rounds;
+            // A few bytes over and over: as many whole rounds of them as one vector holds are written at a time.
+            var rounds = Rounds[distance];
+            var several = Vector128.Shuffle(Vector128.Create(room.Slice(to - distance, Vector128Size)), Vector128.Create(Turns.AsSpan(distance * Vector128Size, Vector128Size)));
+            for (; count > 0; count -= rounds, to += rounds) several.CopyTo(room[to..]);
+            return;
         }
         for (; count > 0; count -= Vector128Size, to += Vector128Size) Vector128.Create(room.Slice(to - distance, Vector128Size)).CopyTo(room[to..]);
     }
@@ -524,6 +534,13 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
             (sum, sums) = (sum % Prime, sums % Prime);
         }
         return sums << 16 | sum;
+    }
+
+    private static uint[] BuildKnown(uint[] entries, int size, int root, byte[] lengths)
+    {
+        var table = new uint[size];
+        Build(lengths, entries, table, root, new ushort[lengths.Length], new ushort[lengths.Length], new int[17]);
+        return table;
     }
 
     private static uint[] BuildCodeEntries()
