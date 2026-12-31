@@ -12,6 +12,7 @@
     <None Include="../../NOTICE" Pack="true" PackagePath="/" Visible="false" />
     <None Include="../../PATENTS" Pack="true" PackagePath="/" Visible="false" />
     <EmbeddedResource Include="Subject.bin" LogicalName="Kadr.Subject.bin" />
+    <EmbeddedResource Include="Documents/Page.bin" LogicalName="Kadr.Page.bin" />
     <EmbeddedResource Include="Codecs/Av1.bin" LogicalName="Kadr.Av1.bin" />
     <InternalsVisibleTo Include="Kadr.Tests" />
     <InternalsVisibleTo Include="Kadr.Bench" />
