@@ -76,7 +76,7 @@ internal sealed partial class Av1Writer
     }
 
     // What was found out by trying, over photos of different sizes and qualities.
-    internal static float BitWorth = 0.1f, RoughWorth = 0.45f, MatrixWeight = 0f, Calm = 0.3f, CalmMiddle = 7.5f;
+    internal static float BitWorth = 0.1f, RoughWorth = 0.45f, MatrixWeight = 0f, Calm = 0.2f, CalmMiddle = 7.5f;
     internal static int ColourStep = 0, LightMatrix = 5, ColourMatrix = 5, Segments = 8;
 
     private Av1Writer(Av1Header header, ushort[][] source)
