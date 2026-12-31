@@ -294,7 +294,7 @@ public sealed class WholeWayTests
         var (round, done) = (0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
-            var broken = (byte[])files[round % files.Count].Clone();
+            var broken = random.Next(6) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
             for (var i = random.Next(1, 6); i > 0; i--) broken[random.Next(random.Next(3) > 0 ? Math.Min(400, broken.Length) : broken.Length)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
             if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
             var requests = new PhotoRequest[random.Next(3) == 0 ? random.Next(2, 5) : 1];

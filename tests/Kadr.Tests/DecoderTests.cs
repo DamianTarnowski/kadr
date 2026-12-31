@@ -286,8 +286,8 @@ public sealed class DecoderTests
         var (round, read) = (0, 0);
         for (; (seconds > 0 || round < 12_000) && DateTime.UtcNow < until; round++)
         {
-            var broken = (byte[])files[round % files.Count].Clone();
-            for (var i = random.Next(1, 7); i > 0; i--) broken[random.Next(random.Next(2) == 0 ? broken.Length : Math.Min(800, broken.Length))] = (byte)random.Next(256);
+            var broken = format == PhotoFormat.Avif && round % 3 == 0 ? AvifTests.Mixed(random) : random.Next(5) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
+            for (var i = random.Next(format == PhotoFormat.Avif && round % 3 == 0 ? 0 : 1, 7); i > 0; i--) broken[random.Next(random.Next(2) == 0 ? broken.Length : Math.Min(800, broken.Length))] = (byte)random.Next(256);
             var part = broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length);
             var picture = format switch
             {

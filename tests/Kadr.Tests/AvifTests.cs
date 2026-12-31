@@ -244,6 +244,46 @@ public sealed class AvifTests
         return [.. file.AsSpan(0, links + 12), .. notes, .. file.AsSpan(links + 12)];
     }
 
+    /// <summary>A file made of parts of the samples that do not belong together, one picture or a grid.</summary>
+    public static byte[] Mixed(Random random)
+    {
+        var (name, width, height) = Whole[random.Next(Whole.Length)];
+        var data = new List<byte>();
+        for (var i = random.Next(1, 7); i > 0; i--)
+        {
+            // Most of them from the picture whose size the file has, or nothing would ever be read.
+            var units = Units.Value[random.Next(3) == 0 ? Whole[random.Next(Whole.Length)].Name : name];
+            if (random.Next(3) == 0) foreach (var unit in units) data.AddRange(unit);
+            else data.AddRange(units[random.Next(units.Length)]);
+        }
+        byte[] all = [.. data];
+        for (var i = random.Next(3); i > 0; i--) all[random.Next(Math.Min(all.Length, 40))] = (byte)random.Next(256);
+        var (across, down) = (random.Next(1, 4), random.Next(1, 4));
+        return Made(all, width, height, random.Next(3) > 0 ? null : (across, down, width * across - random.Next(width), height * down - random.Next(height)));
+    }
+
+    private static readonly (string Name, int Width, int Height)[] Whole =
+        [("full-colour", 97, 75), ("grain", 97, 75), ("grey", 97, 75), ("half-colour", 97, 75), ("plain", 97, 75), ("rav1e", 130, 90), ("screen", 200, 120), ("ten-bits", 97, 75), ("tiles", 300, 140), ("twelve-bits", 97, 75), ("widened", 256, 128)];
+
+    /// <summary>The units that the data of each sample consist of: headers, tiles and the marks between them.</summary>
+    private static readonly Lazy<Dictionary<string, byte[][]>> Units = new(() => Whole.ToDictionary(sample => sample.Name, sample =>
+    {
+        var data = Data(sample.Name);
+        var units = new List<byte[]>();
+        for (var at = 0; at < data.Length;)
+        {
+            Assert.Equal(2, data[at] & 2); // it has a length
+            var (from, length, next) = (at, 0, at + ((data[at] & 4) != 0 ? 2 : 1));
+            for (var shift = 0; ; shift += 7)
+            {
+                length |= (data[next] & 127) << shift;
+                if (data[next++] < 128) break;
+            }
+            units.Add(data[from..(at = next + length)]);
+        }
+        return units.ToArray();
+    }));
+
     /// <summary>The AV1 data of a sample with one picture.</summary>
     private static byte[] Data(string name)
     {

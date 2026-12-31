@@ -227,4 +227,19 @@ internal static class Samples
         }
         return file;
     }
+
+    /// <summary>One of the files with a piece missing, there twice, or taken from any of them.</summary>
+    public static byte[] Patched(List<byte[]> files, int number, Random random)
+    {
+        byte[] file = files[number % files.Count], other = files[random.Next(files.Count)];
+        var (at, from) = (random.Next(file.Length), random.Next(other.Length));
+        var (length, taken) = (random.Next(Math.Min(300, file.Length - at) + 1), random.Next(Math.Min(300, other.Length - from) + 1));
+        return random.Next(4) switch
+        {
+            0 => [.. file.AsSpan(0, at), .. file.AsSpan(at + length)],
+            1 => [.. file.AsSpan(0, at + length), .. file.AsSpan(at)],
+            2 => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(at)],
+            _ => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(Math.Min(file.Length, at + taken))],
+        };
+    }
 }
