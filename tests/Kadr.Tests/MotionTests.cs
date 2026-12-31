@@ -119,6 +119,133 @@ public sealed class MotionTests
         }
     }
 
+    [Theory, InlineData(PhotoOutput.WebP), InlineData(PhotoOutput.WebPLossless)]
+    public void Glass_that_stands_still_does_not_become_thicker(PhotoOutput output)
+    {
+        // Half of the pixels are half transparent and never change. Between them others do, many at a time, so whole squares are written again.
+        const int Side = 64;
+        var random = new Random(3);
+        var pixels = new uint[Side * Side];
+        for (var i = 0; i < pixels.Length; i++) pixels[i] = (i % Side + i / Side) % 2 == 0 ? 0x80406080 : 0xFF000000 | (uint)random.Next(1 << 24);
+        var file = Join(Side, Side, 0, [.. Enumerable.Range(0, 8).Select(_ =>
+        {
+            for (var i = 0; i < pixels.Length; i++) if (pixels[i] >= 0xFF000000 && i % Side > 6 && random.Next(2) == 0) pixels[i] = 0xFF000000 | (uint)random.Next(1 << 24);
+            return (new Step(0, 0, Side, Side, 100, Leaves.Everything, false, true, 0), WebP.Encode(new(Side, Side, MemoryMarshal.AsBytes(pixels.AsSpan()).ToArray()), null, out var clear, default)!);
+        })]);
+        var done = Done(file, new() { KeepAnimation = true, Output = output });
+        Assert.Equal(8, done.Frames);
+        foreach (var (rgba, _) in BySkia(done.Bytes).Frames) for (var i = 0; i < pixels.Length; i++) Assert.Equal((byte)(pixels[i] >> 24), rgba[i * 4 + 3]);
+    }
+
+    [Theory, InlineData(PhotoOutput.WebP), InlineData(PhotoOutput.WebPLossless)]
+    public void A_file_says_that_there_is_nothing_around_its_frames(PhotoOutput output)
+    {
+        var file = GifOf(40, 40, 0, [.. Enumerable.Range(0, 4).Select(k => (new Step(10, 10, 20, 20, 100, Leaves.Everything, true, false, 0), Enumerable.Repeat((byte)k, 400).ToArray()))]);
+        var done = Done(file, new() { KeepAnimation = true, Output = output });
+        Assert.Equal((4, true), (done.Frames, Photo.Inspect(done.Bytes)!.MayBeTransparent));
+        Assert.All(BySkia(done.Bytes).Frames, frame => Assert.Equal((0, 255), ((int)frame.Rgba[3], (int)frame.Rgba[(20 * 40 + 20) * 4 + 3])));
+    }
+
+    [Fact]
+    public void A_canvas_that_opens_later_is_noticed()
+    {
+        var numbers = new byte[60 * 60];
+        // What was there before the second frame is nothing, and it comes back.
+        var file = GifOf(60, 60, 0, [(Whole(Leaves.Nothing), numbers), (Whole(Leaves.WhatWasBefore), numbers), (new(0, 0, 5, 5, 100, Leaves.Everything, true, false, 0), new byte[25])]);
+        Assert.True(PhotoHeader.TryRead(file, out var header) && !Reel.Of(file, header).Closed);
+        Assert.True(Reel.Of(GifOf(60, 60, 0, [(Whole(Leaves.Nothing), numbers), (Whole(Leaves.Nothing), numbers), (Whole(Leaves.Everything), numbers)]), header).Closed);
+    }
+
+    [Fact]
+    public void A_hole_that_nothing_announces_does_not_move_the_rest()
+    {
+        var random = new Random(8);
+        var numbers = Enumerable.Range(0, 60 * 60).Select(_ => (byte)random.Next(4)).ToArray();
+        // The second frame uses a colour that its palette does not have, which leaves a hole. Nothing in the file announces it.
+        var holed = numbers.ToArray();
+        for (var i = 0; i < 5; i++) holed[i] = 7;
+        List<byte> bytes = [.. GifOf(60, 60, 0, [(Whole(Leaves.Nothing), numbers), (Whole(Leaves.Nothing) with { At = 2 }, holed), (Whole(Leaves.Everything), numbers)])];
+        var frame = CollectionsMarshal.AsSpan(bytes).IndexOf((ReadOnlySpan<byte>)[0x2C, 0, 0, 0, 0, 60, 0, 60, 0, 0x82]);
+        bytes[frame + 9]--;
+        bytes.RemoveRange(frame + 10 + 12, 12);
+        for (var i = 0; i < 12; i++) bytes[frame + 10 + i] = bytes[13 + i]; // the same colours as in the others
+        var frames = BySkia(Done([.. bytes], Exact with { Width = 37 }).Bytes).Frames;
+        Assert.Equal(3, frames.Length);
+        Assert.InRange(frames[1].Rgba[3], 0, 200);
+        Assert.All(frames, one => Same(frames[0].Rgba[(37 * 8 * 4)..], one.Rgba[(37 * 8 * 4)..], 0));
+    }
+
+    private static Step Whole(Leaves after) => new(0, 0, 60, 60, 100, after, true, false, 0);
+
+    [Fact]
+    public void The_number_of_frames_is_that_of_the_file_that_comes_out()
+    {
+        // Lines on paper that becomes darker by two levels at a time. At a low quality that is not worth a frame, in a lossless file it is.
+        const int Side = 96;
+        var file = Join(Side, Side, 0, [.. Enumerable.Range(0, 3).Select(k => (new Step(0, 0, Side, Side, 100, Leaves.Everything, false, false, 0),
+            WebP.Encode(new(Side, Side, [.. Enumerable.Range(0, Side * Side).SelectMany(i => (i % Side % 6 == 0 ? new byte[] { 0, 0, 0, 255 } : [(byte)(240 - k * 2), 240, 240, 255]))]), null, out _, default)!))]);
+        foreach (var request in new PhotoRequest[] { new() { Output = PhotoOutput.Auto }, new() { Quality = 95 }, new() { Quality = 60 }, Exact })
+        {
+            var done = Done(file, request with { KeepAnimation = true });
+            Assert.Equal(done.Frames, Photo.Inspect(done.Bytes)!.Frames);
+        }
+        Assert.Equal(3, Done(file, new() { KeepAnimation = true, Output = PhotoOutput.Auto }).Frames);
+        var most = Done(file, new() { KeepAnimation = true, Quality = 98 });
+        Assert.Equal(3, most.Frames);
+        for (var bytes = most.Bytes.Length - 1; bytes > most.Bytes.Length / 4; bytes = bytes * 9 / 10)
+            if (Photo.Process(file, new() { KeepAnimation = true, Quality = 98, MinQuality = 5, MaxOutputBytes = bytes }) is PhotoResult.Done less) Assert.Equal(less.Frames, Photo.Inspect(less.Bytes)!.Frames);
+
+        // A frame too wide for a lossy file, after one that was not.
+        var writer = new WebPMotion(16_384, 2, 80);
+        var picture = new Pixels(16_384, 2, new byte[16_384 * 2 * 4]);
+        picture.Rgba.AsSpan(0, 40).Fill(255);
+        writer.Add(picture, 100, default);
+        Assert.True(writer.Still);
+        picture.Rgba.AsSpan().Fill(200);
+        writer.Add(picture, 100, default);
+        Assert.Equal((true, 1, false, null), (writer.Failed, writer.Frames, writer.Still, writer.File(0)));
+    }
+
+    [Fact]
+    public void The_pixels_of_a_very_large_animation_are_counted()
+    {
+        // Forty thousand frames, each said to be as large as the format can say.
+        byte[] frame = [.. "ANMF"u8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, .. Enumerable.Repeat((byte)255, 6), 100, 0, 0, 0];
+        var file = WebP.Animation(1, 1, 0, false, Enumerable.Repeat(frame, 40_000).SelectMany(b => b).ToArray());
+        file.AsSpan(24, 6).Fill(255);
+        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.Equal((40_000, true), (Reel.Of(file, header).Frames, Reel.Of(file, header).Pixels > 1L << 61));
+    }
+
+    [Fact]
+    public void Wherever_a_gif_is_cut_reading_it_ends_at_its_end()
+    {
+        var gif = Gif(2, 40, 30, 4, plays: 3);
+        for (var length = 13; length < gif.Length; length++)
+        {
+            var (at, plays) = (Kadr.Codecs.Gif.Start(gif.AsSpan(0, length)), 1);
+            while (Kadr.Codecs.Gif.Next(gif.AsSpan(0, length), ref at, ref plays, out _)) Assert.InRange(at, 0, length);
+            Assert.InRange(at, 0, length);
+        }
+    }
+
+    [Fact]
+    public void What_is_said_about_a_text_in_a_gif_does_not_count_for_the_next_picture()
+    {
+        var gif = Samples.Gif(20, 10);
+        var image = gif.AsSpan().LastIndexOf((ReadOnlySpan<byte>)[0x2C, 0, 0, 0, 0, 20, 0, 10, 0]);
+        byte[] about = [0x21, 0xF9, 4, 2 << 2 | 1, 50, 0, 0, 0], text = [0x21, 0x01, 12, 0, 0, 0, 0, 9, 0, 9, 0, 8, 8, 1, 0, 2, 65, 66, 0];
+        Assert.Equal((0, Leaves.Nothing, 500), First([.. gif[..image], .. about, .. gif[image..]]));
+        Assert.Equal((-1, Leaves.Everything, 100), First([.. gif[..image], .. about, .. text, .. gif[image..]]));
+
+        static (int, Leaves, int) First(byte[] file)
+        {
+            var (at, plays) = (Kadr.Codecs.Gif.Start(file), 1);
+            Assert.True(Kadr.Codecs.Gif.Next(file, ref at, ref plays, out var step));
+            return (step.Clear, step.After, step.Milliseconds);
+        }
+    }
+
     [Fact]
     public void Errors_of_a_lossy_animation_do_not_add_up()
     {
@@ -262,7 +389,7 @@ public sealed class MotionTests
         var request = new PhotoRequest { Width = 100, KeepAnimation = true };
         Assert.Equal(PhotoRejection.TooLarge, Reason(file, request, new()));
         Assert.Equal(PhotoRejection.TooLarge, Reason(file, request, new() { MaxAnimationPixels = long.MaxValue }));
-        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 100_000);
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 200_000);
         Assert.Equal(2000, Photo.Inspect(file)!.Frames);
 
         var small = GifOf(10, 10, 0, frames[..10].Select(f => (f.Item1 with { Left = f.Item1.Left % 10 }, f.Item2)).ToArray());

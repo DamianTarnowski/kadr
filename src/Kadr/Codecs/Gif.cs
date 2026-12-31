@@ -54,6 +54,7 @@ internal static class Gif
                     if (kind == 0xFF && file.Length - at >= 16 && file[at] == 11 && (file.Slice(at + 1, 11).SequenceEqual("NETSCAPE2.0"u8) || file.Slice(at + 1, 11).SequenceEqual("ANIMEXTS1.0"u8)) && file[at + 12] >= 3 && file[at + 13] == 1)
                         plays = BinaryPrimitives.ReadUInt16LittleEndian(file[(at + 14)..]) is > 0 and var again ? Math.Min(again + 1, ushort.MaxValue) : 0;
                     if (!SkipBlocks(file, ref at)) return false;
+                    if (kind == 0x01) (clear, after, duration) = (-1, Leaves.Everything, 0); // text, which nobody shows, but what was said before it was meant for it
                     break;
                 case 0x2C:
                     if (file.Length - at >= 10)
@@ -63,7 +64,7 @@ internal static class Gif
                         at += 9;
                         if (ReadPalette(file, file[at - 1], ref at, out _))
                         {
-                            at++; // the size of the codes
+                            at = Math.Min(at + 1, file.Length); // the size of the codes
                             SkipBlocks(file, ref at);
                             return true;
                         }
@@ -109,8 +110,10 @@ internal static class Gif
         {
             int length = file[at++];
             if (length == 0) return true;
+            if (length > file.Length - at) break;
             at += length;
         }
+        at = file.Length;
         return false;
     }
 

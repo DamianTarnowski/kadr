@@ -49,7 +49,7 @@ internal static class Motion
         if (prints.Count == 0) return results;
 
         var colour = Colour.Of(data, header.Format);
-        var sound = Run(data, header, reel, colour, prints, null, ct);
+        var sound = Run(data, header, ref reel, colour, prints, null, ct);
         foreach (var print in prints) results[print.Order.Index] = sound ? Finish(print, data) : Engine.Unreadable(header, null);
         return results;
 
@@ -57,9 +57,7 @@ internal static class Motion
         {
             var request = print.Order.Request;
             var (lossy, exact) = (print.Lossy, print.Exact);
-            // All frames look the same at this size, so it is a picture.
-            if ((lossy ?? exact)!.Frames == 1) return Engine.Process(data, header, 0, [request with { KeepAnimation = false }], limits, ct)[0];
-            var (output, file, quality) = (PhotoOutput.WebPLossless, exact?.File(reel.Plays), (int?)null);
+            var (output, file, quality, made) = (PhotoOutput.WebPLossless, exact?.File(reel.Plays), (int?)null, exact is null ? default : (exact.Frames, exact.Still));
             if (lossy is not null)
             {
                 var first = lossy.File(reel.Plays);
@@ -67,15 +65,20 @@ internal static class Motion
                 if (file is null || file.Length > request.MaxOutputBytes || fits && file.Length > first!.Length * 5L / 4)
                 {
                     output = PhotoOutput.WebP;
+                    var tries = new Dictionary<int, (int Frames, bool Still)> { [request.Quality] = (lossy.Frames, lossy.Still) }; // small changes are left out at a low quality, so they may differ in frames
                     (file, quality) = Engine.Fitting(data, (source, tried) =>
                     {
                         if (tried == request.Quality) return first;
-                        Run(source, header, reel, colour, [print], tried, ct);
+                        Run(source, header, ref reel, colour, [print], tried, ct);
+                        tries[tried] = (print.Lossy!.Frames, print.Lossy.Still);
                         return print.Lossy!.File(reel.Plays);
                     }, Vp8Writer.Step, request);
+                    made = tries[quality.Value];
                 }
             }
-            return Engine.Result(file, quality, print.Look, print.Order with { Request = request with { Output = output } }, header, null, (lossy ?? exact)!.Frames);
+            // When all frames look the same at this size, it is a picture.
+            return made.Still ? Engine.Process(data, header, 0, [request with { KeepAnimation = false }], limits, ct)[0]
+                : Engine.Result(file, quality, print.Look, print.Order with { Request = request with { Output = output } }, header, null, made.Frames);
         }
     }
 
@@ -86,7 +89,7 @@ internal static class Motion
 
     /// <summary>All frames for all results. With a quality only the lossy file is made. False when a frame is damaged.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static bool Run(ReadOnlySpan<byte> data, PhotoHeader header, Reel reel, Colour? colour, List<Print> prints, int? quality, CancellationToken ct)
+    private static bool Run(ReadOnlySpan<byte> data, PhotoHeader header, ref Reel reel, Colour? colour, List<Print> prints, int? quality, CancellationToken ct)
     {
         var animation = new Animation(header);
         var early = colour is { LevelsFromSrgb: > 2 } ? colour : null; // as for a photo
@@ -98,6 +101,11 @@ internal static class Motion
             if (!animation.Next(data, ct)) return false;
             // Pictures with and without transparency are resized in two ways that differ by a level here and there. All frames have to go the same one.
             if (i == 0) solid = reel.Closed && Resizer.Opaque(animation.Canvas.Rgba);
+            else if (solid && !Resizer.Opaque(animation.Canvas.Rgba))
+            {
+                reel = reel with { Closed = false };
+                return Run(data, header, ref reel, colour, prints, quality, ct);
+            }
             var picture = animation.Canvas;
             if (early is not null)
             {
@@ -127,7 +135,7 @@ internal static class Motion
         public WebPMotion? Lossy { get; private set; }
         public WebPMotion? Exact { get; private set; }
 
-        /// <summary>What the first frame looks like. There is none until it has been added.</summary>
+        /// <summary>What the first frame looks like, also when the file is made again at another quality. There is none until it has been added.</summary>
         public Look Look { get; private set; } = null!;
 
         public void Begin(Pixels first, bool solid, int? quality, CancellationToken ct)
@@ -144,10 +152,10 @@ internal static class Motion
             var small = Small(picture, _placed!, solid, ct);
             colour?.Apply(small, ct);
             small = Engine.Dress(Turn.Upright(small, _orientation), Order, _overlay);
-            if ((Lossy ?? Exact) is { Frames: 0 }) Look = Look.At(small);
+            Look ??= Look.At(small);
             if (Order.Request.Output == PhotoOutput.Auto && Exact is { Frames: 0 } && !Engine.Flat(small)) Exact = null;
-            Lossy?.Add(small, milliseconds, ct);
             Exact?.Add(small, milliseconds, ct);
+            Lossy?.Add(small, milliseconds, ct); // may change the picture
             // A lossless file so much larger will not catch up.
             if (Lossy is { Failed: false } lossy && Exact?.Bytes > 100_000 + 3 * lossy.Bytes) Exact = null;
         }
