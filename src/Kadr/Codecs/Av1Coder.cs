@@ -6,7 +6,7 @@ namespace Kadr.Codecs;
 
 /// <summary>
 /// The other end of the arithmetic decoder in <see cref="Av1Tile"/>: values with changing probabilities, what each of them would cost, and the bytes they become.
-/// Values are first kept as the part of the range they take, and become bytes together at the end.
+/// Values are first kept as the part of the range they take, and become bytes many at a time.
 /// </summary>
 internal sealed class Av1Coder
 {
@@ -19,8 +19,15 @@ internal sealed class Av1Coder
     private static readonly int[] s_bits = Bits();
 
     private readonly ushort[] _odds = new ushort[T.Total];
-    private uint[] _kept = new uint[1 << 14];
+    private readonly uint[] _kept = new uint[1 << 14];
     private int _count;
+
+    // The bytes so far, and the state of the arithmetic between two times. The lowest 16 bits of the window are those the range is counted in. Above them wait
+    // the ones that are done, and one more for what is carried over.
+    private byte[] _to = new byte[1 << 12];
+    private int _at, _waiting;
+    private uint _range;
+    private ulong _window;
 
     /// <summary>What each value of each set costs, as of the last <see cref="Reprice"/>. The places are those of the probabilities.</summary>
     public readonly int[] Prices = new int[T.Total];
@@ -35,7 +42,7 @@ internal sealed class Av1Coder
     public void Start(int quantizer)
     {
         T.Start(quantizer).CopyTo(_odds);
-        _count = 0;
+        (_count, _at, _range, _window, _waiting) = (0, 0, 1u << 15, 0, -1);
     }
 
     /// <summary>Works out all prices from the probabilities as they are now.</summary>
@@ -97,19 +104,33 @@ internal sealed class Av1Coder
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void Keep(uint part)
     {
-        if (_count == _kept.Length) Array.Resize(ref _kept, _count * 2);
+        if (_count == _kept.Length) Settle();
         _kept[_count++] = part;
     }
 
-    /// <summary>All that was written, as bytes.</summary>
-    [MethodImpl(Lanes.Hot)]
+    /// <summary>All that was written since the start, as bytes.</summary>
     public byte[] Take()
     {
-        var written = _kept.AsSpan(0, _count);
-        var to = new byte[written.Length / 4 + 64];
-        // The lowest 16 bits of the window are those the range is counted in. Above them wait the ones that are done, and one more for what is carried over.
-        var (at, range, window, waiting) = (0, 1u << 15, 0UL, -1);
-        foreach (var part in written)
+        Settle();
+        // The shortest number inside the range that ends with a one, as the format asks for.
+        _window = (_window + 0x3FFF & ~0x3FFFUL | 0x4000) << 2;
+        _waiting += 2;
+        while (_waiting >= 8) Leave(ref _window, ref _waiting, 8);
+        if (_waiting > 0)
+        {
+            _window <<= 8 - _waiting;
+            _waiting = 8;
+            Leave(ref _window, ref _waiting, 8);
+        }
+        return _to[.._at];
+    }
+
+    /// <summary>Turns the values that were kept into bytes.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private void Settle()
+    {
+        var (range, window, waiting) = (_range, _window, _waiting);
+        foreach (var part in _kept.AsSpan(0, _count))
         {
             var after = part & 15;
             var end = ((range >> 8) * (part >> 4 & 1023) >> 1) + 4 * after;
@@ -124,30 +145,19 @@ internal sealed class Av1Coder
             range <<= shift;
             window <<= shift;
             waiting += shift;
-            if (waiting >= 24) Leave(24);
+            if (waiting >= 24) Leave(ref window, ref waiting, 24);
         }
-        // The shortest number inside the range that ends with a one, as the format asks for.
-        window = (window + 0x3FFF & ~0x3FFFUL) | 0x4000;
-        window <<= 2;
-        waiting += 2;
-        while (waiting >= 8) Leave(8);
-        if (waiting > 0)
-        {
-            window <<= 8 - waiting;
-            waiting = 8;
-            Leave(8);
-        }
-        return to[..at];
+        (_range, _window, _waiting, _count) = (range, window, waiting, 0);
+    }
 
-        void Leave(int bits)
-        {
-            if (at + 4 > to.Length) Array.Resize(ref to, to.Length * 2);
-            var done = window >> 16 + waiting - bits;
-            window &= (1UL << 16 + waiting - bits) - 1;
-            waiting -= bits;
-            if (done >> bits != 0)
-                for (var i = at - 1; ++to[i] == 0; i--) { }
-            for (var i = bits - 8; i >= 0; i -= 8) to[at++] = (byte)(done >> i);
-        }
+    private void Leave(ref ulong window, ref int waiting, int bits)
+    {
+        if (_at + 4 > _to.Length) Array.Resize(ref _to, _to.Length * 2);
+        var done = window >> 16 + waiting - bits;
+        window &= (1UL << 16 + waiting - bits) - 1;
+        waiting -= bits;
+        if (done >> bits != 0)
+            for (var i = _at - 1; ++_to[i] == 0; i--) { }
+        for (var i = bits - 8; i >= 0; i -= 8) _to[_at++] = (byte)(done >> i);
     }
 }

@@ -148,6 +148,21 @@ public sealed class DecoderTests
         Assert.Equal(CorpusTests.BySkia(file).Rgba, Jpeg.Decode(file)!.Rgba);
     }
 
+    /// <summary>What a camera saved with half the colours from left to right, and a program then turned without decoding it, has half of them from top to bottom.</summary>
+    [Theory, InlineData(160, 96), InlineData(153, 93), InlineData(154, 81)]
+    public void Half_the_colours_from_top_to_bottom_agree_with_skia(int width, int height)
+    {
+        using var pixels = Samples.Rough(160, 96).PeekPixels();
+        using var data = pixels.Encode(new SKJpegEncoderOptions(80, SKJpegEncoderDownsample.Downsample422, SKJpegEncoderAlphaOption.Ignore));
+        var file = data!.ToArray();
+        var frame = file.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]);
+        Assert.Equal(0x21, file[frame + 11]);
+        file[frame + 11] = 0x12;
+        BinaryPrimitives.WriteUInt16BigEndian(file.AsSpan(frame + 5), (ushort)height);
+        BinaryPrimitives.WriteUInt16BigEndian(file.AsSpan(frame + 7), (ushort)width);
+        Assert.Equal(CorpusTests.BySkia(file).Rgba, Jpeg.Decode(file)!.Rgba);
+    }
+
     [Theory, InlineData(0x11, 1), InlineData(0x22, 2)]
     public void A_scan_for_every_component_agrees_with_skia(byte sampling, int times)
     {
@@ -173,6 +188,42 @@ public sealed class DecoderTests
             var pixels = bitmap.GetPixelSpan();
             for (var y = 0; y < height; y++) for (var x = 0; x < width; x++) pixels[y * bitmap.RowBytes + x] = (byte)(128 + 90 * Math.Sin(x / (double)wave) * Math.Cos(y / 11d) + (x * 7 + y * 13) % 9);
             return Samples.Encode(bitmap, SKEncodedImageFormat.Jpeg, 85);
+        }
+    }
+
+    /// <summary>Runs of one colour, pixels one by one and ends of rows, in any order.</summary>
+    [Theory, InlineData(8), InlineData(4)]
+    public void Packed_bitmaps_agree_with_skia(int depth)
+    {
+        var random = new Random(9);
+        for (var n = 0; n < 40; n++)
+        {
+            var (width, height) = (random.Next(1, 60), random.Next(1, 20));
+            List<byte> rows = [];
+            for (var y = 0; y < height; y++)
+            {
+                for (var x = 0; x < width;)
+                {
+                    var count = random.Next(1, Math.Min(width - x, 20) + 1);
+                    if (count < 3 || random.Next(2) == 0) rows.AddRange([(byte)count, (byte)random.Next(256)]);
+                    else
+                    {
+                        rows.AddRange([0, (byte)count]);
+                        var bytes = new byte[(depth == 8 ? count : (count + 1) / 2) + 1 & ~1]; // always two at a time
+                        random.NextBytes(bytes);
+                        rows.AddRange(bytes);
+                    }
+                    x += count;
+                }
+                rows.AddRange([0, (byte)(y == height - 1 ? 1 : 0)]);
+            }
+            var file = new byte[54 + (4 << depth) + rows.Count];
+            "BM"u8.CopyTo(file);
+            foreach (var (at, value) in new[] { (2, file.Length), (10, file.Length - rows.Count), (14, 40), (18, width), (22, height), (26, 1 | depth << 16), (30, depth == 8 ? 1 : 2), (34, rows.Count), (46, 1 << depth) })
+                BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at), value);
+            for (var i = 0; i < 1 << depth; i++) (file[54 + i * 4], file[55 + i * 4], file[56 + i * 4]) = ((byte)(i * 37), (byte)(i * 91), (byte)(i * 151));
+            rows.CopyTo(file, file.Length - rows.Count);
+            Assert.Equal(CorpusTests.BySkia(file).Rgba, Bmp.Decode(file)!.Rgba);
         }
     }
 

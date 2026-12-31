@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Kadr.Codecs;
 using SkiaSharp;
 using Xunit;
@@ -329,6 +330,34 @@ public sealed class AvifWriterTests
             }
         }
         return (file, [.. planes]);
+    }
+
+    /// <summary>The file does not depend on the processor or on the system. What is in it was compared with dav1d by the tests above.</summary>
+    [Fact]
+    public void The_same_picture_makes_the_same_file_everywhere()
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var kind in Enum.GetValues<Kind>())
+            foreach (var quality in new[] { 25, 60, 90 }) hash.AppendData(AvifWriter.Encode(Drawn(kind, 210, 150), quality, Ct)!);
+        hash.AppendData(AvifWriter.Encode(Drawn(Kind.Rough, 2100, 1000), 75, Ct)!); // large enough to be worked out faster
+        Assert.Equal("D54C6B0DF92DE594", Convert.ToHexString(hash.GetHashAndReset())[..16]);
+    }
+
+    /// <summary>Noise at the best quality says a dozen values for every pixel. They must not all wait in memory.</summary>
+    [Fact]
+    public void Noise_takes_no_more_memory_than_other_pictures()
+    {
+        long Taken(Kind kind)
+        {
+            var picture = Drawn(kind, 800, 600);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            Assert.NotNull(AvifWriter.Encode(picture, 100, Ct));
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+        }
+
+        Taken(Kind.Even); // what is made once
+        var (even, noise) = (Taken(Kind.Even), Taken(Kind.Noise));
+        Assert.InRange(noise, even, even + 800 * 600 * 9);
     }
 
     private static Pixels Back(byte[] file) => Avif.Decode(file, 1_000_000, out _, Ct)!;

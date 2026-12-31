@@ -18,6 +18,8 @@ public sealed class AvifTests
     /// </summary>
     [Theory]
     [InlineData("clear", 80, 66, "EE26E8135DBCC409")]
+    [InlineData("copies", 640, 192, "C095416224860355")]
+    [InlineData("copies-full-colour", 630, 150, "2DCC455FC9522D6F")]
     [InlineData("cropped", 51, 41, "0E477206B378FD31")]
     [InlineData("exact", 40, 33, "6FA465C20025061C")]
     [InlineData("full-colour", 97, 75, "0D317B8A4896CA7F")]
@@ -45,6 +47,16 @@ public sealed class AvifTests
         Assert.True(PhotoHeader.TryRead(file, out var header));
         Assert.Equal(new(PhotoFormat.Avif, width, height), header);
         Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(picture.Rgba))[..16]);
+    }
+
+    /// <summary>So that these two go on testing what they are for: an encoder makes copies only when it is given time.</summary>
+    [Theory]
+    [InlineData("copies", 640, 192)]
+    [InlineData("copies-full-colour", 630, 150)]
+    public void Most_of_a_screen_is_copied(string name, int width, int height)
+    {
+        var frame = Av1.Decode(Data(name), width, height, out _, TestContext.Current.CancellationToken)!;
+        Assert.InRange(frame.Blocks.Count(block => (block & 128) != 0) / (double)frame.Blocks.Length, 0.7, 1);
     }
 
     [Fact]
@@ -268,7 +280,7 @@ public sealed class AvifTests
     }
 
     private static readonly (string Name, int Width, int Height)[] Whole =
-        [("full-colour", 97, 75), ("grain", 97, 75), ("grey", 97, 75), ("half-colour", 97, 75), ("plain", 97, 75), ("rav1e", 130, 90), ("screen", 200, 120), ("ten-bits", 97, 75), ("tiles", 300, 140), ("twelve-bits", 97, 75), ("widened", 256, 128)];
+        [("copies", 640, 192), ("copies-full-colour", 630, 150), ("full-colour", 97, 75), ("grain", 97, 75), ("grey", 97, 75), ("half-colour", 97, 75), ("plain", 97, 75), ("rav1e", 130, 90), ("screen", 200, 120), ("ten-bits", 97, 75), ("tiles", 300, 140), ("twelve-bits", 97, 75), ("widened", 256, 128)];
 
     /// <summary>The units that the data of each sample consist of: headers, tiles and the marks between them.</summary>
     private static readonly Lazy<Dictionary<string, byte[][]>> Units = new(() => Whole.ToDictionary(sample => sample.Name, sample =>

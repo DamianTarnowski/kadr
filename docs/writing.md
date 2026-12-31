@@ -127,7 +127,7 @@ Single photos at 480 px gain between 12% and 28% by SSIMULACRA 2 and between 10%
 
 **Reading** did not become slower by what the two now have in common: six files of 2 megapixels, one of 1 and one of 12 take the same time as before within the noise of 3%.
 
-**How.** Squares of 64 pixels are divided down to 8×8, whole, in halves or in quarters, and to 4×4 where most pixels equal a neighbour, as in a drawing. In photos blocks of 4 pixels made the result worse by both measures that follow the eye, and took a third of the time. Every block looks at all ways to guess it by a simple transform of the difference, works out the best three with their real prices, and tries other transforms for the winner. Tried and left out: the filter for contours (CDEF), which made Butteraugli and PSNR 2% better, SSIMULACRA 2 1% worse and the time 17% longer.
+**How.** Squares of 64 pixels are divided down to 8×8, whole, in halves or in quarters, and to 4×4 where most pixels equal a neighbour, as in a drawing. In photos blocks of 4 pixels made the result worse by both measures that follow the eye, and took a third of the time. Every block looks at all ways to guess it by a simple transform of the difference, works out the best three with their real prices, and tries other transforms for the winner. Tried and left out: the filter for contours (CDEF), which made Butteraugli and PSNR 2% better, SSIMULACRA 2 1% worse and the time 17% longer; and halves of blocks at the edges of the picture and where a large block is not even tried, which changed nothing beyond 0.1% on 12 photos of 300 to 744 px.
 
 **Not there:** 4:4:4, 10 bits, lossless, palettes, animations, colour profiles (everything is sRGB), and work on several threads.
 
