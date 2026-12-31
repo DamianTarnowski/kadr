@@ -20,7 +20,9 @@ internal static class PageEdges
         for (var turn = 0; turn < 2; turn++, reach = Math.Max(3, reach / 3))
         {
             for (var i = 0; i < 4; i++) bows[i] = Fit(picture, quad[i], quad[i + 1], Math.Min(reach, Most - 4), (open >> i & 1) != 0);
-            quad = new(Meet(bows[3], bows[0], quad.A, reach), Meet(bows[0], bows[1], quad.B, reach), Meet(bows[1], bows[2], quad.C, reach), Meet(bows[2], bows[3], quad.D, reach));
+            var closer = new Quad(Meet(bows[3], bows[0], quad.A, reach), Meet(bows[0], bows[1], quad.B, reach), Meet(bows[1], bows[2], quad.C, reach), Meet(bows[2], bows[3], quad.D, reach));
+            if (!closer.Sound) break; // the sides of a sheet that is only a few pixels wide can change places
+            quad = closer;
         }
         return quad;
     }

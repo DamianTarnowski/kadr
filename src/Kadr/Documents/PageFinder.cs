@@ -9,6 +9,21 @@ internal readonly record struct Quad(Spot A, Spot B, Spot C, Spot D)
     public Spot this[int i] => (i & 3) switch { 0 => A, 1 => B, 2 => C, _ => D };
 
     public double Area => ((A.X - C.X) * (B.Y - D.Y) - (B.X - D.X) * (A.Y - C.Y)) / 2;
+
+    /// <summary>Whether every corner turns the same way, by more than a share of the area. At zero the corners may lie on one line.</summary>
+    public bool Turns(double share)
+    {
+        var least = Math.Max(0, share * Area);
+        for (var i = 0; i < 4; i++)
+        {
+            Spot a = this[i], b = this[i + 1], c = this[i + 2];
+            if (!((b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X) > least)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>Something that can be laid flat.</summary>
+    public bool Sound => Turns(0.02);
 }
 
 internal readonly record struct Spot(double X, double Y);
@@ -52,7 +67,9 @@ internal static class PageFinder
         if (doubt) return null;
         double back = picture.Width / (double)width, backY = picture.Height / (double)height;
         var found = PageEdges.Refine(picture, new(Large(sheet.A), Large(sheet.B), Large(sheet.C), Large(sheet.D)), ends, 3.2 * back + 2);
-        return ends == 0 ? found : Sheet.Complete(found, ends, picture.Width, picture.Height);
+        if ((ends == 0 ? found : Sheet.Complete(found, ends, picture.Width, picture.Height)) is { Sound: true } page) return page;
+        doubt = true;
+        return null;
 
         Spot Large(Spot s) => new((s.X + 0.5) * back - 0.5, (s.Y + 0.5) * backY - 0.5);
 
@@ -155,7 +172,7 @@ internal static class PageFinder
                 var area = quad.Area;
                 var open = Open(a, b, c, d);
                 if (area < 0) (quad, open, ta, tb, tc, td, area) = (new(one, four, three, two), Open(d, c, b, a), tracks[d], tracks[c], tracks[b], tracks[a], -area);
-                if (area < 0.05 * w * h || !Convex(quad)) continue;
+                if (area < 0.05 * w * h || !quad.Turns(0)) continue;
                 if (!Look(quad, open, area, ta, tb, tc, td, picture, seen)) continue;
                 yield return (quad, open, seen);
             }
@@ -165,16 +182,6 @@ internal static class PageFinder
         // A corner may be outside of the photo, though not far.
         bool Inside(Spot s) => s.X > -Beyond * w && s.Y > -Beyond * h && s.X < (1 + Beyond) * w && s.Y < (1 + Beyond) * h;
         static bool Across(Line a, Line b) => Math.Abs(a.X * b.X + a.Y * b.Y) < 0.6;
-    }
-
-    private static bool Convex(Quad q)
-    {
-        for (var i = 0; i < 4; i++)
-        {
-            Spot a = q[i], b = q[i + 1], c = q[i + 2];
-            if ((b.X - a.X) * (c.Y - b.Y) - (b.Y - a.Y) * (c.X - b.X) <= 0) return false;
-        }
-        return true;
     }
 
     [MethodImpl(Lanes.Hot)]

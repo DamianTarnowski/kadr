@@ -108,8 +108,8 @@ internal static class Paper
         // A sheet that was pointed out or found is one even when little of its paper is seen.
         // Where one may lie on a table, the table could pass for paper and the letters would be lost.
         var light = document.EvenLight && !doubt ? Light.Of(picture, page is not null, ct) : null;
-        if (page is not null) Engine.Flatten(picture, request.Background ?? PhotoColor.White); // where the sheet reaches out of the photo
         light?.Apply(picture, ct);
+        if (page is not null) Engine.Flatten(picture, request.Background ?? PhotoColor.White); // where the sheet reaches out of the photo
         if (document.Sharpen && (light is not null || page is not null || !document.EvenLight)) Sharpener.Apply(picture, ct);
         return Engine.Save(picture, order, source.Header, ct, page is { } straightened ? source.Public(straightened) : null);
     }

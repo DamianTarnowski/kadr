@@ -302,6 +302,86 @@ public sealed class DocumentTests
         for (var i = 0; i < 4; i++) Assert.True(Math.Abs(expected[i].X - found[i].X) <= off && Math.Abs(expected[i].Y - found[i].Y) <= off, $"{expected[i]} and {found[i]}");
     }
 
+    [Theory]
+    [InlineData(0.49, 0.51, 0.1, 0.9)] // seen nearly from its edge: a little beyond the right side everything would run to infinity
+    [InlineData(0.4, 0.6, 0.1, 0.9)]
+    [InlineData(0.1, 0.9, 0.49, 0.51)]
+    [InlineData(0.1, 0.9, 0.1, 0.9)]
+    public void Every_pixel_comes_from_its_place_however_steep_the_view(double leftTop, double leftBottom, double rightTop, double rightBottom)
+    {
+        // Colours tell the place in the photo.
+        using var photo = Plain(400, 400, true);
+        var picture = new Pixels(400, 400, photo.Bytes);
+        var quad = new Quad(new(40, leftTop * 400), new(360, rightTop * 400), new(360, rightBottom * 400), new(40, leftBottom * 400));
+        var view = new Perspective(quad);
+        foreach (var (width, height) in new[] { (1, 1), (7, 40), (16, 16), (17, 9), (100, 30), (640, 200) })
+        {
+            var flat = Straightener.Straighten(picture, quad, new(0, 0, 1, 1), width, height, Token);
+            for (var y = 0; y < height; y++)
+                for (var x = 0; x < width; x++)
+                {
+                    var (u, v) = view[(x + 0.5) / width, (y + 0.5) / height];
+                    var at = (y * width + x) * 4;
+                    Assert.True(Math.Abs(flat.Rgba[at] - (u - 0.5) / 2) < 1.6 && Math.Abs(flat.Rgba[at + 1] - (v - 0.5) / 2) < 1.6, $"{width}×{height}, {x}, {y}: {flat.Rgba[at]}, {flat.Rgba[at + 1]} and not {u / 2:0.0}, {v / 2:0.0}");
+                }
+        }
+    }
+
+    [Fact]
+    public void Corners_that_are_measured_again_stay_corners_of_a_sheet()
+    {
+        // The sides are looked for within a few pixels, which here is as much as the sheet is wide.
+        var random = new Random(11);
+        var moved = 0;
+        for (var i = 0; i < 4000; i++)
+        {
+            var rgba = new byte[40 * 40 * 4];
+            for (var at = 0; at < rgba.Length; at += 4)
+            {
+                var stripe = (byte)((at / 4 % 40 / (1 + i % 5) + at / 160 / (1 + i % 7)) % 2 * 200);
+                (rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]) = ((byte)(stripe + random.Next(0, 40)), stripe, (byte)random.Next(256), 255);
+            }
+            double x = random.Next(2, 26), y = random.Next(2, 26), side = random.Next(4, 12);
+            var rough = new Quad(new(x, y), new(x + side, y + random.Next(-2, 3)), new(x + side, y + side), new(x + random.Next(-2, 3), y + side));
+            var found = PageEdges.Refine(new(40, 40, rgba), rough, i % 16 == 0 ? 1 : 0, 5.2);
+            Assert.True(found.Sound, $"{i}: {found}");
+            if (found != rough) moved++;
+        }
+        Assert.InRange(moved, 1000, 4000);
+    }
+
+    [Fact]
+    public void Around_a_sheet_that_reaches_out_of_the_photo_lies_the_background_as_it_was_given()
+    {
+        using var photo = new SKBitmap(new SKImageInfo(400, 300, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        photo.Erase(new(150, 140, 110)); // paper in dim yellow light
+        var grey = new PhotoColor(128, 90, 60);
+        var request = new PhotoRequest { Output = PhotoOutput.Png, Background = grey, Document = new() { Page = new(new(-0.25, -0.25), new(1.25, -0.25), new(1.25, 1.25), new(-0.25, 1.25)), Sharpen = false } };
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(Samples.Encode(photo, SKEncodedImageFormat.Png), request, cancellationToken: Token));
+        using var seen = SKBitmap.Decode(done.Bytes);
+        var middle = Enumerable.Range(0, seen.Width).Select(x => seen.GetPixel(x, seen.Height / 2)).ToArray();
+        var around = new SKColor(128, 90, 60);
+        var (before, after) = (middle.TakeWhile(c => c == around).Count(), middle.Reverse().TakeWhile(c => c == around).Count());
+        Assert.InRange(before, seen.Width / 6 - 2, seen.Width / 6 + 2);
+        Assert.InRange(after - before, -1, 1); // as much on one side as on the other
+        Assert.True(White(middle[seen.Width / 2]));
+    }
+
+    [Theory, InlineData(true), InlineData(false)]
+    public void Without_a_sheet_a_strip_without_print_and_a_dark_screen_keep_their_light(bool strip)
+    {
+        using var photo = new SKBitmap(strip ? new SKImageInfo(50, 1600, SKColorType.Rgba8888, SKAlphaType.Opaque) : new SKImageInfo(1000, 700, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        photo.Erase(strip ? new SKColor(200, 190, 170) : SKColors.Black);
+        // Dark letters on a light bar over the whole of a black screen.
+        for (var y = 0; !strip && y < 90; y++) for (var x = 0; x < 1000; x++) photo.Put(x, y, y % 20 is > 5 and < 12 && x % 14 < 6 ? new(40, 40, 40) : new(200, 190, 170));
+        var file = Samples.Encode(photo, SKEncodedImageFormat.Png);
+        var request = new PhotoRequest { Output = PhotoOutput.Png };
+        var plain = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request, cancellationToken: Token));
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request with { Document = new() { Sharpen = false } }, cancellationToken: Token));
+        Assert.Null(done.Page);
+        Assert.Equal(plain.Bytes, done.Bytes);
+    }
+
     private static SKColor At(SKBitmap picture, double x, double y) => picture.GetPixel((int)(x * picture.Width), (int)(y * picture.Height));
 
     private static bool White(SKColor c) => Math.Min(c.Red, Math.Min(c.Green, c.Blue)) >= 245;

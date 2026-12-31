@@ -8,7 +8,7 @@ namespace Kadr.Documents;
 /// <summary>Lays a sheet seen in perspective flat, with a cubic filter over four by four pixels.</summary>
 internal static class Straightener
 {
-    private const int Step = 16; // pixels between two exact places; the way from one to the next is straight, which is at most a hundredth of a pixel off
+    private const int Longest = 16; // pixels between two exact places
     private const int Places = 128; // between two pixels
     private const int Bits = 14, Kept = 6; // of a weight, and of a value between the two passes
 
@@ -23,19 +23,23 @@ internal static class Straightener
         var rgba = GC.AllocateUninitializedArray<byte>(width * height * 4);
         var result = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
         const double One = 1 << 16;
+        var length = Step(view, part, width);
         for (var y = 0; y < height; y++)
         {
             ct.ThrowIfCancellationRequested();
             var v = part.Top + (y + 0.5) / height * part.Height;
             var from = view[part.Left + 0.5 / width * part.Width, v];
-            for (var x = 0; x < width; x += Step)
+            for (var x = 0; x < width; x += length)
             {
-                var to = view[part.Left + (x + Step + 0.5) / width * part.Width, v];
+                // The last place is that of the last pixel. Just beyond the sheet may be where everything runs to infinity.
+                var next = Math.Min(x + length, width - 1);
+                var to = view[part.Left + (next + 0.5) / width * part.Width, v];
+                var each = One / Math.Max(1, next - x);
                 // Whole numbers from here on. The middle of the first pixel is at one half.
                 long atX = (long)Math.Round((from.X - 0.5) * One) + (1 << 15 - 7), atY = (long)Math.Round((from.Y - 0.5) * One) + (1 << 15 - 7);
-                long stepX = (long)Math.Round((to.X - from.X) * (One / Step)), stepY = (long)Math.Round((to.Y - from.Y) * (One / Step));
+                long stepX = (long)Math.Round((to.X - from.X) * each), stepY = (long)Math.Round((to.Y - from.Y) * each);
                 from = to;
-                var last = Math.Min(x + Step, width);
+                var last = Math.Min(x + length, width);
                 for (var i = x; i < last; i++, atX += stepX, atY += stepY)
                 {
                     int left = (int)(atX >> 16) - 1, top = (int)(atY >> 16) - 1;
@@ -49,10 +53,34 @@ internal static class Straightener
         return new(width, height, rgba);
     }
 
+    /// <summary>
+    /// How many pixels of a row may lie on a straight and even way without anything being seen of it. For a sheet photographed from above that is as many as there can be,
+    /// and hardly any for one seen from its edge. The way is bent the most at one of the ends of a row.
+    /// </summary>
+    private static int Step(Perspective view, Area part, int width)
+    {
+        const double Off = 1 / 64d; // of a pixel
+        for (var step = Longest; step > 1; step /= 2)
+        {
+            var good = true;
+            var half = Math.Min(step / (double)width, 1) / 2;
+            for (var i = 0; i < 10 && good; i++)
+            {
+                double v = part.Top + i / 2 / 4d * part.Height, u = i % 2 == 0 ? half : 1 - half;
+                Spot from = At(u - half), middle = At(u), to = At(u + half);
+                good = Math.Abs((from.X + to.X) / 2 - middle.X) + Math.Abs((from.Y + to.Y) / 2 - middle.Y) <= Off;
+
+                Spot At(double place) => view[part.Left + place * part.Width, v];
+            }
+            if (good) return step;
+        }
+        return 1;
+    }
+
     /// <summary>Beyond the edge of the picture its last pixels go on, but only for the filter. What lies outside is transparent.</summary>
     private static uint AtEdge(Pixels picture, int left, int top, int px, int py)
     {
-        if (left < -2 || top < -2 || left + 1 > picture.Width || top + 1 > picture.Height) return 0;
+        if (left < -2 || top < -2 || left + 2 > picture.Width || top + 2 > picture.Height) return 0;
         Span<uint> block = stackalloc uint[16];
         var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
         for (var i = 0; i < 16; i++) block[i] = pixels[Math.Clamp(top + i / 4, 0, picture.Height - 1) * picture.Width + Math.Clamp(left + i % 4, 0, picture.Width - 1)];

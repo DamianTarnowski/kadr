@@ -82,7 +82,8 @@ internal sealed class Light
                         (red, green, blue, n) = (red + small.Rgba[at], green + small.Rgba[at + 1], blue + small.Rgba[at + 2], n + 1);
                     }
                 var cell = levels.AsSpan((cy * across + cx) * 3, 3);
-                (cell[0], cell[1], cell[2]) = ((float)red / n, (float)green / n, (float)blue / n);
+                // Zero is only for what lies outside of the photo.
+                (cell[0], cell[1], cell[2]) = (Math.Max(1, (float)red / n), Math.Max(1, (float)green / n), Math.Max(1, (float)blue / n));
             }
         return levels;
     }
@@ -175,7 +176,7 @@ internal sealed class Light
                 all++;
                 if (printed[at]) written++;
             }
-        return written * 20 >= all;
+        return all > 0 && written * 20 >= all;
     }
 
     /// <summary>Cells without paper get the light of those around them, from the edge inwards.</summary>
@@ -248,7 +249,7 @@ internal sealed class Light
         return Math.Min(0.25f, dark / 200f * 0.8f);
     }
 
-    /// <summary>Makes paper white, whatever light fell on it.</summary>
+    /// <summary>Makes paper white, whatever light fell on it. What is transparent stays so.</summary>
     [MethodImpl(Lanes.Hot)]
     public void Apply(Pixels page, CancellationToken ct)
     {
@@ -278,9 +279,10 @@ internal sealed class Light
                 var black = Vector128.Create(_black - (1 << Fraction - 1));
                 for (var x = from; x < to; x++, now += step)
                 {
-                    var pixel = Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalar(MemoryMarshal.Read<uint>(row[(x * 4)..])).AsByte())).AsInt32();
+                    var before = MemoryMarshal.Read<uint>(row[(x * 4)..]);
+                    var pixel = Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalar(before).AsByte())).AsInt32();
                     var words = Lanes.Pack(pixel * (now >> 4) - black >> Fraction, default);
-                    MemoryMarshal.Write(row[(x * 4)..], Lanes.Pack(words, words).AsUInt32().ToScalar() | 0xFF000000);
+                    MemoryMarshal.Write(row[(x * 4)..], Lanes.Pack(words, words).AsUInt32().ToScalar() & 0xFFFFFF | before & 0xFF000000);
                 }
             }
         }
