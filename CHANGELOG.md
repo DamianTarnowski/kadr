@@ -16,6 +16,8 @@ Scans in TIFF, animations, HDR, and files that stay as they are compressed.
 - `PhotoRequest.KeepAnimation`: an animated GIF or WebP stays animated and is saved as an animated WebP, resized, cropped, padded or with a logo as a photo would be. Without it the result is the first frame, as before. `PhotoLimits.MaxFrames` (1000) and `MaxAnimationPixels` (250 million) limit the work, `PhotoResult.Done.Frames` tells how many frames there are, `PhotoInfo.Frames` and `Duration` what the file has.
 - TIFF files are read, page by page: 1 to 16 bits, grey, palette, RGB and CMYK, strips and tiles, unpacked or packed with PackBits, LZW, Deflate, fax (group 3 and 4) or JPEG. They are for scans and faxes, so they are let in only by `PhotoLimits.Default.Accepting(PhotoFormat.Tiff)`. `PhotoRequest.PageIndex` chooses the page, `PhotoInfo.Pages` counts them.
 - New reasons of a refusal, for whoever has a `switch` over them: `PhotoRejection.NoSuchPage`, for a `PageIndex` that the file does not have. A TIFF is now `FormatNotAllowed` by default; it was `NotSupported`.
+- `Document` finds the sheet much more often: of 98 photographed receipts that it had not learned from 56 are cut out rightly instead of 29, of 600 pages of the SmartDoc set 440 instead of 269, and no more of them are cut wrongly. In 744 photos without a sheet it sees one 3 times instead of 8.
+- PNG files are read in a sixth to three quarters less time and written in about a third less. Photos take 0.3% more room on average, a single one at most 3.5%. Lossless WebP is read in a quarter less time.
 - [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md): from ImageSharp and SkiaSharp to Kadr.
 
 ## 0.1.0-preview.5 (2026-12-31)
