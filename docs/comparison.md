@@ -11,7 +11,7 @@ How each library is used stands in a file of its own in [Libraries](https://gith
 ## When to take something else
 
 - **You need as little memory as possible.** SkiaSharp and MagicScaler take about half of what Kadr takes for a WebP 1920 px wide, two thirds for a JPEG, and a little over a third for three sizes at once, where Kadr takes the most of all.
-- **You make large JPEGs.** MagicScaler needs 70 ms for one 1920 px wide where Kadr needs 110, and SkiaSharp is faster than Kadr there on ARM and macOS.
+- **You make large JPEGs.** MagicScaler needs 70 ms for one 1920 px wide where Kadr needs 111, and SkiaSharp is faster than Kadr there on ARM and macOS.
 - **You save screenshots without loss.** SkiaSharp is more than four times as fast, with a file 37% larger. The files of Magick.NET, NetVips, MagicScaler and ImageSharp are 8 to 13% smaller than that of Kadr.
 - **You want AVIF fast, or as small as it gets.** NetVips has both, by its effort; the table is below.
 - **Shrinking has to be as exact as possible.** NetVips came nearest to the reference at both sizes, with the same filter as the reference.
@@ -75,51 +75,51 @@ The first table is about what happens when nobody asks. All of these libraries c
 
 ## Speed
 
-Milliseconds of processor time for one result on one core; lower is better, the least in bold. All three are the free machines of GitHub, in [this run](https://github.com/DamianTarnowski/kadr/actions/runs/53053173458) of the [benchmark workflow](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/benchmark.yml).
+Milliseconds on the clock for one result on one core, the median of twelve runs; lower is better, the least in bold. All three are the free machines of GitHub, in [this run](https://github.com/DamianTarnowski/kadr/actions/runs/53053173458) of the [benchmark workflow](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/benchmark.yml).
 
 x64: AMD EPYC 9V74 80-Core Processor, 4 threads available, Ubuntu 26.04.1 LTS, .NET 11.0.1, 2026-12-31
 
 | ms | Kadr | ImageSharp | SkiaSharp | Magick.NET | NetVips | MagicScaler |
 |---|---|---|---|---|---|---|
-| Photo 12 Mpx to WebP, 480 px | **43** | 102 | 55 | 103 | 78 | 56 |
-| Photo 12 Mpx to JPEG, 480 px | **30** | 51 | 38 | 88 | 58 | 40 |
-| Photo 12 Mpx to WebP, 1920 px | 298 | 985 | 436 | 777 | 697 | **295** |
-| Photo 12 Mpx to JPEG, 1920 px | 110 | 139 | 200 | 561 | 423 | **70** |
-| Photo 12 Mpx to WebP, 1920, 960 and 320 px | **382** | 1208 | 558 | 946 | 792 | 449 |
-| Screenshot 1920x1080, PNG to lossless WebP | 278 | 717 | **64** | 577 | 626 | 502 |
-| Photo 12 Mpx to AVIF, 480 px | **141** | – | – | 456 | 789 | – |
+| Photo 12 Mpx to WebP, 480 px | **43** | 103 | 55 | 103 | 78 | 56 |
+| Photo 12 Mpx to JPEG, 480 px | **30** | 51 | 39 | 89 | 59 | 41 |
+| Photo 12 Mpx to WebP, 1920 px | 300 | 998 | 437 | 778 | 702 | **298** |
+| Photo 12 Mpx to JPEG, 1920 px | 111 | 139 | 202 | 563 | 428 | **70** |
+| Photo 12 Mpx to WebP, 1920, 960 and 320 px | **383** | 1223 | 560 | 948 | 798 | 452 |
+| Screenshot 1920x1080, PNG to lossless WebP | 279 | 723 | **65** | 583 | 630 | 508 |
+| Photo 12 Mpx to AVIF, 480 px | **141** | – | – | 460 | 795 | – |
 
 ARM: Arm64 processor, 4 threads available, Ubuntu 24.04.5 LTS, .NET 11.0.1, 2026-12-31
 
 | ms | Kadr | ImageSharp | SkiaSharp | Magick.NET | NetVips | MagicScaler |
 |---|---|---|---|---|---|---|
-| Photo 12 Mpx to WebP, 480 px | **49** | 206 | 51 | 112 | 89 | 71 |
-| Photo 12 Mpx to JPEG, 480 px | 35 | 80 | **34** | 89 | 67 | 51 |
-| Photo 12 Mpx to WebP, 1920 px | **374** | 2281 | 398 | 1009 | 862 | 399 |
-| Photo 12 Mpx to JPEG, 1920 px | 181 | 350 | 149 | 690 | 552 | **106** |
-| Photo 12 Mpx to WebP, 1920, 960 and 320 px | **498** | 2871 | 513 | 1234 | 984 | 598 |
-| Screenshot 1920x1080, PNG to lossless WebP | 339 | 851 | **80** | 891 | 745 | 638 |
-| Photo 12 Mpx to AVIF, 480 px | **157** | – | – | 421 | 746 | – |
+| Photo 12 Mpx to WebP, 480 px | **49** | 206 | 51 | 112 | 89 | 72 |
+| Photo 12 Mpx to JPEG, 480 px | 35 | 80 | **34** | 90 | 68 | 52 |
+| Photo 12 Mpx to WebP, 1920 px | **375** | 2288 | 399 | 1011 | 863 | 401 |
+| Photo 12 Mpx to JPEG, 1920 px | 183 | 353 | 149 | 693 | 555 | **107** |
+| Photo 12 Mpx to WebP, 1920, 960 and 320 px | **500** | 2877 | 514 | 1239 | 986 | 602 |
+| Screenshot 1920x1080, PNG to lossless WebP | 340 | 854 | **81** | 907 | 750 | 645 |
+| Photo 12 Mpx to AVIF, 480 px | **157** | – | – | 424 | 749 | – |
 
 macOS: Apple M1 (Virtual), 3 threads available, macOS 26.7.3, .NET 11.0.1, 2026-12-31
 
 | ms | Kadr | ImageSharp | SkiaSharp | Magick.NET | NetVips |
 |---|---|---|---|---|---|
-| Photo 12 Mpx to WebP, 480 px | **43** | 195 | 49 | 93 | 71 |
-| Photo 12 Mpx to JPEG, 480 px | **30** | 73 | 33 | 85 | 56 |
-| Photo 12 Mpx to WebP, 1920 px | **310** | 2216 | 334 | 749 | 625 |
-| Photo 12 Mpx to JPEG, 1920 px | 129 | 287 | **101** | 555 | 382 |
-| Photo 12 Mpx to WebP, 1920, 960 and 320 px | 416 | 2714 | **391** | 926 | 692 |
-| Screenshot 1920x1080, PNG to lossless WebP | 278 | 804 | **52** | 803 | 689 |
-| Photo 12 Mpx to AVIF, 480 px | **154** | – | – | 347 | 579 |
+| Photo 12 Mpx to WebP, 480 px | **46** | 201 | 50 | 93 | 75 |
+| Photo 12 Mpx to JPEG, 480 px | **31** | 74 | 33 | 97 | 56 |
+| Photo 12 Mpx to WebP, 1920 px | **319** | 2406 | 338 | 779 | 646 |
+| Photo 12 Mpx to JPEG, 1920 px | 132 | 292 | **104** | 598 | 394 |
+| Photo 12 Mpx to WebP, 1920, 960 and 320 px | 427 | 2824 | **422** | 949 | 703 |
+| Screenshot 1920x1080, PNG to lossless WebP | 287 | 810 | **56** | 824 | 734 |
+| Photo 12 Mpx to AVIF, 480 px | **180** | – | – | 395 | 615 |
 
-- **WebP from a photo.** Kadr needs the least time at 480 px on all three machines. At 1920 px on x64 MagicScaler is level with it, and on macOS SkiaSharp is faster for three sizes at once.
+- **WebP from a photo.** Kadr needs the least time at 480 px on all three machines. At 1920 px on x64 MagicScaler is level with it, and so is SkiaSharp on macOS for three sizes at once.
 - **JPEG.** At 1920 px MagicScaler is the fastest where it runs, and SkiaSharp is ahead of Kadr on ARM and macOS. At 480 px Kadr and SkiaSharp are close on ARM and macOS.
 - **A screenshot without loss.** SkiaSharp is the fastest by far, for a larger file; see below.
 - **ImageSharp** is 3.1.12 here, not the current version.
 - **More cores.** This is about the work of one core, which is what counts on a server with many requests. With its default settings NetVips spreads one picture over several, and then the 1920 px JPEG took 173 ms on the clock on x64 and 157 on ARM, where Kadr took 108 and 178.
 
-These machines are shared with others. SkiaSharp, Magick.NET and NetVips were measured the same way in an earlier run: on x64 the two runs differ by up to 4%, on ARM by up to 25% and on macOS by up to 30%. So on ARM and macOS a small difference between two libraries says nothing.
+These machines are shared with others. SkiaSharp, Magick.NET and NetVips were measured the same way in an earlier run: on x64 the two runs differ by up to 4%, on ARM by up to 25% and on macOS by up to 34%. So on ARM and macOS a small difference between two libraries says nothing.
 
 **AVIF** takes as long as its encoder is told to try. NetVips does so at [effort 4](https://www.libvips.org/API/current/method.Image.heifsave.html) and Magick.NET at the [speed 6 of libheif](https://github.com/strukturag/libheif/blob/master/libheif/plugins/encoder_aom.cc) unless told otherwise, and both have settings that hurry. Here is each of them at the quality that gives the same SSIM, on x64:
 
@@ -238,7 +238,7 @@ The setting "80" does not mean the same everywhere, and the filters above differ
 - **The work** is the same for all: read, turn upright, shrink, convert to sRGB, leave out the metadata, save. ImageSharp 3 cannot convert colours, but this photo has no profile, so nobody had to.
 - **As their documentation advises.** All but MagicScaler, which does it by itself, are told to decode a JPEG small where they can: `TargetSize` in ImageSharp, `GetScaledDimensions` in SkiaSharp, `jpeg:size` in Magick.NET, `Thumbnail` in NetVips. MagicScaler sharpens by default; that is switched off, because the others do not.
 - **Quality** is 80 for JPEG and WebP. For AVIF the number means something else in every program, so each has the one with which its SSIM on the Kodak photos equals that of Kadr at 80: 62 in Magick.NET, 61 in NetVips.
-- **Speed** is measured with [BenchmarkDotNet](https://benchmarkdotnet.org/articles/guides/choosing-run-strategy.html), every library in a process of its own that may use one core; macOS does not offer that, so there it is only told to use one thread. Each result is made 40 times before anything is measured, because .NET compiles code for good only after thirty calls: with ten runs ImageSharp and MagicScaler looked up to three times slower than they are. Then come twelve runs, and the table shows the least processor time of the whole process. The program prints the median on the clock too, and the same with the default settings, where a library may use every core.
+- **Speed** is measured with [BenchmarkDotNet](https://benchmarkdotnet.org/articles/guides/choosing-run-strategy.html), every library in a process of its own that may use one core; macOS does not offer that, so there it is only told to use one thread. Each result is made 40 times before anything is measured, because .NET compiles code for good only after thirty calls: with ten runs ImageSharp and MagicScaler looked up to three times slower than they are. Then come twelve runs, and the tables show their median on the clock. The program prints the least processor time too, which on Linux is almost the same, and both again with the default settings, where a library may use every core.
 - **The judge.** Results are read by Skia, AVIF by libvips, and never by Kadr. They are compared with the original before it became a JPEG, shrunk in double precision with a Lanczos filter of three lobes. MagicScaler averages light instead of the values in the file, which is right as well, so it is compared with a reference made in the same way. NetVips uses the same filter as the reference, which favours it in the column "Resize alone"; Kadr uses Catmull-Rom.
 - **One picture is not all pictures.** The sizes of the encoders come from 24 photos, the rest from one photo and one screenshot. Yours may give another order, so try a few of them: the code of each library is short enough to copy.
 - **SSIM** is that of luma, so it does not see colours.
