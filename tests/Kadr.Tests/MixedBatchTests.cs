@@ -50,16 +50,23 @@ public sealed class MixedBatchTests
     {
         using var rough = Samples.Rough(1500, 1000);
         var file = Samples.Encode(rough, SKEncodedImageFormat.Png);
-        var small = new PhotoRequest { Width = 100 };
         // Measure the shared decode of a PNG. A PNG output could rent its compression buffers
         // in one run and have to allocate them in the next, independently of the decoder.
+        var small = new PhotoRequest { Width = 100, Output = PhotoOutput.WebP };
         var scan = Scan with { Output = PhotoOutput.Jpeg };
-        _ = Photo.ProcessMany(file, [small, scan]);
-        var (first, second) = (Taken(() => Photo.Process(file, small)), Taken(() => Photo.Process(file, scan)));
-        Assert.InRange(Taken(() => Photo.ProcessMany(file, [small, scan])), 0, first + second - 1500 * 1000 * 4 + 200_000);
+        var first = Taken(() => Done(Photo.Process(file, small)));
+        var second = Taken(() => Done(Photo.Process(file, scan)));
+        var together = Taken(() =>
+        {
+            var results = Photo.ProcessMany(file, [small, scan]);
+            Done(results[0]);
+            Done(results[1]);
+        });
+        Assert.InRange(together, 0, first + second - 1500 * 1000 * 4 + 200_000);
 
         static long Taken(Action work)
         {
+            work(); // Warm each path before taking its own reading.
             var before = GC.GetAllocatedBytesForCurrentThread();
             work();
             return GC.GetAllocatedBytesForCurrentThread() - before;
