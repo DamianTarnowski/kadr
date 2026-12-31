@@ -350,7 +350,7 @@ internal sealed class Vp8
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static bool Bit<T>(ReadOnlySpan<byte> data, ref int at, ref ulong window, ref int count, ref uint range, ref bool ended, int chance) where T : struct, IDistance
     {
-        if (typeof(T) == typeof(Near) && count < 0) (at, window, count, ended) = BoolReader.Load(data, at, window, count);
+        if (typeof(T) == typeof(Near)) return Careful(data, ref at, ref window, ref count, ref range, ref ended, chance);
         var split = range * (uint)chance + (256 - (uint)chance) >> 8; // 1 + ((range - 1) * chance >> 8) in fewer steps that wait for each other
         var bound = (ulong)split << 56;
         // Both ways end on their own, so that the caller jumps once and not twice.
@@ -371,6 +371,14 @@ internal sealed class Vp8
             count -= shift;
             return false;
         }
+    }
+
+    /// <summary>One decision near the end of the data. It is a call, so that code used for the last few bytes stays small and costs little to compile.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool Careful(ReadOnlySpan<byte> data, ref int at, ref ulong window, ref int count, ref uint range, ref bool ended, int chance)
+    {
+        if (count < 0) (at, window, count, ended) = BoolReader.Load(data, at, window, count);
+        return Bit<Far>(data, ref at, ref window, ref count, ref range, ref ended, chance);
     }
 
     /// <summary>The rest of a coefficient larger than four.</summary>
