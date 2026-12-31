@@ -15,7 +15,7 @@ var requests = new PhotoRequest[]
 {
     new() { Width = 48, Height = 48, Fit = PhotoFit.Cover },
     new() { Width = 64, Output = PhotoOutput.Jpeg, Quality = 85 },
-    new() { Width = 32, Output = PhotoOutput.Png, Document = new() },
+    new() { Width = 32, Output = PhotoOutput.Png, Document = new() { Upright = true } },
 };
 var outputs = Photo.ProcessMany(icon, requests);
 Check(outputs.Count == 3, "Missing output");

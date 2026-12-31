@@ -1,3 +1,5 @@
+using System.ComponentModel;
+
 namespace Kadr;
 
 /// <summary>Why a file was turned away.</summary>
@@ -85,6 +87,10 @@ public abstract class PhotoResult
 
         /// <summary>The sheet of paper that was straightened, found by itself or given in <see cref="PhotoDocument.Sheet"/>; null when the whole photo was kept.</summary>
         public PhotoSheet? Sheet { get; }
+
+        /// <summary>The preview.5 name for <see cref="Sheet"/>.</summary>
+        [EditorBrowsable(EditorBrowsableState.Never)]
+        public PhotoPage? Page => PhotoPage.From(Sheet);
 
         /// <summary>How far <see cref="PhotoDocument.Upright"/> turned the page so that its text is upright: 0, 90, 180 or 270 degrees clockwise, counted from the photo as people see it.</summary>
         public int Turned { get; internal set; }

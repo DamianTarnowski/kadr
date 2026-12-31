@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.ComponentModel;
 
 namespace Kadr;
 
@@ -62,6 +63,11 @@ public static class Photo
         cancellationToken.ThrowIfCancellationRequested();
         return Check(data, pageIndex, limits, out var header) is null ? Documents.Paper.Find(data, header, pageIndex, limits, cancellationToken) : null;
     }
+
+    /// <summary>The preview.5 name for <see cref="FindSheet"/>. Looks at the first page.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
+        PhotoPage.From(FindSheet(data, limits, 0, cancellationToken));
 
     /// <summary>
     /// What the file says about its photo, or null when it is not a picture that Kadr reads. The picture itself is not decoded, so this takes no time and does not

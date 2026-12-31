@@ -45,6 +45,27 @@ public sealed class DocumentTests
     }
 
     [Fact]
+    public void Preview_5_and_current_names_share_one_outline()
+    {
+        using var photo = Draw(900, 1200, Slanted);
+        var file = Samples.Encode(photo, SKEncodedImageFormat.Png);
+        var old = Photo.FindPage(file, null, Token);
+        Assert.NotNull(old);
+        var (a, b, c, d) = old.Value;
+        var sheet = new PhotoSheet(a, b, c, d);
+        Assert.Equal(sheet, Photo.FindSheet(file, cancellationToken: Token));
+
+        var document = new PhotoDocument { Page = old };
+        Assert.Equal(new PhotoDocument { Sheet = sheet }, document);
+        Assert.Null((document with { Page = null }).Sheet);
+        Assert.Null((document with { Sheet = null }).Page);
+        var result = Done(file, new() { Width = 96, Document = document });
+        Assert.Equal(old, result.Page);
+        Assert.Equal(sheet, result.Sheet);
+        Assert.Null(Photo.FindPage([], cancellationToken: Token));
+    }
+
+    [Fact]
     public void The_proportions_of_the_sheet_come_back()
     {
         // An A4 sheet in front of a camera whose picture is as wide as it is far away: turned about both axes, then projected.

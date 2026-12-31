@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.ComponentModel;
 
 namespace Kadr;
 
@@ -146,6 +147,16 @@ public readonly record struct PhotoSheet(PhotoPoint TopLeft, PhotoPoint TopRight
     }
 }
 
+/// <summary>The name of <see cref="PhotoSheet"/> in preview.5. Kept for applications compiled against that version.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public readonly record struct PhotoPage(PhotoPoint TopLeft, PhotoPoint TopRight, PhotoPoint BottomRight, PhotoPoint BottomLeft)
+{
+    internal static PhotoPage? From(PhotoSheet? sheet) =>
+        sheet is { } s ? new(s.TopLeft, s.TopRight, s.BottomRight, s.BottomLeft) : null;
+
+    internal PhotoSheet ToSheet() => new(TopLeft, TopRight, BottomRight, BottomLeft);
+}
+
 /// <summary>
 /// How to treat a photo of a paper document: an invoice, a receipt, a letter. The sheet is found and laid flat, as if it had been scanned, its paper becomes white
 /// and its letters crisp. What <see cref="PhotoRequest"/> says about sizes and fitting then applies to the sheet.
@@ -154,6 +165,14 @@ public sealed record PhotoDocument
 {
     /// <summary>Where the sheet lies, for example where a person has moved the corners; null finds it.</summary>
     public PhotoSheet? Sheet { get; init; }
+
+    /// <summary>The preview.5 name for <see cref="Sheet"/>. Both names refer to the same corners.</summary>
+    [EditorBrowsable(EditorBrowsableState.Never)]
+    public PhotoPage? Page
+    {
+        get => PhotoPage.From(Sheet);
+        init => Sheet = value?.ToSheet();
+    }
 
     /// <summary>
     /// Whether to cut out the sheet and lay it flat. When none is seen clearly, when it fills the whole photo, and when there are several, the photo keeps its shape.
