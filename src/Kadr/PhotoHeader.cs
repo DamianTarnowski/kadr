@@ -53,7 +53,8 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
         if (data.StartsWith((ReadOnlySpan<byte>)[0xFF, 0x0A]) || data.StartsWith((ReadOnlySpan<byte>)[0, 0, 0, 12, 0x4A, 0x58, 0x4C, 0x20])) return "JPEG XL";
         if (data.Length < 12 || !data[4..8].SequenceEqual("ftyp"u8)) return null;
         // The first brand may say only that it is a picture of this family. Then one of the next tells which.
-        for (var at = 8; at + 4 <= Math.Min(data.Length, 64); at += at == 8 ? 8 : 4)
+        var end = Math.Min(Math.Min(data.Length, 64), BinaryPrimitives.ReadUInt32BigEndian(data));
+        for (var at = 8; at + 4 <= end; at += at == 8 ? 8 : 4)
         {
             var brand = data.Slice(at, 4);
             if (brand.SequenceEqual("avif"u8) || brand.SequenceEqual("avis"u8)) return "AVIF";

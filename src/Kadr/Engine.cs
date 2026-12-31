@@ -256,7 +256,7 @@ internal static class Engine
             var over = pixels.Slice(row - width, width);
             for (var x = 1; x < line.Length; x++) if (line[x] == line[x - 1] || line[x] == over[x]) same++;
         }
-        return same > Most * (width - 1) * (picture.Height - 1);
+        return same >= Most * (width - 1) * (picture.Height - 1);
     }
 
     /// <summary>The picture in the middle of a larger transparent one.</summary>

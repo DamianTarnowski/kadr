@@ -62,6 +62,9 @@ public sealed class PhotoTests
         Assert.Equal(PhotoOutput.WebPLossless, As(drawn, request with { MaxOutputBytes = exact.Bytes.Length }).Output);
         Assert.Equal(PhotoOutput.WebP, As(taken, request with { MaxOutputBytes = lossy.Bytes.Length * 3 / 4 }).Output);
         Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(drawn, request with { MaxOutputBytes = 100 })));
+        using var line = new SKBitmap(300, 1);
+        line.Erase(SKColors.Teal);
+        Assert.Equal(PhotoOutput.WebPLossless, As(Samples.Encode(line, SKEncodedImageFormat.Png), request).Output);
         foreach (var (width, height) in new[] { (1, 1), (1, 9), (9, 1), (2, 2) })
             Assert.Equal((width, height), As(drawn, request with { Width = width, Height = height, Fit = PhotoFit.Cover }) is var tiny ? (tiny.Width, tiny.Height) : default);
     }

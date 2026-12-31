@@ -54,7 +54,7 @@ internal readonly ref struct Exif
     private uint Main => _block.IsEmpty ? 0 : Long(_block[4..]);
 
     /// <summary>Where another table begins, named by an entry of the first one.</summary>
-    private uint Table(int tag) => Find(Main, tag) is { IsEmpty: false } entry && Short(entry[2..]) == 4 && Long(entry[4..]) == 1 ? Long(entry[8..]) : 0;
+    private uint Table(int tag) => Find(Main, tag) is { IsEmpty: false } entry && Short(entry[2..]) is 4 or 13 && Long(entry[4..]) == 1 ? Long(entry[8..]) : 0;
 
     /// <summary>The twelve bytes of an entry, or nothing.</summary>
     private ReadOnlySpan<byte> Find(uint table, int tag)
@@ -74,7 +74,12 @@ internal readonly ref struct Exif
         return Long(entry[8..]) is var at && at <= _block.Length - length ? _block.Slice((int)at, length) : default;
     }
 
-    private string Text(ReadOnlySpan<byte> entry) => Encoding.ASCII.GetString(Value(entry, 2, 1, 32)).TrimEnd('\0', ' ');
+    /// <summary>Text ends at the first zero, and some cameras leave other bytes behind it.</summary>
+    private string Text(ReadOnlySpan<byte> entry)
+    {
+        var text = Value(entry, 2, 1, 32);
+        return Encoding.ASCII.GetString(text.IndexOf((byte)0) is >= 0 and var end ? text[..end] : text).TrimEnd(' ');
+    }
 
     private double? Degrees(ReadOnlySpan<byte> entry)
     {

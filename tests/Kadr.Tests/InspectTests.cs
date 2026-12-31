@@ -30,6 +30,7 @@ public sealed class InspectTests
         (string? Taken, string? Offset, string North, uint[] Latitude, string East, uint[] Longitude, bool HasTaken, bool HasOffset, bool HasPlace)[] all =
         [
             ("2026:12:24 18:05:09", "-03:30", "S", [90, 1, 0, 1, 0, 1], "E", [180, 1, 0, 1, 0, 1], true, true, true),
+            ("2026:12:24 18:05:09\0abc", "+01:00\0\u0001", "N\0\u0001", [52, 1, 0, 1, 0, 1], "E\0\u0002", [21, 1, 0, 1, 0, 1], true, true, true), // bytes left behind the end
             ("0000:00:00 00:00:00", "+01:00", "N", [90, 1, 0, 1, 1, 1], "E", [0, 1, 0, 1, 0, 1], false, false, false),
             ("2026-12-24 18:05:09", null, "N", [0, 1, 0, 1, 0, 1], "E", [0, 1, 0, 1, 0, 1], false, false, false),
             ("2026:12:24 18:05:09", "+99:00", "N", [52, 0, 0, 1, 0, 1], "E", [21, 1, 0, 1, 0, 1], true, false, false),
@@ -102,7 +103,7 @@ public sealed class InspectTests
             Assert.Equal(PhotoRejection.NotSupported, no.Reason);
             Assert.StartsWith(name + " ", no.Message);
         }
-        foreach (var file in new[] { [], "GIF89a"u8.ToArray(), [0, 0, 0, 24, .. "ftypisom"u8, 0, 0, 0, 0, .. "mp42"u8, .. new byte[50]], new byte[100] }) Assert.Null(Photo.Inspect(file));
+        foreach (var file in new[] { [], "GIF89a"u8.ToArray(), [0, 0, 0, 24, .. "ftypisom"u8, 0, 0, 0, 0, .. "mp42"u8, .. new byte[50]], [0, 0, 0, 20, .. "ftypisom"u8, 0, 0, 0, 0, .. "isom"u8, 0, 0, 0, 8, .. "freeheic"u8, .. new byte[50]], new byte[100] }) Assert.Null(Photo.Inspect(file));
     }
 
     [Fact]
@@ -129,14 +130,16 @@ public sealed class InspectTests
         const int Second = 8 + 2 + 3 * 12 + 4, Third = Second + 2 + 2 * 12 + 4, End = Third + 2 + 4 * 12 + 4;
         byte[] tables =
         [
-            .. Table((0x0112, 3, 1, little ? [(byte)orientation, 0, 0, 0] : [0, (byte)orientation, 0, 0]), (0x8769, 4, 1, Long(Second)), (0x8825, 4, 1, Long(Third))),
-            .. Table((0x9003, 2, 20, Text(taken)), (0x9011, 2, 7, Text(offset))),
-            .. Table((1, 2, 2, Text(north)), (2, 5, 3, Numbers(latitude)), (3, 2, 2, Text(east)), (4, 5, 3, Numbers(longitude))),
+            .. Table((0x0112, 3, 1, little ? [(byte)orientation, 0, 0, 0] : [0, (byte)orientation, 0, 0]), (0x8769, 4, 1, Long(Second)), (0x8825, 13, 1, Long(Third))),
+            .. Table((0x9003, 2, Count(taken), Text(taken)), (0x9011, 2, Count(offset), Text(offset))),
+            .. Table((1, 2, Count(north), Text(north)), (2, 5, 3, Numbers(latitude)), (3, 2, Count(east), Text(east)), (4, 5, 3, Numbers(longitude))),
         ];
         return [.. little ? "II*\0"u8 : "MM\0*"u8, .. Long(8), .. tables, .. tail];
 
         byte[] Table(params (int Tag, int Type, uint Count, byte[] Value)[] entries) =>
             [.. Short(entries.Length), .. entries.SelectMany(e => (byte[])[.. Short(e.Tag), .. Short(e.Type), .. Long(e.Count), .. e.Value]), 0, 0, 0, 0];
+
+        uint Count(string? text) => (uint)(text?.Length ?? 0) + 1;
 
         byte[] Text(string? text)
         {
