@@ -160,8 +160,8 @@ internal sealed class Vp8
                 var empty = skips >= 0 && header.Bit(skips);
                 var small = !header.Bit(145);
                 var above = _modesAbove.AsSpan(x * 4, 4);
-                if (small)
-                    for (var i = 0; i < 16; i++) modes[i] = above[i & 3] = modesLeft[i >> 2] = SmallMode(ref header, above[i & 3], modesLeft[i >> 2]);
+                if (small && header.Left > MostBytes) SmallModes<Far>(ref header, above, modesLeft, modes);
+                else if (small) SmallModes<Near>(ref header, above, modesLeft, modes);
                 else
                 {
                     modes[0] = (byte)(header.Bit(156) ? header.Bit(128) ? Motion : Across : header.Bit(163) ? Up : Dc);
@@ -195,15 +195,31 @@ internal sealed class Vp8
         return true;
     }
 
+    /// <summary>The modes of sixteen small blocks. Each one depends on those above and to the left, which <paramref name="above"/> and <paramref name="left"/> keep.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static byte SmallMode(ref BoolReader reader, int above, int left)
+    private static void SmallModes<T>(ref BoolReader reader, Span<byte> above, scoped Span<byte> left, scoped Span<byte> modes) where T : struct, IDistance
     {
-        var chances = Vp8Tables.SmallModes.Slice(above * 90 + left * 9, 9);
-        if (!reader.Bit(chances[0])) return Dc;
-        if (!reader.Bit(chances[1])) return Motion;
-        if (!reader.Bit(chances[2])) return Up;
-        if (!reader.Bit(chances[3])) return !reader.Bit(chances[4]) ? (byte)Across : !reader.Bit(chances[5]) ? (byte)RightDown : (byte)UpRight;
-        return !reader.Bit(chances[6]) ? (byte)LeftDown : !reader.Bit(chances[7]) ? (byte)UpLeft : !reader.Bit(chances[8]) ? (byte)AcrossDown : (byte)AcrossUp;
+        var data = reader.Take(out var at, out var window, out var count, out var range);
+        var ended = false;
+        for (var i = 0; i < 16; i++)
+        {
+            More<T>(data, ref at, ref window, ref count);
+            var chances = Vp8Tables.SmallModes.Slice(above[i & 3] * 90 + left[i >> 2] * 9, 9);
+            int mode;
+            if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[0])) mode = Dc;
+            else if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[1])) mode = Motion;
+            else if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[2])) mode = Up;
+            else if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[3]))
+            {
+                if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[4])) mode = Across;
+                else mode = Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[5]) ? UpRight : RightDown;
+            }
+            else if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[6])) mode = LeftDown;
+            else if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[7])) mode = UpLeft;
+            else mode = Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[8]) ? AcrossUp : AcrossDown;
+            modes[i] = above[i & 3] = left[i >> 2] = (byte)mode;
+        }
+        reader.Put(at, window, count, range, ended);
     }
 
     /// <summary>
@@ -238,9 +254,35 @@ internal sealed class Vp8
         return any != 0;
     }
 
-    /// <summary>One block of coefficients. Returns the place after the last one that is not zero.</summary>
-    [MethodImpl(Lanes.Hot)]
+    /// <summary>One block of coefficients, of which <paramref name="context"/> neighbours have some. Returns the place after the last one that is not zero.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private int Block(ref BoolReader reader, int type, int context, int first, int firstStep, int step, scoped Span<short> into)
+    {
+        ReadOnlySpan<byte> chances = _chances.AsSpan(type * 264 + Bands[first] + context * 11);
+        if (reader.Left <= MostBytes) return reader.Bit(chances[0]) ? Block<Near>(ref reader, type, context, first, firstStep, step, into) : first;
+        // Many blocks are empty, which the first decision tells.
+        var data = reader.Take(out var at, out var window, out var count, out var range);
+        var ended = false;
+        More<Far>(data, ref at, ref window, ref count);
+        var any = Bit<Far>(data, ref at, ref window, ref count, ref range, ref ended, chances[0]);
+        reader.Put(at, window, count, range, false);
+        return any ? Block<Far>(ref reader, type, context, first, firstStep, step, into) : first;
+    }
+
+    /// <summary>More than one block can take: 16 coefficients of at most 20 decisions with 7 bits each.</summary>
+    private const int MostBytes = 320;
+
+    private interface IDistance;
+
+    /// <summary>The end of the data is too far to matter. The reader is then filled up at fixed places, without a question and without a call.</summary>
+    private readonly struct Far : IDistance;
+
+    /// <summary>The data may end within the block, so every decision has to look.</summary>
+    private readonly struct Near : IDistance;
+
+    /// <summary>The block after the first decision, which said that it is not empty.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private int Block<T>(ref BoolReader reader, int type, int context, int first, int firstStep, int step, scoped Span<short> into) where T : struct, IDistance
     {
         ReadOnlySpan<byte> chances = _chances.AsSpan(type * 264, 264), bands = Bands, order = ZigZag;
         into = into[..16];
@@ -249,72 +291,94 @@ internal sealed class Vp8
         var ended = false;
         var n = first;
         var p = bands[n] + context * 11;
-        while (Bit(data, ref at, ref window, ref count, ref range, ref ended, chances[p]))
+        More<T>(data, ref at, ref window, ref count);
+        do
         {
-            while (!Bit(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 1]))
+            while (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 1]))
             {
                 if (++n == 16) goto end;
                 p = bands[n];
+                More<T>(data, ref at, ref window, ref count);
             }
+            More<T>(data, ref at, ref window, ref count); // which leads to the next coefficient
             var value = 1;
             var next = bands[n + 1];
-            if (!Bit(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 2])) p = next + 11;
+            if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 2])) p = next + 11;
             else
             {
-                if (!Bit(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 3]))
+                if (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 3]))
                 {
                     value = 2;
-                    if (Bit(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 4])) value = Bit(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 5]) ? 4 : 3;
+                    if (Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 4])) value = Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 5]) ? 4 : 3;
                 }
                 else
                 {
                     reader.Put(at, window, count, range, ended);
                     value = Large(ref reader, chances.Slice(p, 11));
                     reader.Take(out at, out window, out count, out range);
+                    More<T>(data, ref at, ref window, ref count);
                 }
                 p = next + 22;
             }
             value *= n > 0 ? step : firstStep;
             // The sign comes with even chances. No processor can guess it, so there is no jump here; the range then always doubles.
-            if (count < 0) (at, window, count, ended) = BoolReader.Load(data, at, window, count);
+            if (typeof(T) == typeof(Near) && count < 0) (at, window, count, ended) = BoolReader.Load(data, at, window, count);
             var split = range + 1 >> 1;
             var minus = (int)(split - 1 - (uint)(window >> 56)) >> 31;
             window = window - ((ulong)(split & (uint)minus) << 56) << 1;
             range = (range - 1 + (uint)minus | 1) + 1;
             count--;
             into[order[n]] = (short)((value ^ minus) - minus);
-            if (++n == 16) break;
         }
+        while (++n < 16 && Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p]));
         end:
         reader.Put(at, window, count, range, ended);
         return n;
+    }
 
-        // The same as BoolReader.Bit.
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static bool Bit(ReadOnlySpan<byte> data, ref int at, ref ulong window, ref int count, ref uint range, ref bool ended, int chance)
+    /// <summary>Fills the reader up, which is then enough for seven decisions.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void More<T>(ReadOnlySpan<byte> data, ref int at, ref ulong window, ref int count) where T : struct, IDistance
+    {
+        if (typeof(T) == typeof(Near)) return;
+        window |= BinaryPrimitives.ReadUInt64BigEndian(data[at..]) >> count + 8;
+        at += 55 - count >> 3;
+        count += 55 - count & ~7;
+    }
+
+    /// <summary>The same as <see cref="BoolReader.Bit"/>.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Bit<T>(ReadOnlySpan<byte> data, ref int at, ref ulong window, ref int count, ref uint range, ref bool ended, int chance) where T : struct, IDistance
+    {
+        if (typeof(T) == typeof(Near)) return Careful(data, ref at, ref window, ref count, ref range, ref ended, chance);
+        var split = range * (uint)chance + (256 - (uint)chance) >> 8; // 1 + ((range - 1) * chance >> 8) in fewer steps that wait for each other
+        var bound = (ulong)split << 56;
+        // Both ways end on their own, so that the caller jumps once and not twice.
+        if (window >= bound)
         {
-            if (count < 0) (at, window, count, ended) = BoolReader.Load(data, at, window, count);
-            var split = 1 + ((range - 1) * (uint)chance >> 8);
-            var bound = (ulong)split << 56;
-            // Both ways end on their own, so that the caller jumps once and not twice.
-            if (window >= bound)
-            {
-                range -= split;
-                var shift = BitOperations.LeadingZeroCount(range) - 24;
-                window = window - bound << shift;
-                range <<= shift;
-                count -= shift;
-                return true;
-            }
-            else
-            {
-                var shift = BitOperations.LeadingZeroCount(split) - 24;
-                window <<= shift;
-                range = split << shift;
-                count -= shift;
-                return false;
-            }
+            range -= split;
+            var shift = BitOperations.LeadingZeroCount(range) - 24;
+            window = window - bound << shift;
+            range <<= shift;
+            count -= shift;
+            return true;
         }
+        else
+        {
+            var shift = BitOperations.LeadingZeroCount(split) - 24;
+            window <<= shift;
+            range = split << shift;
+            count -= shift;
+            return false;
+        }
+    }
+
+    /// <summary>One decision near the end of the data. It is a call, so that code used for the last few bytes stays small and costs little to compile.</summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool Careful(ReadOnlySpan<byte> data, ref int at, ref ulong window, ref int count, ref uint range, ref bool ended, int chance)
+    {
+        if (count < 0) (at, window, count, ended) = BoolReader.Load(data, at, window, count);
+        return Bit<Far>(data, ref at, ref window, ref count, ref range, ref ended, chance);
     }
 
     /// <summary>The rest of a coefficient larger than four.</summary>
@@ -888,16 +952,21 @@ internal sealed class Vp8
             (_at, _window, _count, _range) = state;
         }
 
+        /// <summary>Bytes not looked at yet.</summary>
+        public readonly int Left => _data.Length - _at;
+
         /// <summary>More was read than there is.</summary>
         public bool Ended { get; private set; }
 
         /// <summary>Hands out the inside, to be returned with <see cref="Put"/>.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly ReadOnlySpan<byte> Take(out int at, out ulong window, out int count, out uint range)
         {
             (at, window, count, range) = (_at, _window, _count, _range);
             return _data;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Put(int at, ulong window, int count, uint range, bool ended)
         {
             (_at, _window, _count, _range) = (at, window, count, range);
@@ -911,7 +980,7 @@ internal sealed class Vp8
         public bool Bit(int chance)
         {
             if (_count < 0) (_at, _window, _count, Ended) = Load(_data, _at, _window, _count);
-            var split = 1 + ((_range - 1) * (uint)chance >> 8);
+            var split = _range * (uint)chance + (256 - (uint)chance) >> 8;
             var bound = (ulong)split << 56;
             if (_window >= bound)
             {
@@ -959,11 +1028,11 @@ internal sealed class Vp8
             if (data.Length - at >= 8)
             {
                 // Bits that do not count yet are put in again next time, with the same values.
-                var bytes = 64 - valid >> 3;
+                var bytes = 63 - valid >> 3; // never all 64 bits, or the shift next time would be one by nothing
                 return (at + bytes, window | BinaryPrimitives.ReadUInt64BigEndian(data[at..]) >> valid, count + bytes * 8, false);
             }
             if (at == data.Length) return (at, window, count + 56, true);
-            for (; valid <= 56 && at < data.Length; valid += 8) window |= (ulong)data[at++] << 56 - valid;
+            for (; valid < 56 && at < data.Length; valid += 8) window |= (ulong)data[at++] << 56 - valid;
             return (at, window, valid - 8, false);
         }
     }

@@ -378,13 +378,26 @@ internal static class Vp8L
     {
         var (_, bits, width, palette) = transform;
         var packed = Blocks(width, bits);
-        var (inPixel, each, mask) = ((1 << bits) - 1, 8 >> bits, (1u << (8 >> bits)) - 1);
+        var (together, each, mask) = (1 << bits, 8 >> bits, (1u << (8 >> bits)) - 1);
+        // The pixels that lie together in one number, kept because the next number is often the same.
+        Span<uint> group = stackalloc uint[8];
+        var kept = uint.MaxValue;
         for (var y = height - 1; y >= 0; y--)
         {
             ct.ThrowIfCancellationRequested();
             var (from, to) = (y * packed, y * width);
-            for (var x = width - 1; x >= 0; x--)
-                pixels[to + x] = palette[pixels[from + (x >> bits)] >> 8 + (x & inPixel) * each & mask];
+            for (var x = packed - 1; x >= 0; x--)
+            {
+                var numbers = pixels[from + x] >> 8 & 255;
+                if (numbers != kept)
+                {
+                    kept = numbers;
+                    for (var i = 0; i < together; i++, numbers >>= each) group[i] = palette[numbers & mask];
+                }
+                var into = pixels.Slice(to + (x << bits), Math.Min(together, width - (x << bits)));
+                if (into.Length == 8) Vector256.Create(group).CopyTo(into);
+                else group[..into.Length].CopyTo(into);
+            }
         }
     }
 
