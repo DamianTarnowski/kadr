@@ -288,6 +288,7 @@ public sealed class WholeWayTests
         var seconds = int.TryParse(Environment.GetEnvironmentVariable("KADR_FUZZ")?.Split(' ')[0], out var wanted) ? wanted : 0;
         var (seed, clock) = (seconds > 0 ? Random.Shared.Next() : 41, System.Diagnostics.Stopwatch.StartNew());
         var random = new Random(seed);
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"seed {seed}"); // known also when the test fails
         using var space = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.TwoDotTwo, SKColorSpaceXyz.DisplayP3);
         using var wide = new SKBitmap(new SKImageInfo(48, 36, SKColorType.Rgba8888, SKAlphaType.Opaque, space));
         wide.Erase(new SKColor(200, 90, 40));

@@ -84,6 +84,7 @@ public sealed class ColourTableTests
         var seconds = int.TryParse(Environment.GetEnvironmentVariable("KADR_FUZZ")?.Split(' ')[0], out var wanted) ? wanted : 0;
         var (seed, clock) = (seconds > 0 ? Random.Shared.Next() : 77, System.Diagnostics.Stopwatch.StartNew());
         var random = new Random(seed);
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"seed {seed}"); // known also when the test fails
         var whole = new[] { "mft1", "mft2", "mAB0", "mAB1", "mAB2" }.SelectMany(kind => (byte[][])(kind == "mAB0" ? [Profile(kind, "RGB ", "XYZ ")] : [Profile(kind, "RGB ", "Lab "), Profile(kind, "CMYK", "Lab ")])).ToArray();
         var (understood, round) = (0, 0);
         for (; round < 4_000 || clock.Elapsed.TotalSeconds < seconds; round++)

@@ -273,6 +273,7 @@ public sealed class DecoderTests
         var seconds = wanted.Length > 0 ? int.Parse(wanted[0]) : 0;
         var seed = seconds > 0 ? Random.Shared.Next() : 23;
         var random = new Random(seed);
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"seed {seed}"); // known also when the test fails
         List<byte[]> files = format switch
         {
             PhotoFormat.Gif => [Samples.Gif(200, 150)],
