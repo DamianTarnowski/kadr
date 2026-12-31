@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-preview.5 (unreleased)
+## 0.1.0-preview.5 (2026-12-31)
 
 AVIF photos, and documents with a sharp shadow on them.
 
