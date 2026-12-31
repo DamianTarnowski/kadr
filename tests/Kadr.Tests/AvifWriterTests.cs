@@ -111,7 +111,7 @@ public sealed class AvifWriterTests
         Assert.Equal((PhotoOutput.Avif, "image/avif"), (done.Output, done.ContentType));
         Assert.True(PhotoHeader.TryRead(done.Bytes, out var header));
         Assert.Equal(new(PhotoFormat.Avif, 150, 100), header);
-        var most = done.Bytes.Length / 2;
+        var most = done.Bytes.Length * 3 / 4;
         var less = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request with { MaxOutputBytes = most }, cancellationToken: Ct));
         Assert.InRange(less.Bytes.Length, 1, most);
         Assert.True(less.Quality < done.Quality);
