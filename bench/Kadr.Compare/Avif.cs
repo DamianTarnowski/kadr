@@ -14,7 +14,7 @@ public static class Avif
     public static string Table(string[] kodak)
     {
         const double target = 0.95;
-        double[] qualities = [40, 55, 70, 85];
+        double[] qualities = [45, 62, 80];
         NetVips.NetVips.Concurrency = 1;
         Cache.Max = 0;
         var kadr = new WithKadr();
@@ -38,7 +38,7 @@ public static class Avif
         var text = new StringBuilder($"| AVIF, {photos.Length} photos | KB at SSIM {target} | Processor time for one photo of 0.4 Mpx, ms |\n|---|---|---|\n");
         foreach (var (name, encode) in encoders)
         {
-            for (var i = 0; i < 4; i++) encode(i, 70);
+            for (var i = 0; i < 4; i++) encode(i, 62);
             double size = 0, time = 0;
             for (var photo = 0; photo < photos.Length; photo++)
             {
@@ -47,7 +47,7 @@ public static class Avif
                 {
                     byte[] file = [];
                     times[q] = double.MaxValue;
-                    for (var run = 0; run < 3; run++)
+                    for (var run = 0; run < 2; run++)
                     {
                         var before = Environment.CpuUsage.TotalTime;
                         file = encode(photo, (int)qualities[q]);
