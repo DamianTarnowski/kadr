@@ -163,6 +163,20 @@ public sealed class UprightTests
         }
     }
 
+    [Theory, InlineData(false, false), InlineData(true, false), InlineData(false, true), InlineData(true, true)]
+    public void An_oversized_frame_is_refused_before_reading_the_sheet(bool straighten, bool upright)
+    {
+        using var sample = Samples.Rough(160, 120);
+        var file = File(sample);
+        var incomplete = file.AsSpan(0, file.Length / 2);
+        var request = new PhotoRequest { Fit = PhotoFit.Pad, Width = 301, Height = 220, Document = new() { Straighten = straighten, Upright = upright } };
+        var results = Photo.ProcessMany(incomplete, [request, request with { Width = 300 }], new() { MaxSide = 300 }, Token);
+        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
+        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(results[1]).Reason);
+        var tooWide = Photo.Process(incomplete, request with { Width = 16_384, Output = PhotoOutput.WebP }, cancellationToken: Token);
+        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(tooWide).Reason);
+    }
+
     [Fact]
     public void The_first_background_does_not_decide_the_direction_of_the_text()
     {
