@@ -343,9 +343,10 @@ internal sealed class Jpeg : Rows
     {
         if (!_progressive)
         {
-            var used = bits.Block(c, block);
+            var seen = x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY;
+            var used = bits.Block(c, block, !seen || c.Size == 1 ? 0 : c.Size == 2 ? 4 : c.Size == 4 ? 24 : 63);
             if (used < 0) return false;
-            if (x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY) Transform(block, c, used, c.Place(x, y), c.Stride * c.Size, c.Size);
+            if (seen) Transform(block, c, used, c.Place(x, y), c.Stride * c.Size, c.Size);
             block.Clear();
             return true;
         }
@@ -881,6 +882,33 @@ internal sealed class Jpeg : Rows
         public readonly int[] Shortcut = new int[1 << ShortcutBits];
         private readonly int[] _limit = new int[18], _offset = new int[17];
         private byte[] _symbols = [];
+        private int[]? _leaps;
+
+        /// <summary>Marks a leap to the end of the block, which counts as one place more.</summary>
+        public const int Ends = 1 << 16;
+
+        /// <summary>
+        /// For coefficients nobody needs: as many of them at once as have their codes in the next bits. Bits of codes and values together, places, <see cref="Ends"/>,
+        /// and in the highest byte whether there is any coefficient. Zero for long codes.
+        /// </summary>
+        public int[] Leaps => _leaps ??= BuildLeaps();
+
+        private int[] BuildLeaps()
+        {
+            var leaps = new int[1 << ShortcutBits];
+            for (var i = 0; i < leaps.Length; i++)
+            {
+                var (bits, places, marks) = (0, 0, 0);
+                while (bits < ShortcutBits && Shortcut[i << bits & leaps.Length - 1] is not 0 and var entry && bits + (entry >> 16 & 255) <= ShortcutBits)
+                {
+                    bits += entry & 255;
+                    if ((entry & 0xFF00) == Nothing) { (places, marks) = (places + 1, marks | Ends); break; }
+                    (places, marks) = (places + (entry >> 8 & 255) + 1, 1 << 24 | marks);
+                }
+                leaps[i] = marks | places << 8 | bits;
+            }
+            return leaps;
+        }
 
         public static Huffman? Build(ReadOnlySpan<byte> counts, ReadOnlySpan<byte> symbols)
         {
@@ -972,8 +1000,11 @@ internal sealed class Jpeg : Rows
             return true;
         }
 
-        /// <summary>One block of a sequential file. Returns the places of all coefficients but the first, joined by "or", or -1 for data that makes no sense.</summary>
-        public int Block(Component c, scoped Span<short> block)
+        /// <summary>
+        /// One block of a sequential file. Returns the places of all coefficients but the first, joined by "or", or -1 for data that makes no sense.
+        /// Those after <paramref name="last"/> are not needed, which only has to be told apart from a block without any.
+        /// </summary>
+        public int Block(Component c, scoped Span<short> block, int last)
         {
             if (_count < 32) Fill();
             int size, average = c.Dc!.Shortcut[(int)(_bits >> 64 - Huffman.ShortcutBits)];
@@ -991,7 +1022,7 @@ internal sealed class Jpeg : Rows
             }
             block[0] = (short)c.Previous;
             var table = c.Ac!;
-            ReadOnlySpan<int> shortcut = table.Shortcut;
+            ReadOnlySpan<int> shortcut = table.Shortcut, leaps = last < 63 ? table.Leaps : default;
             var (bits, count, used) = (_bits, _count, 0); // kept in registers; the fields are brought up to date before any call
             for (var k = 1; k < 64; k++)
             {
@@ -1000,6 +1031,15 @@ internal sealed class Jpeg : Rows
                     (_bits, _count) = (bits, count);
                     Fill();
                     (bits, count) = (_bits, _count);
+                }
+                if (k > last && leaps[(int)(bits >> 64 - Huffman.ShortcutBits)] is not 0 and var leap && k + (leap >> 8 & 255) <= 64)
+                {
+                    bits <<= leap & 255;
+                    count -= leap & 255;
+                    used |= leap >> 24;
+                    k += (leap >> 8 & 255) - 1;
+                    if ((leap & Huffman.Ends) == 0) continue;
+                    break;
                 }
                 var entry = shortcut[(int)(bits >> 64 - Huffman.ShortcutBits)];
                 if (entry != 0)
