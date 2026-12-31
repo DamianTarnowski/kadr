@@ -241,8 +241,8 @@ internal static class Engine
     internal static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct, PhotoSheet? page = null)
     {
         var request = order.Request;
-        // Colours under full transparency must not get out, and here they would. Of 16 bits only the upper ones are seen, so black may be another colour.
-        if (order.Kept is { } kept && MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(kept.Deep ? 0u : 1u, 0xFFFFFFu) < 0) return Result(kept, Look.At(picture), order, header);
+        // Colours under full transparency must not get out, and here they would.
+        if (order.Kept is { } kept && (kept.Deep ? picture.NothingHidden : MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(1u, 0xFFFFFFu) < 0)) return Result(kept, Look.At(picture), order, header);
         if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         picture = Dress(picture, order, request.Overlay?.For(order.Width, order.Height, ct));
         ct.ThrowIfCancellationRequested();

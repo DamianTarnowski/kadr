@@ -11,14 +11,22 @@ dotnet add package Kadr --prerelease
 ```
 
 ```csharp
-var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Height = 480 });
+using Kadr;
 
-if (result is PhotoResult.Done photo) await Save(photo.Bytes, photo.ContentType);
-else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}", no.Reason, no.Message);
+var result = Photo.Process(File.ReadAllBytes("photo.jpg"), new PhotoRequest { Width = 480, Height = 480 });
+
+if (result is PhotoResult.Done photo) File.WriteAllBytes("thumbnail" + photo.FileExtension, photo.Bytes);
+else if (result is PhotoResult.Rejected no) Console.WriteLine($"{no.Reason}: {no.Message}");
 ```
 
+- **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, AVIF, GIF and BMP get through, and TIFF when you ask for it; the declared content type is ignored.
+- **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
+- **A bad file is a result, not an exception.**
+
+## An upload in ASP.NET Core
+
 ```csharp
-// An upload in ASP.NET Core. What the browser says about the file does not matter, only what is in it.
+// What the browser says about the file does not matter, only what is in it. As for every form, the application needs app.UseAntiforgery().
 app.MapPost("/photo", async (IFormFile file, CancellationToken ct) =>
 {
     await using var stream = file.OpenReadStream();
@@ -27,22 +35,22 @@ app.MapPost("/photo", async (IFormFile file, CancellationToken ct) =>
 });
 ```
 
-```csharp
-// Several sizes from one read of the photo, faster than one after another.
-var results = Photo.ProcessMany(bytes, [new() { Width = 96, Height = 96, Fit = PhotoFit.Cover }, new() { Width = 480 }, new() { Width = 1920 }]);
+## Several sizes
 
+```csharp
+// From one read of the photo, faster than one after another. Each result is finished or refused on its own.
+var results = Photo.ProcessMany(bytes, [new() { Width = 96, Height = 96, Fit = PhotoFit.Cover }, new() { Width = 480 }, new() { Width = 1920 }]);
+```
+
+## What to ask for
+
+```csharp
 // The best quality that fits in 300 kB.
 new PhotoRequest { Width = 1920, MaxOutputBytes = 300_000 }
 
 // A square around whatever the photo is of, or around a place that you know.
 new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Smart }
 new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(0.7, 0.3) }
-
-// Lossless WebP for screenshots and drawings, lossy for photos.
-new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto }
-
-// About a hundred bytes to show blurred while the photo loads: "data:image/webp;base64," + Convert.ToBase64String(photo.Bytes)
-new PhotoRequest { Width = 16, Quality = 50 }
 
 // A product in a white frame.
 new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
@@ -51,41 +59,61 @@ new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = P
 var logo = new PhotoOverlay(File.ReadAllBytes("logo.png")) { Size = 0.2, Opacity = 0.7 };
 new PhotoRequest { Width = 1600, Overlay = logo }
 
-// A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
-new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
-
-// Without the place where it was taken and all other metadata. A photo that is upright and in sRGB loses nothing, others are saved anew.
-new PhotoRequest { Output = PhotoOutput.Jpeg, Quality = 90, KeepEncoded = true }
-
-// A page that a PDF library has drawn, straight from its memory.
-var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.Bgra), new PhotoRequest { Width = 800 });
-
-// Something to show in its place until it loads.
-var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
+// Lossless WebP for screenshots and drawings, lossy for photos.
+new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto }
 
 // An animated GIF as a small animated WebP. Without KeepAnimation the result is its first frame.
 new PhotoRequest { Width = 480, KeepAnimation = true }
 
-// The same photo again, even if a messenger made it smaller. Store photo.Fingerprint.Bits.
-var again = photo.Fingerprint?.DistanceTo(stored) <= 10;
+// Without the place where it was taken and all other metadata. A photo that is upright and in sRGB loses nothing, others are saved anew.
+new PhotoRequest { Output = PhotoOutput.Jpeg, Quality = 90, KeepEncoded = true }
 
-// What the file says, without decoding it: format, size as people see it, pages, transparency, frames, when and where the photo was taken.
-PhotoInfo? info = Photo.Inspect(bytes);
+// About a hundred bytes to show blurred while the photo loads: "data:image/webp;base64," + Convert.ToBase64String(photo.Bytes)
+new PhotoRequest { Width = 16, Quality = 50 }
+```
+
+## Documents and scans
+
+```csharp
+// A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
+new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
+
+// A page photographed sideways or upside down is also turned so that its print can be read. When that is not clear it stays as it was.
+new PhotoRequest { Width = 2000, Document = new() { Upright = true } }
+
+// The corners of the sheet, for a person to correct before they go into PhotoDocument.Sheet.
+PhotoSheet? sheet = Photo.FindSheet(bytes);
 
 // Scans and faxes in TIFF, every page. Browsers do not show TIFF, so it is let in only when asked for.
 var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
-var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, info?.Pages ?? 1).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
+var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, Photo.Inspect(bytes)?.Pages ?? 1).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
+
+// A page that a PDF library has drawn, straight from its memory.
+var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.Bgra), new PhotoRequest { Width = 800 });
 ```
 
 ![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
 
-*`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's.* With `Document = new() { Upright = true }` a page photographed sideways or upside down is also turned so that its print can be read; when that is not clear it stays as it was.
+*`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's.*
 
-- **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, AVIF, GIF and BMP get through, and TIFF when you ask for it; the declared content type is ignored.
-- **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
-- **A bad file is a result, not an exception.**
+## About a photo
 
-An animated GIF or WebP gives its first frame, or with `KeepAnimation` an animated WebP: smaller, cropped, padded or with a logo, as a photo would be. `PhotoLimits` has limits for the number of frames and for the pixels in all of them. An animated PNG or AVIF gives the still picture it carries for programs that do not animate. Drawing, text and filters are out of scope.
+```csharp
+// What the file says, without decoding it: format, size as people see it, pages, transparency, frames, when and where the photo was taken.
+PhotoInfo? info = Photo.Inspect(bytes);
+
+// Something to show in its place until it loads.
+var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
+
+// The same photo again, even if a messenger made it smaller. Store photo.Fingerprint.Bits. Two invoices on the same form can look the same as well.
+var again = photo.Fingerprint?.DistanceTo(stored) <= 10;
+```
+
+## What it does not do
+
+Drawing, text and filters are out of scope.
+
+An animated GIF or WebP gives its first frame, or with `KeepAnimation` an animated WebP: smaller, cropped, padded or with a logo, as a photo would be. `PhotoLimits` has limits for the number of frames and for the pixels in all of them. An animated PNG or AVIF gives the still picture it carries for programs that do not animate.
 
 Coming from ImageSharp or SkiaSharp? [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md) shows what becomes what, and what will be different.
 

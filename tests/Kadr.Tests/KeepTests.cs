@@ -139,8 +139,10 @@ public sealed class KeepTests
         Assert.Equal(Stripes(), Done(Photo.Process(Stripes(), request with { Height = 96, KeepEncoded = true })).Bytes);
     }
 
-    // One pixel of 16 bits a sample whose colour is hidden and rounds to black: with opacity, grey with opacity, and one colour that means transparent.
+    // The last pixel has non-zero colour samples that round to black at eight bits.
     [Theory]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAAAAABq7kcWAAAAAnRSTlMAIqPzjNwAAAALSURBVHicY2BQAgAAJQAjtKZFjAAAAABJRU5ErkJggg==")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAYAAACksqPJAAAAGUlEQVR4nGPQ+tGxQ4Dh/38GZgZ2Bk4GBgA2AQSE1QTpuwAAAABJRU5ErkJggg==")]
     [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAYAAABPhRjKAAAAEUlEQVR4nGNg4GYQY1BkYAAAAScAQwuINs4AAAAASUVORK5CYII=")]
     [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAQAAADljNBBAAAADUlEQVR4nGNg8GVgAAAA7ABOZ9O+NAAAAABJRU5ErkJggg==")]
     [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAIAAADA54+dAAAABnRSTlMADAAiADi4ncCAAAAAD0lEQVR4nGNg4GFQYrAAAADhAGcBa5AtAAAAAElFTkSuQmCC")]
@@ -148,6 +150,25 @@ public sealed class KeepTests
     {
         var request = new PhotoRequest { Output = PhotoOutput.Png };
         Assert.Equal(Done(Photo.Process(Convert.FromBase64String(png), request)).Bytes, Done(Photo.Process(Convert.FromBase64String(png), request with { KeepEncoded = true })).Bytes);
+    }
+
+    // The transparent pixel is already black. Re-encoding would discard the
+    // low bits of the neighbouring opaque pixel for no reason.
+    [Theory]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAYAAACksqPJAAAAFElEQVR4nGPQ+tGxQ4Dh/38GKAAANa4EcfstR7MAAAAASUVORK5CYII=")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAAAAACB2fwVAAAAAnRSTlMAAHaTzTgAAAANSURBVHicY2BvZWAAAAGwAI2tiBBgAAAAAElFTkSuQmCC")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAQAAAAOu2tCAAAAEElEQVR4nGMQ+P7/PwMQAAASPwMG2iyQ+QAAAABJRU5ErkJggg==")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAIAAAAr0DSeAAAABnRSTlMAAAAAAABupgeRAAAAEUlEQVR4nGNgAAOW8E6Zvy8ABzIC5qA5STwAAAAASUVORK5CYII=")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAYAAACksqPJAAAAFElEQVR4nGNggAKW8E6Zvy/+/wcAD/0E5A/vNfIAAAAASUVORK5CYII=")]
+    public void Transparent_black_preserves_the_full_depth_of_its_neighbour(string png)
+    {
+        var input = Convert.FromBase64String(png);
+        var request = new PhotoRequest { Output = PhotoOutput.Png, KeepEncoded = true };
+        Assert.Equal(input, Done(Photo.Process(input, request)).Bytes);
+        var results = Photo.ProcessMany(input, [request, request]);
+        Assert.Equal(input, Done(results[0]).Bytes);
+        Assert.Equal(input, Done(results[1]).Bytes);
+        Assert.NotSame(Done(results[0]).Bytes, Done(results[1]).Bytes);
     }
 
     [Theory]

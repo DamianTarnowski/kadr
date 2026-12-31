@@ -12,7 +12,6 @@ internal sealed class Look(int width, int height)
     private static readonly int[] Waves = [.. from wave in Enumerable.Range(0, Side) from at in Enumerable.Range(0, Side) select (int)Math.Round(4096 * Math.Cos((2 * at + 1) * wave * Math.PI / (2 * Side)))];
 
     private readonly long[] _light = new long[Side * Side];
-    private readonly int[] _count = new int[Side * Side];
     private long _red, _green, _blue, _seen;
     private int _y, _first;
 
@@ -42,8 +41,10 @@ internal sealed class Look(int width, int height)
             var (red, green, blue, seen) = Sum(row[(from * 4)..(to * 4)]);
             if (width >= Side) (_red, _green, _blue, _seen) = (_red + red, _green + green, _blue + blue, _seen + seen);
             var light = red * 77 + green * 150 + blue * 29 + 65_280 * (255L * (to - from) - seen); // on white
-            // In a picture with fewer rows than cells one row belongs to several.
-            for (var line = _first; line < Side && From(line, height) <= y; line++) (_light[line * Side + column], _count[line * Side + column]) = (_light[line * Side + column] + light, _count[line * Side + column] + to - from);
+            _light[_first * Side + column] += light;
+            // Only a picture shorter than the grid can share a row between cells.
+            if (height < Side)
+                for (var line = _first + 1; line < Side && From(line, height) <= y; line++) _light[line * Side + column] += light;
         }
         if (width >= Side) return;
         // Here the same pixel belongs to several cells.
@@ -56,7 +57,7 @@ internal sealed class Look(int width, int height)
     private static (long Red, long Green, long Blue, long Seen) Sum(ReadOnlySpan<byte> pixels)
     {
         var (red, green, blue, seen, i) = (0L, 0L, 0L, 0L, 0);
-        if (Vector128.IsHardwareAccelerated)
+        if (BitConverter.IsLittleEndian && Vector128.IsHardwareAccelerated && pixels.Length >= 16)
         {
             var (one, reds, greens, blues, alphas) = (Vector128.Create(255u), Vector128<uint>.Zero, Vector128<uint>.Zero, Vector128<uint>.Zero, Vector128<uint>.Zero);
             for (; i + 16 <= pixels.Length; i += 16)
@@ -84,13 +85,21 @@ internal sealed class Look(int width, int height)
     {
         const int Slow = 11;
         Span<long> across = stackalloc long[Side * Slow];
+        Span<long> row = stackalloc long[Side];
         for (var line = 0; line < Side; line++)
+        {
+            // Each cell is the Cartesian product of its column and row intervals.
+            // Divide once per cell, before applying the eleven waves to the row.
+            int rows = To(line, height) - From(line, height);
+            for (var x = 0; x < Side; x++)
+                row[x] = _light[line * Side + x] / (rows * (To(x, width) - From(x, width)));
             for (var wave = 0; wave < Slow; wave++)
             {
                 var sum = 0L;
-                for (var x = 0; x < Side; x++) sum += _light[line * Side + x] / Math.Max(1, _count[line * Side + x]) * Waves[wave * Side + x];
+                for (var x = 0; x < Side; x++) sum += row[x] * Waves[wave * Side + x];
                 across[line * Slow + wave] = sum >> 12;
             }
+        }
         Span<long> waves = stackalloc long[64], sorted = stackalloc long[64];
         var (next, strongest) = (0, 0L);
         // From the slowest on, without the average, which only says how light the picture is.
