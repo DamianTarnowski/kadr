@@ -43,9 +43,19 @@ What 0.1.0-preview.6 changed, old and new in turns, on the i7 with AVX2 switched
 - A level of zlib below 6 was measured and left out: level 2 is 1.8 times as fast, but the photos come out 3% larger and a screenshot by half.
 - Millions of empty blocks in a PNG of 30 MB take 0.1 to 2.7 s, about what the zlib of .NET takes for them.
 
+0.1.0-preview.7 makes small pictures from JPEG photos faster: a photo of 12 megapixels to a JPEG of 480 px takes 0.79 of the time, to a WebP 0.85, on the Xeon. A decoder that shrinks a photo by four needs four of the 64 coefficients of a block; the rest are now skipped several at a time.
+
 Where there is work left: on ARM Skia reads JPEG and lossy WebP in a fifth less time and writes JPEG faster, and a screenshot is written as a PNG a fifth slower there than before.
 
-The start is a weak side of plain C#: .NET compiles the code while the first photos are made. The hot loops are therefore marked to be compiled for good at once. Processor time for the first 18 photos of 0.4 Mpx turned into JPEG thumbnails, on the old Xeon: 2.3 s in 0.1.0-preview.1, 0.64 s now, and 0.19 s for each further 18. A NativeAOT program has no such start.
+The start is a weak side of plain C#: .NET compiles the code while the first photos are made. The hot loops are therefore marked to be compiled for good at once, and what runs once for a photo is not. Processor time on the old Xeon, the best of seven starts, while it had much other work:
+
+| ms, 0.1.0-preview.6 / now | to JPEG | to WebP |
+|---|---|---|
+| The first photo, 0.4 Mpx | 531 / 327 | 725 / 508 |
+| The first photo, 12 Mpx | 948 / 588 | 1166 / 767 |
+| The first 18 photos of 0.4 Mpx | 1043 / 824 | 2697 / 1617 |
+
+A service that cares can process one small photo while it starts. A NativeAOT program has no such start.
 
 How much memory a photo takes, as the highest of the whole process, for 8000×8000 pixels, the default limit:
 
