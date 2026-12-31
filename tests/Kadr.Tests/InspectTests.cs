@@ -94,7 +94,7 @@ public sealed class InspectTests
         foreach (var (start, name) in new (byte[], string)[]
         {
             ([0, 0, 0, 24, .. "ftypheic"u8, 0, 0, 0, 0, .. "mif1heic"u8], "HEIC"), ([0, 0, 0, 28, .. "ftypmif1"u8, 0, 0, 0, 0, .. "mif1miafheix"u8], "HEIC"), ([0, 0, 0, 24, .. "ftypmif1"u8, 0, 0, 0, 0, .. "mif1miaf"u8], "HEIF"),
-            ([0, 0, 0, 28, .. "ftypavif"u8, 0, 0, 0, 0, .. "avifmif1miaf"u8], "AVIF"), ([0, 0, 0, 12, .. "JXL \r\n"u8, 0x87, 0x0A], "JPEG XL"), ([0xFF, 0x0A, 1, 2], "JPEG XL"), (Samples.Tiff(), "TIFF"),
+            ([0, 0, 0, 12, .. "JXL \r\n"u8, 0x87, 0x0A], "JPEG XL"), ([0xFF, 0x0A, 1, 2], "JPEG XL"), (Samples.Tiff(), "TIFF"),
         })
         {
             byte[] file = [.. start, .. new byte[100]];

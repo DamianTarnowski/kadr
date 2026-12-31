@@ -15,7 +15,7 @@ public sealed record PhotoInfo
     /// <summary>Format found in the bytes.</summary>
     public required PhotoFormat Format { get; init; }
 
-    /// <summary>Width as people see the photo, after EXIF orientation. <see cref="PhotoRequest.Crop"/> counts in the same pixels.</summary>
+    /// <summary>Width as people see the photo, turned the right way up. <see cref="PhotoRequest.Crop"/> counts in the same pixels.</summary>
     public required int Width { get; init; }
 
     /// <summary>Height as people see the photo.</summary>
@@ -47,6 +47,7 @@ public sealed record PhotoInfo
             PhotoFormat.WebP => InWebP(file),
             PhotoFormat.Gif => Gif.Kind(file),
             PhotoFormat.Bmp => (false, Bmp.Alpha(file) != 0),
+            PhotoFormat.Avif => Avif.Kind(file),
             _ => (false, false),
         };
         return new()

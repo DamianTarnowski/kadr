@@ -33,12 +33,14 @@ internal static class Engine
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
+        string? missing = null;
         var picture = header.Format switch
         {
             PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
             PhotoFormat.WebP => WebP.Decode(data, header.Pixels, ct),
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
+            PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct),
             _ => null,
         };
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
@@ -128,7 +130,8 @@ internal static class Engine
 
         PhotoResult[] Damaged()
         {
-            foreach (var order in orders) results[order.Index] = new PhotoResult.Rejected(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
+            var no = Photo.NotSupported(missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
+            foreach (var order in orders) results[order.Index] = no;
             return results;
         }
     }

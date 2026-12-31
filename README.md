@@ -52,11 +52,11 @@ PhotoInfo? info = Photo.Inspect(bytes);
 
 *`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's.*
 
-- **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
+- **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, AVIF, GIF and BMP get through; the declared content type is ignored.
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
-An animated GIF or WebP gives its first frame, an animated PNG the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
+An animated GIF or WebP gives its first frame, an animated PNG or AVIF the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
 
 ## Measured
 
@@ -84,12 +84,13 @@ All of it is in this repository, written from the specifications.
 | JPEG (baseline and progressive, grey, colour and CMYK) | yes | baseline, in colour |
 | PNG | yes | yes |
 | WebP, lossy and lossless | yes | yes |
+| AVIF, in 8, 10 and 12 bits, also as a grid | yes | – |
 | GIF, BMP | yes | – |
 | Colour profiles: ICC with curves or with tables (print), `cICP`, `gAMA` | yes | everything is saved as sRGB |
 
 **HEIC**, in which iPhones keep photos, is recognised and refused as `NotSupported`, because its codec is covered by patents that are licensed for a fee. Web applications rarely meet it: when an upload field accepts only `image/jpeg,image/png,image/webp`, an iPhone or iPad turns the photo into a JPEG by itself.
 
-**HDR** photos that phones save as JPEG are read as the ordinary picture they hold for other programs. A PNG in HDR colours (PQ or HLG) comes out flat.
+**HDR** photos that phones save as JPEG are read as the ordinary picture they hold for other programs. A PNG or AVIF in HDR colours (PQ or HLG) comes out flat.
 
 It runs wherever .NET does, and works with trimming and NativeAOT: a whole native program that makes thumbnails takes 1.7 MB on Windows.
 

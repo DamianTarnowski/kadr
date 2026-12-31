@@ -8,9 +8,9 @@ public sealed record PhotoLimits
     private const int MostSide = 65_535;
 
     // Written out, so that a format added one day is not let in by programs that never heard of it.
-    private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp];
+    private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif];
 
-    /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all five formats.</summary>
+    /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all six formats.</summary>
     public static PhotoLimits Default { get; } = new();
 
     /// <summary>Largest accepted file.</summary>
@@ -20,9 +20,9 @@ public sealed record PhotoLimits
     public int MaxSide { get; init; } = 16_384;
 
     /// <summary>
-    /// Most accepted pixels, at most about 536 million. A picture takes 4 bytes a pixel, so about 256 MB at the default, and a GIF 380. A JPEG is read row by row
-    /// and takes far less. Saving a result as large as the original may take up to seven times that of the picture in a lossless format or with transparency.
-    /// Lower the limit where many photos are processed at once.
+    /// Most accepted pixels, at most about 536 million. A picture takes 4 bytes a pixel, so about 256 MB at the default, a GIF 380 and an AVIF 520, or 880 with
+    /// 4:4:4 colours and transparency. A JPEG is read row by row and takes far less. Saving a result as large as the original may take up to seven times that of
+    /// the picture in a lossless format or with transparency. Lower the limit where many photos are processed at once.
     /// </summary>
     public long MaxPixels { get; init; } = 64_000_000;
 

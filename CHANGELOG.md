@@ -2,6 +2,11 @@
 
 ## 0.1.0-preview.5 (unreleased)
 
+AVIF photos, and documents with a sharp shadow on them.
+
+- AVIF files are read: 8, 10 and 12 bits, every sampling of colours, transparency, pictures made of a grid, film grain, and the colours, the crop and the turn that the file asks for. A 12-megapixel photo takes 0.4 s on one thread of an M2. Pictures in several layers and those that need frames of a video are refused as `NotSupported`. HEIC still is.
+- `PhotoFormat.Avif` is new, and is one of the formats that `PhotoLimits` lets in by default. Whoever stores originals and cannot show AVIF should set `PhotoLimits.Formats`.
+- The library grows by 143 KB.
 - `Document`: a shadow that ends sharply no longer leaves a grey line on the paper. Print that lies on its edge stays as dark as elsewhere.
 
 ## 0.1.0-preview.4 (2026-12-31)

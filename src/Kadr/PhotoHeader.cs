@@ -19,6 +19,9 @@ public enum PhotoFormat
 
     /// <summary>Windows bitmap.</summary>
     Bmp,
+
+    /// <summary>AVIF; of an animation only the picture that stands for it is used.</summary>
+    Avif,
 }
 
 /// <summary>
@@ -26,8 +29,8 @@ public enum PhotoFormat
 /// extension play no part, so a TIFF named <c>photo.png</c> is not recognised at all.
 /// </summary>
 /// <param name="Format">Format found in the bytes.</param>
-/// <param name="Width">Stored width in pixels, before EXIF orientation.</param>
-/// <param name="Height">Stored height in pixels, before EXIF orientation.</param>
+/// <param name="Width">Stored width in pixels, before it is turned the right way up.</param>
+/// <param name="Height">Stored height in pixels, before it is turned.</param>
 public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Height)
 {
     /// <summary>Total number of pixels.</summary>
@@ -43,7 +46,7 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
         // "BM" alone is two letters of ordinary text, so the info header size has to make sense as well.
         if (data.Length >= 26 && data.StartsWith("BM"u8)
             && BinaryPrimitives.ReadUInt32LittleEndian(data[14..]) is 12 or 40 or 52 or 56 or 64 or 108 or 124) return PhotoFormat.Bmp;
-        return null;
+        return Other(data) == "AVIF" ? PhotoFormat.Avif : null;
     }
 
     /// <summary>The name of a picture format that is known but not read.</summary>
@@ -75,6 +78,7 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
             PhotoFormat.WebP => WebP(data),
             PhotoFormat.Gif => data.Length < 10 ? null
                 : (BinaryPrimitives.ReadUInt16LittleEndian(data[6..]), BinaryPrimitives.ReadUInt16LittleEndian(data[8..])),
+            PhotoFormat.Avif => Codecs.Avif.Size(data, out _),
             _ => Bmp(data),
         };
         if (size is not { Width: > 0, Height: > 0 } found) return false;

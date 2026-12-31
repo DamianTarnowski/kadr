@@ -32,6 +32,7 @@ internal abstract class Colour
             PhotoFormat.Png => OfPng(file),
             PhotoFormat.Jpeg => OfJpeg(file, out inks),
             PhotoFormat.WebP => WebP.Profile(file) is { IsEmpty: false } profile ? OfProfile(profile) : null,
+            PhotoFormat.Avif => OfAvif(file),
             _ => null,
         };
         return colour is null || colour == Unknown || colour.Ink == inks ? colour : null; // a profile for something else says nothing about this photo
@@ -176,6 +177,29 @@ internal abstract class Colour
         return parts.Count == count ? OfProfile([.. parts.Values.SelectMany(p => p)]) : Unknown;
     }
 
+    /// <summary>A profile says more than numbers. The curves for video are those of a camera; what is meant to be shown is a picture like any other.</summary>
+    private static Colour? OfAvif(ReadOnlySpan<byte> file)
+    {
+        Avif.Colours(file, out var codes, out var profile);
+        if (!profile.IsEmpty) return OfProfile(profile);
+        return codes.Transfer is 1 or 2 or 6 or 13 or 14 or 15 ? codes.Primaries == 2 ? null : OfCodes(codes.Primaries) : Unknown;
+    }
+
+    /// <summary>The primaries by their number in ITU-T H.273, with the curve of sRGB.</summary>
+    private static Colour? OfCodes(int primaries)
+    {
+        double[]? points = primaries switch
+        {
+            1 => [0.64, 0.33, 0.30, 0.60, 0.15, 0.06],
+            5 => [0.64, 0.33, 0.29, 0.60, 0.15, 0.06],
+            6 or 7 => [0.630, 0.340, 0.310, 0.595, 0.155, 0.070],
+            9 => [0.708, 0.292, 0.170, 0.797, 0.131, 0.046],
+            12 => [0.680, 0.320, 0.265, 0.690, 0.150, 0.060],
+            _ => null,
+        };
+        return points is null ? Unknown : Same(Primaries(0.3127, 0.3290, points), Sample(SrgbLight));
+    }
+
     /// <summary>The newest description wins: cICP, then a profile, then sRGB, then bare gamma and primaries.</summary>
     [MethodImpl(Lanes.Hot)]
     private static Colour? OfPng(ReadOnlySpan<byte> file)
@@ -198,8 +222,7 @@ internal abstract class Colour
         if (codes.Length == 4)
         {
             if (codes[1] != 13 || codes[2] != 0 || codes[3] != 1) return Unknown; // HDR, video curves and video range
-            double[]? points = codes[0] switch { 1 => [0.64, 0.33, 0.30, 0.60, 0.15, 0.06], 9 => [0.708, 0.292, 0.170, 0.797, 0.131, 0.046], 12 => [0.680, 0.320, 0.265, 0.690, 0.150, 0.060], _ => null };
-            return points is null ? Unknown : Same(Primaries(0.3127, 0.3290, points), Sample(SrgbLight));
+            return OfCodes(codes[0]);
         }
         if (!profile.IsEmpty)
         {

@@ -10,7 +10,9 @@
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />
     <None Include="icon.png" Pack="true" PackagePath="/" Visible="false" />
     <None Include="../../NOTICE" Pack="true" PackagePath="/" Visible="false" />
+    <None Include="../../PATENTS" Pack="true" PackagePath="/" Visible="false" />
     <EmbeddedResource Include="Subject.bin" LogicalName="Kadr.Subject.bin" />
+    <EmbeddedResource Include="Codecs/Av1.bin" LogicalName="Kadr.Av1.bin" />
     <InternalsVisibleTo Include="Kadr.Tests" />
     <InternalsVisibleTo Include="Kadr.Bench" />
   </ItemGroup>
