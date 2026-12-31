@@ -220,7 +220,12 @@ internal static class Paper
             }
             if (_whole is null)
             {
-                if (!_left.Tried) (_left.Tried, _left.Picture, _left.Missing, _left.Colour) = (true, Engine.Decode(data, Header, _limits, out var missing, _ct), missing, _colour);
+                if (!_left.Tried)
+                {
+                    var colour = _colour;
+                    (_left.Tried, _left.Picture, _left.Missing) = (true, Engine.Decode(data, Header, _limits, ref colour, out var missing, _ct), missing);
+                    _left.Colour = colour;
+                }
                 if (_left.Picture is not { } whole || whole.Width != Header.Width || whole.Height != Header.Height) return null;
                 _left.Colour?.Apply(whole, _ct);
                 (_whole, _left.Picture) = (whole, null);

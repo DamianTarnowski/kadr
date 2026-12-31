@@ -37,17 +37,20 @@ internal static class Engine
 
     /// <summary>
     /// The whole photo in any format but JPEG, which is read row by row. Null when it is damaged, and when something is <paramref name="missing"/> here to read it.
+    /// The colours of an HDR photo with more than 8 bits are converted on the way, and there is none left in <paramref name="colour"/>.
     /// </summary>
-    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, out string? missing, CancellationToken ct)
+    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, ref Colour? colour, out string? missing, CancellationToken ct)
     {
         missing = null;
+        var bright = header.Format is PhotoFormat.Png or PhotoFormat.Avif ? colour as HighRange : null;
+        if (bright is not null) colour = null;
         return header.Format switch
         {
-            PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
+            PhotoFormat.Png => Png.Decode(data, header.Pixels, ct, bright),
             PhotoFormat.WebP => WebP.Decode(data, header.Pixels, ct),
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
-            PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct),
+            PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct, bright),
             PhotoFormat.Pixels => new(header.Width, header.Height, data.ToArray()),
             _ => throw new UnreachableException($"There is no decoder for {header.Format}."),
         };
@@ -81,7 +84,7 @@ internal static class Engine
         }
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
         string? missing = null;
-        var picture = header.Format == PhotoFormat.Jpeg ? null : Decode(data, header, limits, out missing, ct);
+        var picture = header.Format == PhotoFormat.Jpeg ? null : Decode(data, header, limits, ref colour, out missing, ct);
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
         // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
         if (Shrunk(header, frame) is not { } shrunk) return Damaged();

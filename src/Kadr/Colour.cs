@@ -17,6 +17,7 @@ internal abstract class Colour
 
     private const int MaxProfile = 4 * 1024 * 1024;
     private const int Steps = 16_384;
+    private const int Pq = 16, Hlg = 18; // the curves of HDR in ITU-T H.273
 
     // XYZ under D50, where profiles meet, to linear sRGB.
     protected static readonly double[] ToSrgb = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427];
@@ -91,6 +92,21 @@ internal abstract class Colour
         var steps = Vector128.ConvertToInt32Native(Vector128.MinNative(Vector128.MaxNative(light, Vector128<float>.Zero), Vector128<float>.One) * Steps + Vector128.Create(0.5f));
         ReadOnlySpan<byte> encoded = Encoded;
         return encoded[steps[0]] | (uint)encoded[steps[1]] << 8 | (uint)encoded[steps[2]] << 16;
+    }
+
+    /// <summary>Four pixels at once, from all their reds, greens and blues. The fourth byte of each is zero.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    protected static (uint First, uint Second, uint Third, uint Fourth) Encode(Vector128<float> red, Vector128<float> green, Vector128<float> blue)
+    {
+        ReadOnlySpan<byte> encoded = Encoded;
+        // Two numbers at a time, which takes fewer instructions than one.
+        var (r, g, b) = (Step(red).AsUInt64(), Step(green).AsUInt64(), Step(blue).AsUInt64());
+        ulong r0 = r[0], g0 = g[0], b0 = b[0], r1 = r[1], g1 = g[1], b1 = b[1];
+        return (encoded[(int)r0] | (uint)encoded[(int)g0] << 8 | (uint)encoded[(int)b0] << 16, encoded[(int)(r0 >> 32)] | (uint)encoded[(int)(g0 >> 32)] << 8 | (uint)encoded[(int)(b0 >> 32)] << 16,
+            encoded[(int)r1] | (uint)encoded[(int)g1] << 8 | (uint)encoded[(int)b1] << 16, encoded[(int)(r1 >> 32)] | (uint)encoded[(int)(g1 >> 32)] << 8 | (uint)encoded[(int)(b1 >> 32)] << 16);
+
+        static Vector128<int> Step(Vector128<float> light) =>
+            Vector128.ConvertToInt32Native(Vector128.MinNative(Vector128.MaxNative(light, Vector128<float>.Zero), Vector128<float>.One) * Steps + Vector128.Create(0.5f));
     }
 
     [MethodImpl(Lanes.Hot)]
@@ -180,31 +196,34 @@ internal abstract class Colour
     /// <summary>A profile says more than numbers. The curves for video are those of a camera; what is meant to be shown is a picture like any other.</summary>
     private static Colour? OfAvif(ReadOnlySpan<byte> file)
     {
-        Avif.Colours(file, out var codes, out var profile);
+        Avif.Colours(file, out var codes, out var profile, out var peak);
+        if (codes.Transfer is Pq or Hlg) return OfHighRange(codes.Primaries, codes.Transfer, peak); // which a profile beside it can only approach
         if (!profile.IsEmpty) return OfProfile(profile);
         return codes.Transfer is 1 or 2 or 6 or 13 or 14 or 15 ? codes.Primaries == 2 ? null : OfCodes(codes.Primaries) : Unknown;
     }
 
     /// <summary>The primaries by their number in ITU-T H.273, with the curve of sRGB.</summary>
-    private static Colour? OfCodes(int primaries)
+    private static Colour? OfCodes(int primaries) => Points(primaries) is { } points ? Same(Primaries(0.3127, 0.3290, points), Sample(SrgbLight)) : Unknown;
+
+    /// <summary>HDR. When nobody says which primaries, they are those it was made for. The peak is in nits, or zero.</summary>
+    private static Colour OfHighRange(int primaries, int transfer, double peak) =>
+        Points(primaries == 2 ? 9 : primaries) is { } points ? new HighRange(Primaries(0.3127, 0.3290, points), transfer, peak) : Unknown;
+
+    private static double[]? Points(int primaries) => primaries switch
     {
-        double[]? points = primaries switch
-        {
-            1 => [0.64, 0.33, 0.30, 0.60, 0.15, 0.06],
-            5 => [0.64, 0.33, 0.29, 0.60, 0.15, 0.06],
-            6 or 7 => [0.630, 0.340, 0.310, 0.595, 0.155, 0.070],
-            9 => [0.708, 0.292, 0.170, 0.797, 0.131, 0.046],
-            12 => [0.680, 0.320, 0.265, 0.690, 0.150, 0.060],
-            _ => null,
-        };
-        return points is null ? Unknown : Same(Primaries(0.3127, 0.3290, points), Sample(SrgbLight));
-    }
+        1 => [0.64, 0.33, 0.30, 0.60, 0.15, 0.06],
+        5 => [0.64, 0.33, 0.29, 0.60, 0.15, 0.06],
+        6 or 7 => [0.630, 0.340, 0.310, 0.595, 0.155, 0.070],
+        9 => [0.708, 0.292, 0.170, 0.797, 0.131, 0.046],
+        12 => [0.680, 0.320, 0.265, 0.690, 0.150, 0.060],
+        _ => null,
+    };
 
     /// <summary>The newest description wins: cICP, then a profile, then sRGB, then bare gamma and primaries.</summary>
     [MethodImpl(Lanes.Hot)]
     private static Colour? OfPng(ReadOnlySpan<byte> file)
     {
-        ReadOnlySpan<byte> codes = default, profile = default, gamma = default, primaries = default;
+        ReadOnlySpan<byte> codes = default, profile = default, gamma = default, primaries = default, brightest = default, screen = default;
         var plain = false;
         for (var at = 8; file.Length - at >= 12;)
         {
@@ -216,12 +235,18 @@ internal abstract class Colour
             else if (type.SequenceEqual("iCCP"u8)) profile = body;
             else if (type.SequenceEqual("gAMA"u8)) gamma = body;
             else if (type.SequenceEqual("cHRM"u8)) primaries = body;
+            else if (type.SequenceEqual("cLLI"u8)) brightest = body;
+            else if (type.SequenceEqual("mDCV"u8)) screen = body;
             else plain |= type.SequenceEqual("sRGB"u8);
             at += 12 + (int)length;
         }
         if (codes.Length == 4)
         {
-            if (codes[1] != 13 || codes[2] != 0 || codes[3] != 1) return Unknown; // HDR, video curves and video range
+            if (codes[1] is not (13 or Pq or Hlg) || codes[2] != 0 || codes[3] != 1) return Unknown; // video curves and video range
+            // Both in steps of a ten thousandth: the brightest pixel, and what the screen could show on which the photo was made.
+            var peak = brightest.Length == 8 ? BinaryPrimitives.ReadUInt32BigEndian(brightest) / 10_000d : 0;
+            if (peak == 0 && screen.Length == 24) peak = BinaryPrimitives.ReadUInt32BigEndian(screen[16..]) / 10_000d;
+            if (codes[1] != 13) return OfHighRange(codes[0], codes[1], peak);
             return OfCodes(codes[0]);
         }
         if (!profile.IsEmpty)
@@ -292,6 +317,8 @@ internal abstract class Colour
         var channels = profile.Slice(16, 4);
         var (grey, inks, lab) = (channels.SequenceEqual("GRAY"u8), channels.SequenceEqual("CMYK"u8), profile.Slice(20, 4).SequenceEqual("Lab "u8));
         if (!grey && !inks && !channels.SequenceEqual("RGB "u8) || !lab && !profile.Slice(20, 4).SequenceEqual("XYZ "u8)) return Unknown;
+        // The numbers of ITU-T H.273, which profiles for HDR carry. Their tables describe a picture that was made darker for an ordinary screen by somebody else.
+        if (channels.SequenceEqual("RGB "u8) && Tag(profile, "cicp"u8) is { Length: >= 12 } codes && codes[9] is Pq or Hlg && codes[10] == 0 && codes[11] == 1) return OfHighRange(codes[8], codes[9], 0);
         if (!grey)
         {
             // Tables are more exact than primaries. The first is made for photos, the second keeps colours as measured.
