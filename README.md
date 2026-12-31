@@ -2,79 +2,118 @@
 
 [![NuGet](https://img.shields.io/nuget/vpre/Kadr)](https://www.nuget.org/packages/Kadr) [![CI](https://github.com/DamianTarnowski/kadr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DamianTarnowski/kadr/actions/workflows/ci.yml) [![Downloads](https://img.shields.io/nuget/dt/Kadr)](https://www.nuget.org/packages/Kadr) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/DamianTarnowski/kadr/blob/main/LICENSE)
 
-**Pure C# image processing for photos uploaded by users.** .NET 10 and 11. No dependencies, no native libraries, no `unsafe` code. Works with NativeAOT.
+**Image processing for user uploads in pure C#.** Kadr targets .NET 10 and 11. It has no package or native dependencies and uses no `unsafe` code. It works with NativeAOT.
 
 *Kadr* is Polish for "frame".
 
-```
-dotnet add package Kadr --prerelease
+```sh
+dotnet add package Kadr --version 0.1.0-preview.6
 ```
 
+## Make a thumbnail
+
+Pass the path to a photo as the first argument to this console application. Kadr reads the format from the file, applies EXIF orientation, removes metadata and writes WebP by default.
+
 ```csharp
+using Kadr;
+
+var bytes = await File.ReadAllBytesAsync(args[0]);
 var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Height = 480 });
-
-if (result is PhotoResult.Done photo) await Save(photo.Bytes, photo.ContentType);
-else if (result is PhotoResult.Rejected no) log.LogWarning("{Reason}: {Message}", no.Reason, no.Message);
+if (result is PhotoResult.Done photo)
+{
+    await File.WriteAllBytesAsync("thumbnail" + photo.FileExtension, photo.Bytes);
+    Console.WriteLine($"{photo.Width} × {photo.Height}, {photo.ContentType}");
+}
+else if (result is PhotoResult.Rejected no)
+{
+    Console.Error.WriteLine($"{no.Reason}: {no.Message}");
+}
 ```
 
+For an ASP.NET Core endpoint that accepts the image itself as the request body, use the stream overload. A multipart form needs separate form handling.
+
 ```csharp
-// An upload in ASP.NET Core. What the browser says about the file does not matter, only what is in it.
-app.MapPost("/photo", async (IFormFile file, CancellationToken ct) =>
+using Kadr;
+
+var app = WebApplication.CreateBuilder(args).Build();
+app.MapPost("/photo", async (HttpRequest request, CancellationToken ct) =>
 {
-    await using var stream = file.OpenReadStream();
-    var result = await Photo.ProcessAsync(stream, new PhotoRequest { Width = 1200 }, cancellationToken: ct);
-    return result is PhotoResult.Done photo ? Results.File(photo.Bytes, photo.ContentType) : Results.BadRequest();
+    var result = await Photo.ProcessAsync(request.Body,
+        new PhotoRequest { Width = 1200, Height = 1200 }, cancellationToken: ct);
+    return result is PhotoResult.Done photo
+        ? Results.File(photo.Bytes, photo.ContentType)
+        : Results.BadRequest();
+});
+app.Run();
+```
+
+## Produce several sizes
+
+```csharp
+var results = Photo.ProcessMany(bytes, [
+    new() { Width = 96, Height = 96, Fit = PhotoFit.Cover },
+    new() { Width = 480 },
+    new() { Width = 1920, MaxOutputBytes = 300_000 }
+]);
+```
+
+Results follow the request order and can be rejected independently. Each successful result owns its byte array. A mix of thumbnails and document scans can reuse decoded pixels. A JPEG is read by rows, and a large ordinary output can cause a second read to limit peak memory.
+
+## Choose a request
+
+```csharp
+// A square around the subject, or around a place you know.
+var smart = new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Smart };
+var focus = new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(0.7, 0.3) };
+
+// Let Kadr choose between lossy and lossless WebP, or keep animation.
+var screen = new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto };
+var animated = new PhotoRequest { Width = 480, KeepAnimation = true };
+
+// A tiny placeholder and a product in a white frame.
+var tiny = new PhotoRequest { Width = 16, Quality = 50 };
+var framed = new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White };
+
+// Decode a logo once and reuse it across requests.
+var logo = new PhotoOverlay(File.ReadAllBytes("logo.png")) { Size = 0.2, Opacity = 0.7 };
+var marked = new PhotoRequest { Width = 1600, Overlay = logo };
+
+// Keep compatible compressed JPEG data when the pixels can stay unchanged.
+var stripped = new PhotoRequest { Output = PhotoOutput.Jpeg, Quality = 90, KeepEncoded = true };
+
+// A picture already in memory, for example a page drawn by a PDF library.
+var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.Bgra), new() { Width = 800 });
+
+// A placeholder colour and a similarity check against a stored PhotoFingerprint.
+var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
+var similar = photo.Fingerprint?.DistanceTo(stored) <= 10;
+```
+
+A fingerprint can help group similar photos. Different invoices on the same form can look almost identical. Keep document identifiers separate.
+
+## Work with documents
+
+```csharp
+var scan = Photo.Process(bytes, new PhotoRequest
+{
+    Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg,
+    MaxOutputBytes = 150_000, Document = new()
 });
 ```
 
+When a page edge is uncertain, an application can show `Photo.FindPage(bytes)` as an editable outline and pass the adjusted corners in `PhotoDocument.Page`. Use `Straighten = false` to keep the full frame. Retain the original when the completeness of a scan matters.
+
 ```csharp
-// Several sizes from one read of the photo, faster than one after another.
-var results = Photo.ProcessMany(bytes, [new() { Width = 96, Height = 96, Fit = PhotoFit.Cover }, new() { Width = 480 }, new() { Width = 1920 }]);
-
-// The best quality that fits in 300 kB.
-new PhotoRequest { Width = 1920, MaxOutputBytes = 300_000 }
-
-// A square around whatever the photo is of, or around a place that you know.
-new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Smart }
-new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(0.7, 0.3) }
-
-// Lossless WebP for screenshots and drawings, lossy for photos.
-new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto }
-
-// About a hundred bytes to show blurred while the photo loads: "data:image/webp;base64," + Convert.ToBase64String(photo.Bytes)
-new PhotoRequest { Width = 16, Quality = 50 }
-
-// A product in a white frame.
-new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
-
-// A logo in the lower right corner. The overlay is decoded once; keep it for all photos.
-var logo = new PhotoOverlay(File.ReadAllBytes("logo.png")) { Size = 0.2, Opacity = 0.7 };
-new PhotoRequest { Width = 1600, Overlay = logo }
-
-// A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
-new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
-
-// Without the place where it was taken and all other metadata. A photo that is upright and in sRGB loses nothing, others are saved anew.
-new PhotoRequest { Output = PhotoOutput.Jpeg, Quality = 90, KeepEncoded = true }
-
-// A page that a PDF library has drawn, straight from its memory.
-var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.Bgra), new PhotoRequest { Width = 800 });
-
-// Something to show in its place until it loads.
-var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
-
-// An animated GIF as a small animated WebP. Without KeepAnimation the result is its first frame.
-new PhotoRequest { Width = 480, KeepAnimation = true }
-
-// The same photo again, even if a messenger made it smaller. Store photo.Fingerprint.Bits.
-var again = photo.Fingerprint?.DistanceTo(stored) <= 10;
-
-// What the file says, without decoding it: format, size as people see it, pages, transparency, frames, when and where the photo was taken.
-PhotoInfo? info = Photo.Inspect(bytes);
-
-// Scans and faxes in TIFF, every page. Browsers do not show TIFF, so it is let in only when asked for.
-var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
-var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, info?.Pages ?? 1).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
+// Reading TIFF is opt-in. The page index starts at zero.
+if (Photo.Inspect(bytes) is { Format: PhotoFormat.Tiff } info)
+{
+    var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
+    for (var i = 0; i < info.Pages; i++)
+    {
+        var pageResult = Photo.Process(bytes, new() { Width = 1600, PageIndex = i }, limits);
+        Console.WriteLine(pageResult);
+    }
+}
 ```
 
 ![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
@@ -102,9 +141,9 @@ Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The Xeon 
 | PNG 0.4 Mpx, write | **20** / 81 | **170** / 194 |
 | JPEG 0.4 Mpx, write | **4** / 6 | 11 / 11 |
 
-At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). At equal quality our JPEG files are 6% smaller than those of Skia (libjpeg-turbo), on the same photos. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
+On the 24 Kodak images the lossy WebP encoder produced 5.1% fewer bytes than default libwebp 1.6.0 at matched SSIM and 2.6% fewer at matched PSNR. On a second set of 13 images it produced 2.7% fewer bytes at matched SSIM. On Kodak, JPEG output was about 6% smaller than Skia (libjpeg-turbo) at matched quality. These are measurements on these samples. See the [method, quality curves and decoder comparisons](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
 
-It is not first everywhere: Skia, which is native code, reads most formats faster on ARM. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
+Skia reads most formats faster on ARM. Results depend on the input, processor and encoder settings.
 
 ## Formats
 
@@ -128,4 +167,6 @@ It runs wherever .NET does, and works with trimming and NativeAOT: a whole nativ
 
 ## Status
 
-A preview: it works in one application in production so far, and the API may still change. Every change is tested on Linux, Windows and macOS, on x64 and ARM. Packages are built and sent by [a workflow in this repository](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/release.yml), and `gh attestation verify` shows for a package of [a release](https://github.com/DamianTarnowski/kadr/releases) from which commit it was built. Changes are in [CHANGELOG.md](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md); how to report a file that breaks it, in [SECURITY.md](https://github.com/DamianTarnowski/kadr/blob/main/SECURITY.md).
+Kadr is in preview. The API can change before 1.0. [CI](https://github.com/DamianTarnowski/kadr/actions/workflows/ci.yml) tests .NET 10 and 11 on Linux x64 and ARM64, and on Windows x64. The [macOS job](https://github.com/DamianTarnowski/kadr/actions/workflows/macos.yml) runs separately. The [release workflow](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/release.yml) uses the package tested in CI. For a build with provenance, verify the original release asset with `gh attestation verify <file.nupkg> --repo DamianTarnowski/kadr`.
+
+See the [changelog](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md) for API changes and the [reporting guide](https://github.com/DamianTarnowski/kadr/blob/main/SECURITY.md) for problems with input files.

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Description>Safe handling of user-uploaded photos for .NET, in pure C#: strict format allowlist and size limits before any decoder runs, then orient, crop (also by what the photo shows), lay photographed documents flat, resize, add a logo, strip metadata and save as WebP, JPEG or PNG. Reads JPEG, PNG, WebP, AVIF, GIF, BMP and TIFF, animations included. No dependencies, no native libraries.</Description>
+    <PackageReleaseNotes>TIFF page selection, animated WebP, HDR conversion, raw pixel input, metadata removal without recompression for eligible photos, and average colour and fingerprint results. See CHANGELOG.md for the full list and compatibility notes.</PackageReleaseNotes>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageReadmeFile>README.md</PackageReadmeFile>

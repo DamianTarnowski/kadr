@@ -7,6 +7,7 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <Version>0.1.0-preview.6</Version>
+    <PackageValidationBaselineVersion Condition="'$(EnablePackageValidation)' == 'true'">0.1.0-preview.5</PackageValidationBaselineVersion>
     <Authors>Damian Tarnowski</Authors>
     <Copyright>Copyright 2026 Damian Tarnowski</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
