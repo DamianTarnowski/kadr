@@ -38,7 +38,8 @@ public static class Avif
         var text = new StringBuilder($"| AVIF, {photos.Length} photos | KB at SSIM {target} | Processor time for one photo of 0.4 Mpx, ms |\n|---|---|---|\n");
         foreach (var (name, encode) in encoders)
         {
-            for (var i = 0; i < 4; i++) encode(i, 62);
+            // As in Speed: only Kadr is compiled while it runs.
+            for (var i = 0; i < (name == "Kadr" ? 40 : 2); i++) encode(i % photos.Length, 62);
             double size = 0, time = 0;
             for (var photo = 0; photo < photos.Length; photo++)
             {

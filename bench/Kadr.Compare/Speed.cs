@@ -62,7 +62,7 @@ public class Speed
     public void Load()
     {
         _input = File.ReadAllBytes(Path.Combine(_folder, Work.Input));
-        // .NET compiles a method for good after thirty calls and a pause, and photos come one after another only here.
+        // .NET compiles a method for good after thirty calls, and some are called once for a photo. With ten runs the libraries in C# were measured before that: some became up to three times as fast later.
         for (var i = 0; i < _warm; i++) { Work.Run(_library, _name, _input); if (i % 5 == 4) Thread.Sleep(150); }
     }
 
@@ -77,7 +77,7 @@ public class Speed
 
     public static IEnumerable<Result> Measure(string name, ILibrary library, string folder, string mode, bool precise, string only)
     {
-        (_name, _library, _folder, _warm) = (name, library, folder, precise ? 15 : 10);
+        (_name, _library, _folder, _warm) = (name, library, folder, precise ? 60 : 40);
         foreach (var work in Work.All.Where(w => w.Name.Contains(only, StringComparison.OrdinalIgnoreCase)))
             try { work.Run(library, name, File.ReadAllBytes(Path.Combine(folder, work.Input))); Processor[work] = []; }
             catch (NotSupportedException) { }
