@@ -144,6 +144,12 @@ public sealed record PhotoDocument
     /// </summary>
     public bool EvenLight { get; init; } = true;
 
+    /// <summary>
+    /// Whether to turn the page by quarters until its text is upright, also when no sheet was straightened. It works for print in Latin, Cyrillic and Greek letters. When it is not
+    /// clear which way up the text is, the page stays as it was. <see cref="PhotoResult.Done.Turned"/> tells what was done.
+    /// </summary>
+    public bool Upright { get; init; } = true;
+
     /// <summary>Whether to make letters crisper.</summary>
     public bool Sharpen { get; init; } = true;
 

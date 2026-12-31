@@ -74,6 +74,9 @@ public abstract class PhotoResult
         /// <summary>The sheet of paper that was straightened, found by itself or given in <see cref="PhotoDocument.Page"/>; null when the whole photo was kept.</summary>
         public PhotoPage? Page { get; }
 
+        /// <summary>How far <see cref="PhotoDocument.Upright"/> turned the page so that its text is upright: 0, 90, 180 or 270 degrees clockwise, counted from the photo as people see it.</summary>
+        public int Turned { get; internal set; }
+
         /// <summary>Content type to store and serve the file with.</summary>
         public string ContentType => Output switch
         {
