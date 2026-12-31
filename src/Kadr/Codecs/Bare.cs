@@ -6,8 +6,8 @@ namespace Kadr.Codecs;
 /// <summary>
 /// The compressed picture of a file, untouched, in a new file that holds nothing else: no EXIF, no place where the photo was taken, no thumbnail of what has been cut off, nothing
 /// behind the end. Only for a picture that is upright and in sRGB already, because what says otherwise goes too.
+/// <c>Deep</c> is one with 16 bits a sample, more than are looked at here.
 /// </summary>
-/// <param name="Deep">Whether it has 16 bits a sample, more than are looked at here.</param>
 internal sealed record Bare(byte[] File, PhotoOutput Output, bool Deep = false)
 {
     /// <summary>Null for a format that is not written here, and for a file in which anything is unusual. Then the picture has to be saved anew.</summary>
