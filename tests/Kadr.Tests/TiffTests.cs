@@ -269,6 +269,38 @@ public sealed class TiffTests
         Assert.Equal(PhotoRejection.TooLarge, Refused(TiffSample.Write(Sample("RGB"), Sample("fax, 4")), limits, 1).Reason);
     }
 
+    /// <summary>Blank faxes of 64 megapixels take a kilobyte each. All of them together would keep a server busy for minutes.</summary>
+    [Fact]
+    public void All_pages_of_one_call_have_a_limit_together()
+    {
+        const int Side = 8000;
+        var blank = new TiffSample(Side, Side, (_, _, _) => 0) { Bits = 1, Samples = 1, Meaning = 0, Packing = TiffPage.Fax4, Pieces = [[.. Enumerable.Repeat((byte)255, Side / 8)]] };
+        var file = TiffSample.Write([.. Enumerable.Repeat(blank, 20)]);
+        Assert.InRange(file.Length, 0, 30_000);
+        var results = Photo.ProcessMany(file, Enumerable.Range(0, 20).Select(i => Same with { PageIndex = i, Width = 10 }), Limits, TestContext.Current.CancellationToken);
+        Assert.Equal([.. Enumerable.Repeat(true, 15), .. Enumerable.Repeat(false, 5)], results.Select(result => result is PhotoResult.Done));
+        Assert.All(results.Skip(15), result => Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(result).Reason));
+
+        // Fifty scans of A4 at 300 dpi are nothing unusual.
+        Assert.True(50L * 2480 * 3508 < PhotoLimits.Default.MaxTotalPagePixels);
+
+        TiffSample large = Sample("RGB"), small = large with { Width = 10, Height = 10 };
+        file = TiffSample.Write(large, small, large);
+        var size = large.Width * large.Height;
+        // A page counts once for all its results. One that does not fit leaves room for a smaller one.
+        PhotoRequest[] requests = [Same with { PageIndex = 2 }, Same, Same with { PageIndex = 2, Width = 9 }, Same with { PageIndex = 1 }];
+        Assert.Equal([true, false, true, true], Read(size + 100));
+        Assert.Equal([true, false, true, false], Read(size + 99));
+        Assert.Equal([false, false, false, true], Read(size - 1));
+        Assert.Equal([true, true, true, true], Read(size * 2 + 100));
+        Assert.Contains("another call", Refused(file, Limits with { MaxTotalPagePixels = 1 }).Message);
+        Assert.Equal(new(PhotoFormat.Tiff, large.Width, large.Height), Refused(file, Limits with { MaxTotalPagePixels = 1 }).Source);
+        Done(Photo.Process(Kadr.Tests.Samples.File(PhotoFormat.Png), Same, Limits with { MaxTotalPagePixels = 1 }, TestContext.Current.CancellationToken)); // it has no pages
+        Assert.Throws<ArgumentOutOfRangeException>(() => Read(0));
+
+        bool[] Read(long most) => [.. Photo.ProcessMany(file, requests, Limits with { MaxTotalPagePixels = most }, TestContext.Current.CancellationToken).Select(result => result is PhotoResult.Done)];
+    }
+
     /// <summary>The same sheet as a photo, on the second page.</summary>
     [Fact]
     public void A_sheet_of_paper_is_found_on_its_page()

@@ -25,7 +25,7 @@ public sealed record PhotoInfo
     public bool IsTurned { get; init; }
 
     /// <summary>How many pages the file has: scans and faxes kept as TIFF may have several, everything else has one. The size and the rest are those of the first page.
-    /// A small file can have thousands of large ones, and the limits hold for each page alone, so limit how many you ask for.</summary>
+    /// A small file can have thousands of large ones. One call reads only as many as <see cref="PhotoLimits.MaxTotalPagePixels"/> lets it, but limit how many you ask for in all.</summary>
     public int Pages { get; init; } = 1;
 
     /// <summary>Whether there is more than one frame. Kadr uses only the first, unless <see cref="PhotoRequest.KeepAnimation"/> is set.</summary>
