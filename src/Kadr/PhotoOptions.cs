@@ -86,6 +86,60 @@ public readonly record struct PhotoColor(byte Red, byte Green, byte Blue)
     public static PhotoColor White { get; } = new(255, 255, 255);
 }
 
+/// <summary>
+/// The corners of a sheet of paper, as places in the photo as people see it (after EXIF orientation). They are named by where they lie in the photo, so when the
+/// sheet lies on its side or upside down, so does the text on it. A corner may lie outside of the photo, by up to half of its size, when the sheet does.
+/// </summary>
+public readonly record struct PhotoPage(PhotoPoint TopLeft, PhotoPoint TopRight, PhotoPoint BottomRight, PhotoPoint BottomLeft)
+{
+    private const double Beyond = 0.5;
+
+    internal bool Sensible
+    {
+        get
+        {
+            // Going round, every corner turns the same way, and none is so flat that the sheet would be seen from its edge.
+            ReadOnlySpan<PhotoPoint> all = [TopLeft, TopRight, BottomRight, BottomLeft, TopLeft, TopRight];
+            foreach (var corner in all) if (corner is not { X: >= -Beyond and <= 1 + Beyond, Y: >= -Beyond and <= 1 + Beyond }) return false;
+            for (var i = 0; i < 4; i++)
+                if ((all[i + 1].X - all[i].X) * (all[i + 2].Y - all[i + 1].Y) - (all[i + 1].Y - all[i].Y) * (all[i + 2].X - all[i + 1].X) < 1e-4) return false;
+            return true;
+        }
+    }
+}
+
+/// <summary>
+/// How to treat a photo of a paper document: an invoice, a receipt, a letter. The sheet is found and laid flat, as if it had been scanned, its paper becomes white
+/// and its letters crisp. What <see cref="PhotoRequest"/> says about sizes and fitting then applies to the sheet.
+/// </summary>
+public sealed record PhotoDocument
+{
+    /// <summary>Where the sheet lies, for example where a person has moved the corners; null finds it.</summary>
+    public PhotoPage? Page { get; init; }
+
+    /// <summary>
+    /// Whether to cut out the sheet and lay it flat. When none is seen clearly, when it fills the whole photo, and when there are several, the photo keeps its shape.
+    /// <see cref="PhotoResult.Done.Page"/> tells which it was. A bent or crumpled sheet stays bent.
+    /// </summary>
+    public bool Straighten { get; init; } = true;
+
+    /// <summary>
+    /// Whether to take away shadows and the colour of the light, so that paper is white. Coloured ink, stamps and photos on the page stay in colour. Coloured paper becomes white as
+    /// well. A picture that does not look like paper is left as it is.
+    /// </summary>
+    public bool EvenLight { get; init; } = true;
+
+    /// <summary>Whether to make letters crisper.</summary>
+    public bool Sharpen { get; init; } = true;
+
+    internal void Validate()
+    {
+        if (Page is not { } page) return;
+        if (!Straighten) throw new ArgumentException("Page says where the sheet to straighten lies, so it makes no sense without Straighten.");
+        if (!page.Sensible) throw new ArgumentException("The corners of Page must lie in the photo or near it and go round a sheet: upper left, upper right, lower right, lower left.");
+    }
+}
+
 /// <summary>What to make of the photo. EXIF orientation is always applied, and metadata and colours hidden under full transparency are always removed.</summary>
 public sealed record PhotoRequest
 {
@@ -106,6 +160,12 @@ public sealed record PhotoRequest
     /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. <see cref="PhotoFit.Inside"/> and <see cref="PhotoFit.Pad"/> cut nothing off and do not use it.
     /// </summary>
     public PhotoPoint? Focus { get; init; }
+
+    /// <summary>
+    /// Treats the photo as one of a paper document; null leaves it a photo. <see cref="Crop"/> comes first, and the sheet is looked for in what it keeps. A JPEG then keeps
+    /// colour at full resolution at any quality, and transparent areas become <see cref="Background"/> or white.
+    /// </summary>
+    public PhotoDocument? Document { get; init; }
 
     /// <summary>Output format.</summary>
     public PhotoOutput Output { get; init; } = PhotoOutput.WebP;
@@ -142,5 +202,6 @@ public sealed record PhotoRequest
             throw new ArgumentException("Crop must have a positive size and start inside the photo.");
         if (Focus is { } focus && !(focus is { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))
             throw new ArgumentOutOfRangeException(nameof(Focus), focus, "The place must lie between 0, 0 and 1, 1.");
+        Document?.Validate();
     }
 }

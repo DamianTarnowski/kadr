@@ -12,12 +12,13 @@ internal static class Engine
     /// <summary>
     /// One result to make: the part of the photo as it is stored, the size of that part afterwards, still before it is turned upright, and the size of the file.
     /// </summary>
-    private sealed record Order(int Index, PhotoRequest Request, Area Part, int Across, int Down, int Width, int Height);
+    internal sealed record Order(int Index, PhotoRequest Request, Area Part, int Across, int Down, int Width, int Height);
 
     /// <summary>One result for every request. The photo is read once, as large as the largest of them needs.</summary>
     [MethodImpl(Lanes.Hot)]
     public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
     {
+        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, requests, limits, ct);
         var results = new PhotoResult[requests.Length];
         var orientation = Exif.Orientation(data, header.Format);
         var orders = new List<Order>(requests.Length);
@@ -131,7 +132,7 @@ internal static class Engine
         }
     }
 
-    private static PhotoResult.Rejected? Plan(int index, PhotoRequest request, PhotoHeader header, int orientation, PhotoLimits limits, out Order? order)
+    internal static PhotoResult.Rejected? Plan(int index, PhotoRequest request, PhotoHeader header, int orientation, PhotoLimits limits, out Order? order)
     {
         order = null;
         var (width, height) = orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
@@ -150,7 +151,7 @@ internal static class Engine
         return null;
     }
 
-    private static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct)
+    internal static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct, PhotoPage? page = null)
     {
         var request = order.Request;
         if (request.Fit == PhotoFit.Pad) picture = Pad(picture, order.Width, order.Height);
@@ -159,20 +160,20 @@ internal static class Engine
         else Erase(picture);
         ct.ThrowIfCancellationRequested();
         var (file, quality) = Encode(picture, request, ct);
-        return Result(file, quality, order, header);
+        return Result(file, quality, order, header, page);
     }
 
-    private static PhotoResult Result(byte[]? file, int? quality, Order order, PhotoHeader header)
+    private static PhotoResult Result(byte[]? file, int? quality, Order order, PhotoHeader header, PhotoPage? page = null)
     {
         var (request, width, height) = (order.Request, order.Width, order.Height);
         if (file is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
         if (file.Length > request.MaxOutputBytes)
             return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} as {request.Output} takes {file.Length} bytes{(quality is null ? "" : $" at quality {quality}")}, over the limit of {request.MaxOutputBytes}.");
-        return new PhotoResult.Done(file, request.Output, quality, width, height, header);
+        return new PhotoResult.Done(file, request.Output, quality, width, height, header, page);
     }
 
-    /// <summary>Whether a JPEG keeps colour at full resolution.</summary>
-    private static bool FullChroma(int quality) => quality >= 90;
+    /// <summary>Whether a JPEG keeps colour at full resolution. On a document red and blue letters would blur without it.</summary>
+    private static bool FullChroma(int quality, bool document = false) => quality >= 90 || document;
 
     private static (byte[]? File, int? Quality) Encode(Pixels picture, PhotoRequest request, CancellationToken ct)
     {
@@ -181,7 +182,7 @@ internal static class Engine
         {
             PhotoOutput.Png => (Png.Encode(picture, ct: ct), null),
             PhotoOutput.WebPLossless => (WebP.EncodeLossless(picture, ct), null),
-            PhotoOutput.Jpeg => Fitting(quality => JpegWriter.Encode(picture, quality, FullChroma(quality), ct), JpegWriter.Percent, request),
+            PhotoOutput.Jpeg => Fitting(quality => JpegWriter.Encode(picture, quality, FullChroma(quality, request.Document is not null), ct), JpegWriter.Percent, request),
             _ => Fitting(quality => WebP.EncodeLossy(picture, quality, ref alpha, ct), Vp8Writer.Step, request),
         };
     }
@@ -239,7 +240,7 @@ internal static class Engine
     /// everything in a slightly wrong place.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private static double? Shrunk(PhotoHeader header, Frame picture)
+    internal static double? Shrunk(PhotoHeader header, Frame picture)
     {
         foreach (var eighths in header.Format == PhotoFormat.Jpeg ? (ReadOnlySpan<int>)[8, 4, 2, 1] : [8])
             if ((header.Width * eighths + 7) / 8 == picture.Width && (header.Height * eighths + 7) / 8 == picture.Height) return eighths / 8d;
@@ -277,7 +278,7 @@ internal static class Engine
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static void Flatten(Pixels picture, PhotoColor background)
+    internal static void Flatten(Pixels picture, PhotoColor background)
     {
         var rgba = picture.Rgba;
         for (var i = 0; i + 3 < rgba.Length; i += 4)

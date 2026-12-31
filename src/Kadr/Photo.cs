@@ -36,6 +36,19 @@ public static class Photo
     public static async Task<IReadOnlyList<PhotoResult>> ProcessManyAsync(Stream content, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
         await RunAsync(content, Checked(requests), Checked(limits), cancellationToken).ConfigureAwait(false);
 
+    /// <summary>
+    /// Finds the sheet of paper in a photo of a document, for example to let a person move its corners before <see cref="PhotoDocument.Page"/> is set to them. Null when no sheet is
+    /// seen clearly, and for a file that <see cref="Process"/> would turn away.
+    /// </summary>
+    /// <exception cref="ArgumentException">The limits make no sense.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        limits = Checked(limits);
+        cancellationToken.ThrowIfCancellationRequested();
+        return Check(data, limits, out var header) is null ? Documents.Paper.Find(data, header, cancellationToken) : null;
+    }
+
     private static PhotoRequest[] Checked(IEnumerable<PhotoRequest> requests)
     {
         ArgumentNullException.ThrowIfNull(requests);

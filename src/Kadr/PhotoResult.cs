@@ -39,8 +39,8 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoHeader source) =>
-            (Bytes, Output, Quality, Width, Height, Source) = (bytes, output, quality, width, height, source);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoHeader source, PhotoPage? page = null) =>
+            (Bytes, Output, Quality, Width, Height, Source, Page) = (bytes, output, quality, width, height, source, page);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
@@ -59,6 +59,9 @@ public abstract class PhotoResult
 
         /// <summary>What came in.</summary>
         public PhotoHeader Source { get; }
+
+        /// <summary>The sheet of paper that was straightened, found by itself or given in <see cref="PhotoDocument.Page"/>; null when the whole photo was kept.</summary>
+        public PhotoPage? Page { get; }
 
         /// <summary>Content type to store and serve the file with.</summary>
         public string ContentType => Output switch
