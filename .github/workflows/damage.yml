@@ -45,7 +45,7 @@ jobs:
           case "$PART" in
             decoders)
               for format in Jpeg WebP Gif Bmp Avif Tiff; do tests "$TIME $format" net11.0 'DecoderTests.Broken_files*'; done
-              tests "$TIME" net11.0 'ColourTableTests.*roken*' ;;
+              tests "$TIME" net11.0 'ColourTableTests.Broken_tables*' ;;
             *)
               [ "$PART" = photos ] || export DOTNET_EnableHWIntrinsic=0
               for framework in net10.0 net11.0; do for i in 1 2; do tests "$TIME" "$framework" 'WholeWayTests.Broken_photos*'; done; done ;;

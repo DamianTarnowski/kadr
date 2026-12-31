@@ -164,7 +164,7 @@ public sealed class AvifTests
         Assert.NotNull(wide);
         Assert.NotSame(Colour.Unknown, wide);
         file[codes + 3] = 16; // HDR
-        Assert.Same(Colour.Unknown, Colour.Of(file, PhotoFormat.Avif));
+        Assert.IsType<HighRange>(Colour.Of(file, PhotoFormat.Avif));
         file[codes + 5] = 10;
         foreach (var request in new PhotoRequest[] { new(), new() { Document = new() }, new() { Document = new() { Straighten = false } } })
         {
@@ -296,8 +296,11 @@ public sealed class AvifTests
         return file[(file.AsSpan().LastIndexOf("mdat"u8) + 4)..];
     }
 
+    /// <summary>A sample with other things said about it.</summary>
+    public static byte[] Described(string name, int width, int height, (string Type, byte[] Body)[] properties) => Made(Data(name), width, height, properties: properties);
+
     /// <summary>A file with this picture, or with a grid in which it is every part.</summary>
-    private static byte[] Made(byte[] data, int width, int height, (int Across, int Down, int Width, int Height)? grid = null)
+    private static byte[] Made(byte[] data, int width, int height, (int Across, int Down, int Width, int Height)? grid = null, params (string Type, byte[] Body)[] properties)
     {
         byte[] head = Box("ftyp", [.. "avif"u8, 0, 0, 0, 0, .. "avifmif1"u8]);
         var before = 0;
@@ -307,7 +310,8 @@ public sealed class AvifTests
             byte[] names = [0, 0, 0, 0, .. Short(grid is null ? 1 : 2), .. Box("infe", [2, 0, 0, 0, 0, 1, 0, 0, .. "av01"u8, 0]), .. grid is null ? [] : Box("infe", [2, 0, 0, 0, 0, 2, 0, 0, .. "grid"u8, 0])];
             byte[] links = grid is var (across, down, _, _) ? Box("iref", [0, 0, 0, 0, .. Box("dimg", [0, 2, .. Short(across * down), .. Enumerable.Repeat<byte[]>([0, 1], across * down).SelectMany(id => id)])]) : [];
             byte[] whole = grid is var (a, d, w, h) ? Box("idat", [0, 0, (byte)(d - 1), (byte)(a - 1), .. Short(w), .. Short(h)]) : [];
-            byte[] known = [.. Box("ipco", Box("ispe", [0, 0, 0, 0, .. Long(width), .. Long(height)])), .. Box("ipma", [0, 0, 0, 0, .. Long(1), 0, 1, 1, 1])];
+            byte[] known = [.. Box("ipco", [.. Box("ispe", [0, 0, 0, 0, .. Long(width), .. Long(height)]), .. properties.SelectMany(p => Box(p.Type, p.Body))]),
+                .. Box("ipma", [0, 0, 0, 0, .. Long(1), 0, 1, (byte)(properties.Length + 1), .. Enumerable.Range(1, properties.Length + 1).Select(i => (byte)i)])];
             byte[] meta = Box("meta", [0, 0, 0, 0, .. Box("pitm", [0, 0, 0, 0, 0, (byte)(grid is null ? 1 : 2)]), .. Box("iloc", places), .. Box("iinf", names), .. links, .. Box("iprp", known), .. whole]);
             if (before == head.Length + meta.Length + 8) return [.. head, .. meta, .. Box("mdat", data)];
             before = head.Length + meta.Length + 8;

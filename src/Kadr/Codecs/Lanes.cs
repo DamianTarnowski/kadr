@@ -94,12 +94,18 @@ internal static class Lanes
         return ((two & Vector128.Create(0xFFFFu)) + (two >>> 16)).AsInt32();
     }
 
-    /// <summary>How far apart the first eight bytes of both are, in total.</summary>
+    /// <summary>How far apart the first four bytes of both are, in total, as the first number. For those with nothing but zeros after them.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static int Distance(Vector128<byte> a, Vector128<byte> b)
+    public static Vector128<int> Apart(Vector128<byte> a, Vector128<byte> b) =>
+        Sse2.IsSupported ? Sse2.SumAbsoluteDifferences(a, b).AsInt32() : SumBytes(Vector128.Max(a, b) - Vector128.Min(a, b));
+
+    /// <summary>The middle between the bytes of both, rounded down.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Vector128<byte> Middle(Vector128<byte> a, Vector128<byte> b)
     {
-        if (Sse2.IsSupported) return Sse2.SumAbsoluteDifferences(a, b).AsInt32().ToScalar();
-        return Vector128.Sum(Vector128.WidenLower(Vector128.Max(a, b) - Vector128.Min(a, b)));
+        if (Sse2.IsSupported) return Sse2.Average(a, b) - ((a ^ b) & Vector128<byte>.One); // it rounds up
+        if (AdvSimd.IsSupported) return AdvSimd.FusedAddHalving(a, b);
+        return (a & b) + ((a ^ b) >>> 1);
     }
 
     /// <summary>The first halves of both, taking turns.</summary>

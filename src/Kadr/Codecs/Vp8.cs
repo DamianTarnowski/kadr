@@ -48,6 +48,9 @@ internal sealed class Vp8
         (_blueLine, _redLine) = (new byte[_width + 1], new byte[_width + 1]); // an odd width gives one too many
     }
 
+    /// <summary>So many bytes a writer leaves behind the last decision: the reader looks ahead.</summary>
+    private const int Padding = 3;
+
     /// <summary>Whether the header is that of a picture this size, and the file long enough to hold one.</summary>
     [MethodImpl(Lanes.Hot)]
     public static bool Fits(ReadOnlySpan<byte> data, int width, int height)
@@ -68,16 +71,18 @@ internal sealed class Vp8
     /// False for a damaged file and for one that is not of the given size.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static bool Decode(ReadOnlySpan<byte> data, int width, int height, Span<byte> rgba, bool opaque, CancellationToken ct)
+    public static bool Decode(ReadOnlySpan<byte> data, int width, int height, Span<byte> rgba, bool opaque, out bool spare, CancellationToken ct)
     {
+        spare = false;
         if (!Fits(data, width, height)) return false;
         var first = Tag(data) >> 5;
-        return new Vp8(width, height).Read(data.Slice(10, first), data[(10 + first)..], rgba, opaque, ct);
+        return new Vp8(width, height).Read(data.Slice(10, first), data[(10 + first)..], rgba, opaque, out spare, ct);
     }
 
     [MethodImpl(Lanes.Hot)]
-    private bool Read(ReadOnlySpan<byte> first, ReadOnlySpan<byte> rest, Span<byte> rgba, bool opaque, CancellationToken ct)
+    private bool Read(ReadOnlySpan<byte> first, ReadOnlySpan<byte> rest, Span<byte> rgba, bool opaque, out bool spare, CancellationToken ct)
     {
+        spare = false;
         var header = new BoolReader(first);
         header.Bits(2); // colour space and clamping make no difference to a decoder that always clamps
 
@@ -192,6 +197,8 @@ internal sealed class Vp8
             part.State = tokens.Save();
             Finish(row, simple, rgba, opaque);
         }
+        spare = header.Rest > Padding;
+        foreach (var part in states) spare |= new BoolReader(rest.Slice(part.Start, part.Length), part.State).Rest > Padding;
         return true;
     }
 
@@ -954,6 +961,9 @@ internal sealed class Vp8
 
         /// <summary>Bytes not looked at yet.</summary>
         public readonly int Left => _data.Length - _at;
+
+        /// <summary>Bytes that have not decided anything yet, those looked at included.</summary>
+        public readonly int Rest => Left + (_count + 8 >> 3);
 
         /// <summary>More was read than there is.</summary>
         public bool Ended { get; private set; }

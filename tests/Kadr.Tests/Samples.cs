@@ -67,6 +67,7 @@ internal static class Samples
             PhotoFormat.WebP => Encode(bitmap, SKEncodedImageFormat.Webp),
             PhotoFormat.Gif => Gif(),
             PhotoFormat.Avif => AvifTests.Sample("plain"), // always this one, because Skia cannot write any
+            PhotoFormat.Tiff => Tiff(bitmap),
             _ => Bmp(bitmap),
         };
     }
@@ -77,15 +78,26 @@ internal static class Samples
     /// <summary>A GIF of four colours with a pattern that fills the whole LZW table.</summary>
     public static byte[] Gif(int width, int height)
     {
-        const int Reset = 4, Stop = 5;
+        var data = Pack([.. Enumerable.Range(0, width * height).Select(i => (byte)((i % width * (i % width) / 7 + i / width * 3 + i % width * (i / width) / 5) & 3))], 2);
+        return
+        [
+            .. "GIF89a"u8, (byte)width, (byte)(width >> 8), (byte)height, (byte)(height >> 8), 0x81, 0, 0,
+            220, 30, 30, 30, 180, 30, 30, 30, 220, 230, 220, 40,
+            0x2C, 0, 0, 0, 0, (byte)width, (byte)(width >> 8), (byte)height, (byte)(height >> 8), 0,
+            2, .. data.Chunk(255).SelectMany(part => (byte[])[(byte)part.Length, .. part]), 0, 0x3B,
+        ];
+    }
+
+    /// <summary>LZW as in a GIF, for numbers of so many bits.</summary>
+    public static byte[] Pack(byte[] numbers, int width)
+    {
+        var (reset, stop) = (1 << width, (1 << width) + 1);
         var data = new List<byte>();
         var known = new Dictionary<(int, int), int>();
-        var (bits, count, next, size, text) = (0, 0, Stop + 1, 3, -1);
-        Emit(Reset);
-        for (var i = 0; i < width * height; i++)
+        var (bits, count, next, size, text) = (0, 0, stop + 1, width + 1, -1);
+        Emit(reset);
+        foreach (var colour in numbers)
         {
-            var (x, y) = (i % width, i / width);
-            var colour = (x * x / 7 + y * 3 + x * y / 5) & 3;
             if (text < 0) text = colour;
             else if (known.TryGetValue((text, colour), out var longer)) text = longer;
             else
@@ -95,23 +107,17 @@ internal static class Samples
                 if (next > 1 << size && size < 12) size++;
                 if (next == 4096)
                 {
-                    Emit(Reset);
+                    Emit(reset);
                     known.Clear();
-                    (next, size) = (Stop + 1, 3);
+                    (next, size) = (stop + 1, width + 1);
                 }
                 text = colour;
             }
         }
         Emit(text);
-        Emit(Stop);
+        Emit(stop);
         if (count > 0) data.Add((byte)bits);
-        return
-        [
-            .. "GIF89a"u8, (byte)width, (byte)(width >> 8), (byte)height, (byte)(height >> 8), 0x81, 0, 0,
-            220, 30, 30, 30, 180, 30, 30, 30, 220, 230, 220, 40,
-            0x2C, 0, 0, 0, 0, (byte)width, (byte)(width >> 8), (byte)height, (byte)(height >> 8), 0,
-            2, .. data.Chunk(255).SelectMany(part => (byte[])[(byte)part.Length, .. part]), 0, 0x3B,
-        ];
+        return [.. data];
 
         void Emit(int code)
         {
@@ -207,6 +213,13 @@ internal static class Samples
         }
     }
 
+    /// <summary>In colour, packed with LZW in strips of sixteen rows.</summary>
+    public static byte[] Tiff(SKBitmap bitmap)
+    {
+        var pixels = bitmap.Bytes;
+        return TiffSample.Write(new TiffSample(bitmap.Width, bitmap.Height, (x, y, c) => pixels[y * bitmap.RowBytes + x * 4 + c]) { Packing = Codecs.TiffPage.Lzw, Rows = 16 });
+    }
+
     /// <summary>A valid 1×1 grey TIFF, little endian.</summary>
     public static byte[] Tiff()
     {
@@ -228,15 +241,15 @@ internal static class Samples
         return file;
     }
 
-    /// <summary>One of the files with a piece missing, there twice, or taken from any of them.</summary>
+    /// <summary>One of the files with a piece missing, there twice, or taken from any of them. Something is always left.</summary>
     public static byte[] Patched(List<byte[]> files, int number, Random random)
     {
         byte[] file = files[number % files.Count], other = files[random.Next(files.Count)];
         var (at, from) = (random.Next(file.Length), random.Next(other.Length));
-        var (length, taken) = (random.Next(Math.Min(300, file.Length - at) + 1), random.Next(Math.Min(300, other.Length - from) + 1));
+        var (length, taken) = (random.Next(Math.Min(300, file.Length - at)), random.Next(Math.Min(300, other.Length - from) + 1));
         return random.Next(4) switch
         {
-            0 => [.. file.AsSpan(0, at), .. file.AsSpan(at + length)],
+            0 => [.. file.AsSpan(0, at), .. file.AsSpan(Math.Min(file.Length - 1, at + length))], // something always remains
             1 => [.. file.AsSpan(0, at + length), .. file.AsSpan(at)],
             2 => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(at)],
             _ => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(Math.Min(file.Length, at + taken))],

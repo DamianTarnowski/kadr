@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using Kadr.Codecs;
 using Kadr.Documents;
 using SkiaSharp;
@@ -30,12 +31,12 @@ public sealed class DocumentTests
         var corners = Named(name);
         using var photo = Draw(900, 1200, corners);
         var file = Samples.WithExif(Samples.Encode(Stored(photo, orientation), SKEncodedImageFormat.Jpeg, 90), orientation);
-        var page = Photo.FindPage(file, cancellationToken: Token);
+        var page = Photo.FindSheet(file, cancellationToken: Token);
         Assert.NotNull(page);
         Near(corners, page.Value, 0.004);
 
         var done = Done(file, new() { Output = PhotoOutput.Png, Document = new() });
-        Assert.Equal(page, done.Page);
+        Assert.Equal(page, done.Sheet);
         using var flat = SKBitmap.Decode(done.Bytes);
         // The marks lie where they are on the sheet, whichever way it was seen.
         Assert.True(Red(At(flat, 0.8, 0.86)), $"{At(flat, 0.8, 0.86)}");
@@ -58,7 +59,7 @@ public sealed class DocumentTests
         }
         using var photo = Draw(900, 1200, corners);
         var done = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Document = new() });
-        Assert.NotNull(done.Page);
+        Assert.NotNull(done.Sheet);
         Assert.InRange(done.Height / (double)done.Width, 1.414 * 0.98, 1.414 * 1.02);
     }
 
@@ -67,10 +68,63 @@ public sealed class DocumentTests
     {
         using var photo = what switch { "noise" => Samples.Rough(320, 240), "quarters" => Samples.Quarters(320, 240), _ => Plain(320, 240, what == "slope") };
         var file = Samples.Encode(photo, SKEncodedImageFormat.Png);
-        Assert.Null(Photo.FindPage(file, cancellationToken: Token));
+        Assert.Null(Photo.FindSheet(file, cancellationToken: Token));
         var done = Done(file, new() { Width = 200, Output = PhotoOutput.Png, Document = new() });
-        Assert.Null(done.Page);
+        Assert.Null(done.Sheet);
         Assert.Equal(Done(file, new() { Width = 200, Output = PhotoOutput.Png }).Bytes, done.Bytes);
+    }
+
+    /// <summary>Part of a receipt lies in a shadow in which paper is almost as dark as the table: the shadow ends in a clear line, and the true end of the sheet can hardly be seen.</summary>
+    [Theory]
+    [InlineData(70, 68, 0.58), InlineData(70, 68, 0.72), InlineData(70, 68, 0.81)]
+    [InlineData(126, 128, 0.58), InlineData(126, 128, 0.72), InlineData(126, 128, 0.81)]
+    public void The_end_of_a_shadow_is_not_the_end_of_the_sheet(int table, int shaded, double at)
+    {
+        foreach (var narrower in new[] { 0, 0.05, 0.1 })
+            foreach (var soft in new[] { 0, 0.016 })
+            {
+                PhotoPoint[] corners = [new(0.19 + narrower, 0.11), new(0.81 - narrower, 0.11), new(0.84, 0.9), new(0.16, 0.9)];
+                var view = new Perspective(Corners(corners, 480, 640));
+                using var photo = new SKBitmap(new SKImageInfo(480, 640, SKColorType.Rgba8888, SKAlphaType.Opaque));
+                for (var y = 0; y < 640; y++)
+                    for (var x = 0; x < 480; x++)
+                    {
+                        var (u, v) = view.Back(x + 0.5, y + 0.5);
+                        double level = table;
+                        if (u is >= 0 and < 1 && v is >= 0 and < 1)
+                        {
+                            level = 232 + (shaded - 232) * Math.Clamp((v - at) / Math.Max(soft, 1e-6) + 0.5, 0, 1);
+                            var line = (int)(v * 32);
+                            if (v is > 0.08 and < 0.93 && u > 0.1 && u < 0.8 + 0.03 * (line % 4) && v * 32 - line < 0.41 && ((int)(u * 77) * 7 + line * 5) % 11 > 4) level *= 0.18;
+                        }
+                        var grey = (byte)Math.Round(level);
+                        photo.Put(x, y, new(grey, grey, grey));
+                    }
+                // Not to find it is no harm, and neither is a piece of the table. What must not happen is that part of the sheet is gone.
+                if (Photo.FindSheet(Samples.Encode(photo, SKEncodedImageFormat.Png), cancellationToken: Token) is not { } page) continue;
+                var found = new Perspective(Corners([page.TopLeft, page.TopRight, page.BottomRight, page.BottomLeft], 480, 640));
+                foreach (var corner in corners)
+                {
+                    var (u, v) = found.Back(corner.X * 480, corner.Y * 640);
+                    Assert.True(u is > -0.03 and < 1.03 && v is > -0.03 and < 1.03, $"narrower by {narrower}, soft {soft}: {corner} is cut off, {page}");
+                }
+            }
+    }
+
+    /// <summary>A half-learned file finds nothing and says nothing about it.</summary>
+    [Fact]
+    public void The_numbers_that_know_a_sheet_are_all_there()
+    {
+        using var stream = typeof(Photo).Assembly.GetManifestResourceStream("Kadr.Page.bin")!;
+        var file = new byte[stream.Length];
+        stream.ReadExactly(file);
+        int first = PageFinder.Features + 12 * (PageFinder.Features + 1), sides = PageJudge.Mixed * PageJudge.Sides, second = PageJudge.Together + 24 * (PageJudge.Together + 1);
+        Assert.Equal(4 * (first + sides + second), file.Length);
+        var numbers = MemoryMarshal.Cast<byte, float>(file).ToArray();
+        Assert.All(numbers, n => Assert.InRange(n, -1000, 1000));
+        Assert.True(numbers[..first].Count(n => n != 0) > first * 0.9);
+        Assert.True(numbers[first..(first + sides)].Count(n => n != 0) > sides * 0.9);
+        Assert.True(numbers[(first + sides)..].Count(n => n != 0) > second * 0.9);
     }
 
     [Fact]
@@ -84,7 +138,7 @@ public sealed class DocumentTests
             canvas.DrawBitmap(one, 900, 0, SKSamplingOptions.Default);
         }
         var file = Samples.Encode(both, SKEncodedImageFormat.Jpeg, 90);
-        Assert.Null(Photo.FindPage(file, cancellationToken: Token));
+        Assert.Null(Photo.FindSheet(file, cancellationToken: Token));
         Assert.Equal(Done(file, new() { Width = 600, Output = PhotoOutput.Png }).Bytes, Done(file, new() { Width = 600, Output = PhotoOutput.Png, Document = new() }).Bytes);
     }
 
@@ -93,7 +147,7 @@ public sealed class DocumentTests
     {
         using var photo = Draw(900, 1200, [new(-0.1, -0.1), new(1.1, -0.1), new(1.1, 1.1), new(-0.1, 1.1)], light: x => 0.55 + 0.35 * x);
         var done = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Output = PhotoOutput.Png, Document = new() });
-        Assert.Null(done.Page);
+        Assert.Null(done.Sheet);
         Assert.Equal((900, 1200), (done.Width, done.Height));
         using var page = SKBitmap.Decode(done.Bytes);
         foreach (var x in new[] { 0.02, 0.5, 0.98 }) Assert.True(White(At(page, x, 0.72)), $"{x}: {At(page, x, 0.72)}");
@@ -105,13 +159,13 @@ public sealed class DocumentTests
         PhotoPoint[] corners = [new(0.2, 0.12), new(0.8, 0.15), new(0.84, 1.2), new(0.13, 1.17)];
         using var photo = Draw(900, 1200, corners);
         var done = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Output = PhotoOutput.Png, Document = new() });
-        var page = Assert.NotNull(done.Page);
+        var page = Assert.NotNull(done.Sheet);
         Assert.InRange(Math.Abs(page.TopLeft.X - 0.2) + Math.Abs(page.TopLeft.Y - 0.12) + Math.Abs(page.TopRight.X - 0.8) + Math.Abs(page.TopRight.Y - 0.15), 0, 0.01);
         Assert.True(Math.Min(page.BottomLeft.Y, page.BottomRight.Y) > 0.99 && Math.Max(page.BottomLeft.Y, page.BottomRight.Y) < 1.15, $"{page}");
         using var flat = SKBitmap.Decode(done.Bytes);
         for (var x = 0; x < flat.Width; x += 7) Assert.True(flat.GetPixel(x, flat.Height - 1).Blue > 235, $"{x}: {flat.GetPixel(x, flat.Height - 1)}");
         // What was found may be given back.
-        Assert.Equal(done.Bytes, Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Output = PhotoOutput.Png, Document = new() { Page = page } }).Bytes);
+        Assert.Equal(done.Bytes, Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Output = PhotoOutput.Png, Document = new() { Sheet = page } }).Bytes);
     }
 
     [Fact]
@@ -135,7 +189,7 @@ public sealed class DocumentTests
     {
         using var shaded = Draw(900, 1200, Slanted, light: x => 0.95 - 0.4 * Math.Clamp((x - 0.52) / soft + 0.5, 0, 1));
         using var plain = Draw(900, 1200, Slanted, light: _ => 0.95);
-        var request = new PhotoRequest { Output = PhotoOutput.Png, Document = new() { Page = new(Slanted[0], Slanted[1], Slanted[2], Slanted[3]) } };
+        var request = new PhotoRequest { Output = PhotoOutput.Png, Document = new() { Sheet = new(Slanted[0], Slanted[1], Slanted[2], Slanted[3]) } };
         using var flat = SKBitmap.Decode(Done(Samples.Encode(shaded, SKEncodedImageFormat.Png, 100), request).Bytes);
         using var truth = SKBitmap.Decode(Done(Samples.Encode(plain, SKEncodedImageFormat.Png, 100), request).Bytes);
         var (paper, grey, ink, pale) = (0, 0, 0, 0);
@@ -157,9 +211,9 @@ public sealed class DocumentTests
         using var photo = Draw(900, 1200, Slanted);
         var file = Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92);
         // The upper half of the sheet.
-        PhotoPage page = new(Slanted[0], Slanted[1], Middle(Slanted[1], Slanted[2]), Middle(Slanted[0], Slanted[3]));
-        var done = Done(file, new() { Output = PhotoOutput.Png, Document = new() { Page = page } });
-        Near([page.TopLeft, page.TopRight, page.BottomRight, page.BottomLeft], done.Page!.Value, 1e-9);
+        PhotoSheet page = new(Slanted[0], Slanted[1], Middle(Slanted[1], Slanted[2]), Middle(Slanted[0], Slanted[3]));
+        var done = Done(file, new() { Output = PhotoOutput.Png, Document = new() { Sheet = page } });
+        Near([page.TopLeft, page.TopRight, page.BottomRight, page.BottomLeft], done.Sheet!.Value, 1e-9);
         using var flat = SKBitmap.Decode(done.Bytes);
         var mark = new Perspective(Corners(Slanted, 1, 1))[0.15, 0.1];
         var place = new Perspective(Corners([page.TopLeft, page.TopRight, page.BottomRight, page.BottomLeft], 1, 1)).Back(mark.X, mark.Y);
@@ -193,11 +247,11 @@ public sealed class DocumentTests
     {
         using var photo = Draw(900, 1200, Slanted);
         var done = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Width = 400, Output = PhotoOutput.Auto, Document = new() });
-        Assert.NotNull(done.Page);
+        Assert.NotNull(done.Sheet);
         var alone = Done(Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92), new() { Width = 400, Output = done.Output, Document = new() });
         Assert.True(done.Output is PhotoOutput.WebP or PhotoOutput.WebPLossless);
         Assert.Equal(alone.Bytes, done.Bytes);
-        Assert.Equal(alone.Page, done.Page);
+        Assert.Equal(alone.Sheet, done.Sheet);
     }
 
     [Fact]
@@ -205,9 +259,9 @@ public sealed class DocumentTests
     {
         using var photo = Draw(900, 1200, Receipt);
         var file = Samples.Encode(photo, SKEncodedImageFormat.Jpeg, 92);
-        Near(Receipt, Done(file, new() { Crop = new(200, 0, 600, 1200), Document = new() }).Page!.Value, 0.004);
+        Near(Receipt, Done(file, new() { Crop = new(200, 0, 600, 1200), Document = new() }).Sheet!.Value, 0.004);
         var beside = Done(file, new() { Crop = new(0, 0, 250, 1200), Document = new() });
-        Assert.Equal((null, 250, 1200), (beside.Page, beside.Width, beside.Height));
+        Assert.Equal((null, 250, 1200), (beside.Sheet, beside.Width, beside.Height));
         Assert.Equal(PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new() { Crop = new(0, 0, 901, 10), Document = new() }, cancellationToken: Token)).Reason);
     }
 
@@ -228,7 +282,7 @@ public sealed class DocumentTests
             if (alone is not PhotoResult.Done done) Assert.Equal(alone.ToString(), together[i].ToString());
             else
             {
-                Assert.Equal(done.Page, ((PhotoResult.Done)together[i]).Page);
+                Assert.Equal(done.Sheet, ((PhotoResult.Done)together[i]).Sheet);
                 Assert.Equal(done.Bytes, ((PhotoResult.Done)together[i]).Bytes);
             }
         }
@@ -242,19 +296,19 @@ public sealed class DocumentTests
         for (var y = 0; y < 500; y++) for (var x = 0; x < 400; x++) clear.Put(x, y, photo.GetPixel(x, y).WithAlpha((byte)(y > 350 && y < 380 && x > 120 && x < 200 ? 0 : 255)));
         var done = Done(Samples.Encode(clear, SKEncodedImageFormat.Png), new() { Output = PhotoOutput.Png, Document = new() });
         using var flat = SKBitmap.Decode(done.Bytes);
-        Assert.NotNull(done.Page);
+        Assert.NotNull(done.Sheet);
         for (var y = 0; y < flat.Height; y += 3) for (var x = 0; x < flat.Width; x += 3) Assert.Equal(255, flat.GetPixel(x, y).Alpha);
     }
 
     [Fact]
     public void Any_size_will_do()
     {
-        PhotoPage all = new(new(0, 0), new(1, 0), new(1, 1), new(0, 1)), beyond = new(new(-0.5, -0.5), new(1.5, -0.4), new(1.5, 1.5), new(-0.4, 1.5)), corner = new(new(1.1, 1.1), new(1.4, 1.1), new(1.4, 1.4), new(1.1, 1.4));
+        PhotoSheet all = new(new(0, 0), new(1, 0), new(1, 1), new(0, 1)), beyond = new(new(-0.5, -0.5), new(1.5, -0.4), new(1.5, 1.5), new(-0.4, 1.5)), corner = new(new(1.1, 1.1), new(1.4, 1.1), new(1.4, 1.4), new(1.1, 1.4));
         foreach (var (width, height) in new[] { (1, 1), (1, 5000), (5000, 1), (2, 3), (39, 41), (40, 40), (64, 64), (300, 45), (8, 1000) })
         {
             using var photo = Samples.Rough(width, height);
             var file = Samples.Encode(photo, SKEncodedImageFormat.Png);
-            foreach (var document in new PhotoDocument[] { new(), new() { Straighten = false }, new() { Page = all }, new() { Page = beyond }, new() { Page = corner } })
+            foreach (var document in new PhotoDocument[] { new(), new() { Straighten = false }, new() { Sheet = all }, new() { Sheet = beyond }, new() { Sheet = corner } })
                 foreach (var request in new PhotoRequest[] { new() { Document = document }, new() { Width = 7, Document = document }, new() { Width = 9, Height = 5, Fit = PhotoFit.Cover, Output = PhotoOutput.Jpeg, Document = document } })
                 {
                     var done = Done(file, request);
@@ -273,17 +327,17 @@ public sealed class DocumentTests
             var file = Samples.Encode(photo, format, 85);
             var cut = file[..(file.Length / 2)];
             Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(cut, new() { Document = new() }, cancellationToken: Token)).Reason);
-            Assert.Null(Photo.FindPage(cut, cancellationToken: Token));
+            Assert.Null(Photo.FindSheet(cut, cancellationToken: Token));
             for (var i = 0; i < 40; i++)
             {
                 byte[] odd = [.. file];
                 for (var k = 0; k < 4; k++) odd[random.Next(20, odd.Length)] = (byte)random.Next(256);
                 Photo.Process(odd, new() { Width = 100, Document = new() }, cancellationToken: Token);
-                Photo.FindPage(odd, cancellationToken: Token);
+                Photo.FindSheet(odd, cancellationToken: Token);
             }
         }
-        Assert.Null(Photo.FindPage([], cancellationToken: Token));
-        Assert.Null(Photo.FindPage("not a photo"u8, cancellationToken: Token));
+        Assert.Null(Photo.FindSheet([], cancellationToken: Token));
+        Assert.Null(Photo.FindSheet("not a photo"u8, cancellationToken: Token));
     }
 
     [Fact]
@@ -291,10 +345,10 @@ public sealed class DocumentTests
     {
         var file = Samples.File(PhotoFormat.Jpeg);
         PhotoPoint a = new(0.1, 0.1), b = new(0.9, 0.1), c = new(0.9, 0.9), d = new(0.1, 0.9);
-        foreach (var page in new PhotoPage[] { new(b, a, d, c), new(a, c, b, d), new(a, b, c, a), new(a, b, c, new(double.NaN, 0.5)), new(new(-0.6, 0), b, c, d), new(a, b, c, new(0.1, 1.6)), new(a, b, new(0.5, 0.1), new(0.3, 0.1)), default })
-            Assert.Throws<ArgumentException>(() => Photo.Process(file, new() { Document = new() { Page = page } }));
-        Assert.Throws<ArgumentException>(() => Photo.Process(file, new() { Document = new() { Page = new(a, b, c, d), Straighten = false } }));
-        Assert.Throws<ArgumentOutOfRangeException>(() => Photo.FindPage(file, new() { MaxSide = 0 }));
+        foreach (var page in new PhotoSheet[] { new(b, a, d, c), new(a, c, b, d), new(a, b, c, a), new(a, b, c, new(double.NaN, 0.5)), new(new(-0.6, 0), b, c, d), new(a, b, c, new(0.1, 1.6)), new(a, b, new(0.5, 0.1), new(0.3, 0.1)), default })
+            Assert.Throws<ArgumentException>(() => Photo.Process(file, new() { Document = new() { Sheet = page } }));
+        Assert.Throws<ArgumentException>(() => Photo.Process(file, new() { Document = new() { Sheet = new(a, b, c, d), Straighten = false } }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Photo.FindSheet(file, new() { MaxSide = 0 }));
     }
 
     [Fact]
@@ -303,7 +357,7 @@ public sealed class DocumentTests
         using var stop = new CancellationTokenSource();
         stop.Cancel();
         var file = Samples.File(PhotoFormat.Jpeg);
-        Assert.Throws<OperationCanceledException>(() => Photo.FindPage(file, cancellationToken: stop.Token));
+        Assert.Throws<OperationCanceledException>(() => Photo.FindSheet(file, cancellationToken: stop.Token));
         Assert.Throws<OperationCanceledException>(() => Photo.Process(file, new() { Document = new() }, cancellationToken: stop.Token));
     }
 
@@ -320,7 +374,7 @@ public sealed class DocumentTests
 
     private static PhotoPoint[] Named(string name) => name switch { "straight" => Straight, "slanted" => Slanted, "turned" => Turned, _ => Receipt };
 
-    private static void Near(PhotoPoint[] expected, PhotoPage page, double off)
+    private static void Near(PhotoPoint[] expected, PhotoSheet page, double off)
     {
         PhotoPoint[] found = [page.TopLeft, page.TopRight, page.BottomRight, page.BottomLeft];
         for (var i = 0; i < 4; i++) Assert.True(Math.Abs(expected[i].X - found[i].X) <= off && Math.Abs(expected[i].Y - found[i].Y) <= off, $"{expected[i]} and {found[i]}");
@@ -380,7 +434,7 @@ public sealed class DocumentTests
         using var photo = new SKBitmap(new SKImageInfo(400, 300, SKColorType.Rgba8888, SKAlphaType.Opaque));
         photo.Erase(new(150, 140, 110)); // paper in dim yellow light
         var grey = new PhotoColor(128, 90, 60);
-        var request = new PhotoRequest { Output = PhotoOutput.Png, Background = grey, Document = new() { Page = new(new(-0.25, -0.25), new(1.25, -0.25), new(1.25, 1.25), new(-0.25, 1.25)), Sharpen = false } };
+        var request = new PhotoRequest { Output = PhotoOutput.Png, Background = grey, Document = new() { Sheet = new(new(-0.25, -0.25), new(1.25, -0.25), new(1.25, 1.25), new(-0.25, 1.25)), Sharpen = false } };
         var done = Assert.IsType<PhotoResult.Done>(Photo.Process(Samples.Encode(photo, SKEncodedImageFormat.Png), request, cancellationToken: Token));
         using var seen = SKBitmap.Decode(done.Bytes);
         var middle = Enumerable.Range(0, seen.Width).Select(x => seen.GetPixel(x, seen.Height / 2)).ToArray();
@@ -402,8 +456,61 @@ public sealed class DocumentTests
         var request = new PhotoRequest { Output = PhotoOutput.Png };
         var plain = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request, cancellationToken: Token));
         var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request with { Document = new() { Sharpen = false } }, cancellationToken: Token));
-        Assert.Null(done.Page);
+        Assert.Null(done.Sheet);
         Assert.Equal(plain.Bytes, done.Bytes);
+    }
+
+    [Fact]
+    public void The_last_digit_of_a_corner_does_not_change_the_shape_of_the_scan()
+    {
+        // Two sides are parallel, which tells nothing about the lens.
+        using var photo = Samples.Quarters(512, 512);
+        var file = Samples.Encode(photo, SKEncodedImageFormat.Png);
+        var expected = Size(0.1);
+        foreach (var top in new[] { Math.BitIncrement(0.1), Math.BitDecrement(0.1), 0.1f, 0.1 + 1e-8, 0.1 - 1e-8 }) Assert.Equal(expected, Size(top));
+        foreach (var top in new[] { 0.1001, 0.0999 })
+        {
+            var (width, height) = Size(top);
+            Assert.InRange(width, expected.Width - 1, expected.Width + 1);
+            Assert.InRange(height, expected.Height - 1, expected.Height + 1);
+        }
+
+        (int Width, int Height) Size(double top)
+        {
+            var scan = Done(file, new() { Output = PhotoOutput.Png, Document = new() { Sheet = new(new(0.15, top), new(0.85, 0.1), new(1, 0.9), new(0, 0.9)), EvenLight = false, Sharpen = false } });
+            return (scan.Width, scan.Height);
+        }
+    }
+
+    [Theory, InlineData(0.1), InlineData(0.1001), InlineData(0.1004), InlineData(0.1006), InlineData(0.101)]
+    public void A_sheet_turned_by_a_quarter_keeps_its_shape(double top)
+    {
+        Quad quad = new(new(150, top * 1000), new(850, 100), new(1000, 900), new(0, 900));
+        var (width, height) = Sheet.Size(quad, 500, 500, 1000);
+        for (var i = 0; i < 4; i++)
+        {
+            quad = new(Turn(quad.D), Turn(quad.A), Turn(quad.B), Turn(quad.C));
+            (width, height) = (height, width);
+            var (w, h) = Sheet.Size(quad, 500, 500, 1000);
+            Assert.InRange(w / h - width / height, -1e-8, 1e-8);
+        }
+
+        static Spot Turn(Spot s) => new(1000 - s.Y, s.X);
+    }
+
+    [Theory, InlineData(0.6), InlineData(0.01)]
+    public void The_lens_is_measured_where_both_pairs_of_sides_run_together(double sine)
+    {
+        // A sheet of 2 by 3 turned round two axes, seen through a long lens.
+        var (w, h) = Sheet.Size(new(Seen(-1, -1.5), Seen(1, -1.5), Seen(1, 1.5), Seen(-1, 1.5)), 500, 500, 1000);
+        Assert.InRange(w / h, 2d / 3 - 1e-8, 2d / 3 + 1e-8);
+
+        Spot Seen(double x, double y)
+        {
+            var cosine = Math.Sqrt(1 - sine * sine);
+            var away = 6 - sine * x + cosine * 0.6 * y;
+            return new(500 + 1200 * (cosine * x + sine * 0.6 * y) / away, 500 + 1200 * 0.8 * y / away);
+        }
     }
 
     private static SKColor At(SKBitmap picture, double x, double y) => picture.GetPixel((int)(x * picture.Width), (int)(y * picture.Height));

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      systems:
+        type: string
 
 permissions:
   contents: read
@@ -19,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+        os: ${{ fromJSON(inputs.systems || '["ubuntu-latest", "ubuntu-24.04-arm", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -50,8 +53,9 @@ jobs:
 
   # The package as users get it: installed in an empty project on both versions of .NET.
   package:
+    if: ${{ !inputs.systems }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1
       DOTNET_NOLOGO: 1
@@ -63,27 +67,10 @@ jobs:
         with:
           dotnet-version: 10.0.x
           global-json-file: global.json
-      - run: dotnet pack src/Kadr -c Release -o package
-      - name: It installs and works
-        run: |
-          version="$(dotnet msbuild src/Kadr -getProperty:Version)"
-          for framework in net10.0 net11.0; do
-            mkdir -p "$RUNNER_TEMP/$framework" && cd "$RUNNER_TEMP/$framework"
-            cat > nuget.config <<X
-          <configuration><packageSources><clear /><add key="here" value="$GITHUB_WORKSPACE/package" /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources><packageSourceMapping><packageSource key="here"><package pattern="Kadr" /></packageSource><packageSource key="nuget.org"><package pattern="*" /></packageSource></packageSourceMapping></configuration>
-          X
-            cat > app.csproj <<X
-          <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>$framework</TargetFramework></PropertyGroup><ItemGroup><PackageReference Include="Kadr" Version="[$version]" /></ItemGroup></Project>
-          X
-            cat > app.cs <<'X'
-          var photo = System.IO.File.ReadAllBytes(args[0]);
-          var result = Kadr.Photo.Process(photo, new Kadr.PhotoRequest { Width = 64 });
-          System.Console.WriteLine($"{System.Environment.Version}: {result}");
-          return result is Kadr.PhotoResult.Done ? 0 : 1;
-          X
-            dotnet run -c Release -- "$GITHUB_WORKSPACE/src/Kadr/icon.png"
-            cd "$GITHUB_WORKSPACE"
-          done
+      - name: Pack and check the API against the baseline
+        run: dotnet pack src/Kadr -c Release -o package -p:EnablePackageValidation=true
+      - name: Test the actual package on .NET 10, .NET 11 and NativeAOT
+        run: bash eng/verify-package.sh package --aot
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package
