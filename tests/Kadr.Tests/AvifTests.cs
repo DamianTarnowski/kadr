@@ -166,7 +166,12 @@ public sealed class AvifTests
         file[codes + 3] = 16; // HDR
         Assert.Same(Colour.Unknown, Colour.Of(file, PhotoFormat.Avif));
         file[codes + 5] = 10;
-        Assert.Contains("number 10", Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new(), cancellationToken: TestContext.Current.CancellationToken)).Message);
+        foreach (var request in new PhotoRequest[] { new(), new() { Document = new() }, new() { Document = new() { Straighten = false } } })
+        {
+            var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, request, cancellationToken: TestContext.Current.CancellationToken));
+            Assert.Equal(PhotoRejection.NotSupported, no.Reason);
+            Assert.Contains("number 10", no.Message);
+        }
         Assert.NotSame(Colour.Unknown, Colour.Of(Sample("profile"), PhotoFormat.Avif));
     }
 

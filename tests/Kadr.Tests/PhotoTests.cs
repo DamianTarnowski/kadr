@@ -27,6 +27,24 @@ public sealed class PhotoTests
         }
     }
 
+    /// <summary>A document has its own way through the file. What it gives must be the same as for a PNG with the same pixels.</summary>
+    [Theory, MemberData(nameof(AllFormats))]
+    public void Every_known_format_can_be_a_document(PhotoFormat format)
+    {
+        var file = Samples.File(format);
+        var same = Done(Photo.Process(file, Same));
+        foreach (var document in new PhotoDocument[] { new(), new() { Straighten = false }, new() { Page = new(new(0.1, 0.1), new(0.9, 0.1), new(0.9, 0.9), new(0.1, 0.9)) } })
+        {
+            var done = Done(Photo.Process(file, Same with { Document = document }));
+            var expected = Done(Photo.Process(same.Bytes, Same with { Document = document }));
+            Assert.Equal((expected.Width, expected.Height), (done.Width, done.Height));
+            if (format != PhotoFormat.Jpeg) Assert.Equal(expected.Bytes, done.Bytes); // a JPEG is read in parts
+        }
+        Photo.FindPage(file);
+        var broken = file.AsSpan(0, format == PhotoFormat.Gif ? file.Length - 8 : file.Length / 2).ToArray();
+        Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(broken, Same with { Document = new() })));
+    }
+
     [Fact]
     public void Tiff_svg_and_text_never_reach_the_decoder()
     {

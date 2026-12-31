@@ -46,7 +46,7 @@ public static class Photo
     {
         limits = Checked(limits);
         cancellationToken.ThrowIfCancellationRequested();
-        return Check(data, limits, out var header) is null ? Documents.Paper.Find(data, header, cancellationToken) : null;
+        return Check(data, limits, out var header) is null ? Documents.Paper.Find(data, header, limits, cancellationToken) : null;
     }
 
     /// <summary>

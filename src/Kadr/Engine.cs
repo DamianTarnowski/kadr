@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Kadr.Codecs;
@@ -13,6 +14,26 @@ internal static class Engine
     /// One result to make: the part of the photo as it is stored, the size of that part afterwards, still before it is turned upright, and the size of the file.
     /// </summary>
     internal sealed record Order(int Index, PhotoRequest Request, Area Part, int Across, int Down, int Width, int Height);
+
+    /// <summary>
+    /// The whole photo in any format but JPEG, which is read row by row. Null when it is damaged, and when something is <paramref name="missing"/> here to read it.
+    /// </summary>
+    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, out string? missing, CancellationToken ct)
+    {
+        missing = null;
+        return header.Format switch
+        {
+            PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
+            PhotoFormat.WebP => WebP.Decode(data, header.Pixels, ct),
+            PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
+            PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
+            PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct),
+            _ => throw new UnreachableException($"There is no decoder for {header.Format}."),
+        };
+    }
+
+    internal static PhotoResult.Rejected Unreadable(PhotoHeader header, string? missing) =>
+        Photo.NotSupported(missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
 
     /// <summary>One result for every request. The photo is read once, as large as the largest of them needs.</summary>
     [MethodImpl(Lanes.Hot)]
@@ -34,15 +55,7 @@ internal static class Engine
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
         string? missing = null;
-        var picture = header.Format switch
-        {
-            PhotoFormat.Png => Png.Decode(data, header.Pixels, ct),
-            PhotoFormat.WebP => WebP.Decode(data, header.Pixels, ct),
-            PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
-            PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
-            PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct),
-            _ => null,
-        };
+        var picture = header.Format == PhotoFormat.Jpeg ? null : Decode(data, header, limits, out missing, ct);
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
         // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
         if (Shrunk(header, frame) is not { } shrunk) return Damaged();
@@ -130,7 +143,7 @@ internal static class Engine
 
         PhotoResult[] Damaged()
         {
-            var no = Photo.NotSupported(missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
+            var no = Unreadable(header, missing);
             foreach (var order in orders) results[order.Index] = no;
             return results;
         }

@@ -24,7 +24,7 @@ internal static class Paper
             var made = Engine.Process(data, header, plain.ToArray(), limits, ct);
             for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].Document is null) results[i] = made[next++];
         }
-        var source = new Source(header, new Exif(data, header.Format).Orientation, Colour.Of(data, header.Format), ct);
+        var source = new Source(data, header, limits, ct);
         var found = new List<(PhotoCrop Crop, Quad? Page, bool Doubt)>();
         for (var i = 0; i < results.Length; i++)
         {
@@ -45,7 +45,7 @@ internal static class Paper
                 {
                     if (!source.Find(data, crop, out page, out doubt))
                     {
-                        results[i] = Damaged(header);
+                        results[i] = Engine.Unreadable(header, source.Missing);
                         continue;
                     }
                     found.Add((crop, page, doubt));
@@ -60,9 +60,9 @@ internal static class Paper
     }
 
     /// <summary>The sheet as an application sees it, or null.</summary>
-    public static PhotoPage? Find(ReadOnlySpan<byte> data, PhotoHeader header, CancellationToken ct)
+    public static PhotoPage? Find(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, CancellationToken ct)
     {
-        var source = new Source(header, new Exif(data, header.Format).Orientation, Colour.Of(data, header.Format), ct);
+        var source = new Source(data, header, limits, ct);
         return source.Find(data, new(0, 0, source.Width, source.Height), out var page, out _) && page is { } quad ? source.Public(quad) : null;
     }
 
@@ -95,14 +95,14 @@ internal static class Paper
             var view = new Perspective(corners);
             var cut = new Area(part.Left / width, part.Top / height, part.Width / width, part.Height / height);
             var wanted = new Quad(view[cut.Left, cut.Top], view[cut.Left + cut.Width, cut.Top], view[cut.Left + cut.Width, cut.Top + cut.Height], view[cut.Left, cut.Top + cut.Height]);
-            if (source.Read(data, wanted, crop, across, down) is not var (large, there)) return Damaged(source.Header);
+            if (source.Read(data, wanted, crop, across, down) is not var (large, there)) return Engine.Unreadable(source.Header, source.Missing);
             source.Flatten(large, request.Background);
             picture = Straightener.Straighten(large, there, new(0, 0, 1, 1), across, down, ct);
         }
         else
         {
             picture = source.Read(data, new(part.Left + crop.X, part.Top + crop.Y, part.Width, part.Height), across, down);
-            if (picture is null) return Damaged(source.Header);
+            if (picture is null) return Engine.Unreadable(source.Header, source.Missing);
             source.Flatten(picture, request.Background);
         }
         // A sheet that was pointed out or found is one even when little of its paper is seen.
@@ -114,21 +114,25 @@ internal static class Paper
         return Engine.Save(picture, order, source.Header, ct, page is { } straightened ? source.Public(straightened) : null);
     }
 
-    private static PhotoResult.Rejected Damaged(PhotoHeader header) => new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
-
     /// <summary>The file as something parts can be read from, turned upright. Places are counted in pixels from the upper left corner of the upright photo.</summary>
     private sealed class Source
     {
         private readonly int _orientation;
         private readonly Colour? _colour;
+        private readonly PhotoLimits _limits;
         private readonly CancellationToken _ct;
         private Pixels? _whole; // of a format that is read only at once
+        private string? _missing;
 
-        public Source(PhotoHeader header, int orientation, Colour? colour, CancellationToken ct)
+        public Source(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, CancellationToken ct)
         {
-            (Header, _orientation, _colour, _ct) = (header, orientation, colour, ct);
-            (Width, Height) = orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
+            (Header, _limits, _ct) = (header, limits, ct);
+            (_orientation, _colour) = (new Exif(data, header.Format).Orientation, Colour.Of(data, header.Format));
+            (Width, Height) = _orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
         }
+
+        /// <summary>What the file needs that cannot be read here, when that is why nothing was read.</summary>
+        public string? Missing => _missing;
 
         public PhotoHeader Header { get; }
         public int Width { get; }
@@ -215,13 +219,7 @@ internal static class Paper
             }
             if (_whole is null)
             {
-                var whole = Header.Format switch
-                {
-                    PhotoFormat.Png => Png.Decode(data, Header.Pixels, _ct),
-                    PhotoFormat.WebP => WebP.Decode(data, Header.Pixels, _ct),
-                    PhotoFormat.Gif => Gif.Decode(data, Header.Pixels, _ct),
-                    _ => Bmp.Decode(data, Header.Pixels, _ct),
-                };
+                var whole = Engine.Decode(data, Header, _limits, out _missing, _ct);
                 if (whole is null || whole.Width != Header.Width || whole.Height != Header.Height) return null;
                 _colour?.Apply(whole, _ct);
                 _whole = whole;
