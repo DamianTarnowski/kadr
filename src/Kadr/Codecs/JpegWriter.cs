@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.Arm;
 using System.Runtime.Intrinsics.X86;
 
 namespace Kadr.Codecs;
@@ -142,12 +143,12 @@ internal static class JpegWriter
             var below = from.Slice((y * 2 + 1) * stride, stride);
             var line = into.Slice(y * (stride / 2), stride / 2);
             var x = 0;
-            if (Sse.IsSupported)
+            if (Sse.IsSupported || AdvSimd.Arm64.IsSupported)
                 for (; x + 4 <= line.Length; x += 4)
                 {
                     var a = Vector128.Create(above.Slice(x * 2, 4)) + Vector128.Create(below.Slice(x * 2, 4));
                     var b = Vector128.Create(above.Slice(x * 2 + 4, 4)) + Vector128.Create(below.Slice(x * 2 + 4, 4));
-                    ((Sse.Shuffle(a, b, 0b10_00_10_00) + Sse.Shuffle(a, b, 0b11_01_11_01)) * 0.25f).CopyTo(line[x..]);
+                    ((Sse.IsSupported ? Sse.Shuffle(a, b, 0b10_00_10_00) + Sse.Shuffle(a, b, 0b11_01_11_01) : AdvSimd.Arm64.AddPairwise(a, b)) * 0.25f).CopyTo(line[x..]);
                 }
             for (; x < line.Length; x++) line[x] = (above[x * 2] + below[x * 2] + (above[x * 2 + 1] + below[x * 2 + 1])) * 0.25f;
         }
@@ -164,7 +165,7 @@ internal static class JpegWriter
         private readonly short[] _plain = new short[64], _steps = Steps(table), _limits = Limits(table);
         private readonly int[] _weights = Weights(table);
         private readonly short[] _values = new short[64]; // chosen, by their place in the zigzag
-        private readonly int[] _at = new int[64], _links = new int[64], _costs = new int[64];
+        private readonly int[] _links = new int[64], _places = new int[64], _costs = new int[64];
         // The price of a sixteenth of a bit, where an error of one step counts 16,384. Quality 100 asks for the closest file there is, whatever it takes.
         private readonly int _price = percent == 0 ? 0 : (kind == 0 ? 8000 : 5000) / (50 + percent);
         private int _previous;
@@ -254,7 +255,7 @@ internal static class JpegWriter
 
         /// <summary>
         /// Finds the cheapest way through the coefficients that do not round to zero, where cost is the error plus the bits at the given price. The way to each of them
-        /// comes from the best of those before it, with all between them dropped. The result is a bit for each one that is kept.
+        /// comes from one kept before it, with all between them dropped. The result is a bit for each one that is kept.
         /// </summary>
         [MethodImpl(Lanes.Hot)]
         private ulong Choose(ReadOnlySpan<short> plain, ulong used, int price, ReadOnlySpan<int> lengths)
@@ -262,12 +263,14 @@ internal static class JpegWriter
             ReadOnlySpan<byte> origins = Origins;
             ReadOnlySpan<int> weights = _weights;
             Span<short> values = _values;
-            Span<int> at = _at, links = _links, costs = _costs; // costs are less by what dropping everything so far would cost
-            (at[0], costs[0]) = (0, 0);
-            var (count, first) = (1, 0); // before the first one the way is settled, because it has to be kept
+            // Where a way may come from, and its cost less that of dropping everything so far. One that costs as much as a later one is no use any more,
+            // because a longer row of zeros is not cheaper. So the list is short, and the first in it costs least.
+            Span<int> links = _links, places = _places, costs = _costs;
+            (places[0], costs[0]) = (0, 0);
+            var count = 1;
             var most = price * 16 * 12; // the error above which one is always kept: hardly any takes more than twelve bits
             var skip = lengths[0xF0] * price;
-            for (; used != 0; used &= used - 1, count++)
+            for (; used != 0; used &= used - 1)
             {
                 var k = BitOperations.TrailingZeroCount(used);
                 int size = plain[origins[k]], sign = size >> 31, weight = weights[k];
@@ -275,43 +278,41 @@ internal static class JpegWriter
                 var value = size + Fraction / 2 >> 5;
                 var rest = size - value * Fraction;
                 var dropped = Math.Min(size, 255) * Math.Min(size, 255) * weight; // enough to be kept in any case
-                var smaller = value > 1 && (value & value - 1) == 0; // one less is worth a try only where it takes a bit less.
-                at[count] = k;
-                if (dropped > most && !smaller && first == count - 1) // nothing to choose
+                var smaller = value > 1 && (value & value - 1) == 0; // one less is worth a try only where it takes a bit less
+                if (dropped > most && !smaller && count == 1) // nothing to choose
                 {
                     values[k] = (short)((value ^ sign) - sign);
-                    (links[count], costs[count], first) = (first, 0, count);
+                    (links[k], places[0], costs[0]) = (places[0], k, 0);
                     continue;
                 }
                 var error = rest * rest * weight;
                 var more = (rest + Fraction) * (rest + Fraction) * weight - error;
                 var bits = 32 - BitOperations.LeadingZeroCount((uint)value);
-                var (least, link, less) = (int.MaxValue, first, 0);
-                for (var i = count - 1; i >= first; i--)
+                var (least, link, less) = (int.MaxValue, 0, 0);
+                for (var i = count - 1; i >= 0; i--)
                 {
-                    var zeros = k - at[i] - 1;
+                    var zeros = k - places[i] - 1;
                     var way = costs[i] + (zeros >> 4) * skip;
                     var symbol = (zeros & 15) << 4 | bits;
                     var cost = way + lengths[symbol] * price;
-                    if (cost < least) (least, link, less) = (cost, i, 0);
+                    if (cost < least) (least, link, less) = (cost, places[i], 0);
                     if (!smaller) continue;
                     cost = way + lengths[symbol - 1] * price + more;
-                    if (cost < least) (least, link, less) = (cost, i, 1);
+                    if (cost < least) (least, link, less) = (cost, places[i], 1);
                 }
                 value -= less;
                 values[k] = (short)((value ^ sign) - sign);
-                links[count] = link;
-                if (dropped > most) (first, costs[count]) = (count, 0);
-                else costs[count] = least + error - dropped;
+                links[k] = link;
+                least += error - dropped;
+                if (dropped > most) count = 0;
+                while (count > 0 && costs[count - 1] >= least) count--;
+                (places[count], costs[count]) = (k, least);
+                count++;
             }
-            var (last, total) = (first, int.MaxValue);
-            for (var i = first; i < count; i++)
-            {
-                var cost = costs[i] + (at[i] < 63 ? lengths[0] * price : 0);
-                if (cost < total) (total, last) = (cost, i);
-            }
+            var last = places[0];
+            if (places[count - 1] == 63 && costs[count - 1] < costs[0] + lengths[0] * price) last = 63; // the only one with no end of block after it
             var kept = 0ul;
-            for (; last != 0; last = links[last]) kept |= 1ul << at[last];
+            for (; last != 0; last = links[last]) kept |= 1ul << last;
             return kept;
         }
 
