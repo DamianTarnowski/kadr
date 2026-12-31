@@ -254,11 +254,20 @@ internal sealed class Vp8
         return any != 0;
     }
 
-    /// <summary>One block of coefficients. Returns the place after the last one that is not zero.</summary>
+    /// <summary>One block of coefficients, of which <paramref name="context"/> neighbours have some. Returns the place after the last one that is not zero.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private int Block(ref BoolReader reader, int type, int context, int first, int firstStep, int step, scoped Span<short> into) => reader.Left > MostBytes
-        ? Block<Far>(ref reader, type, context, first, firstStep, step, into)
-        : Block<Near>(ref reader, type, context, first, firstStep, step, into);
+    private int Block(ref BoolReader reader, int type, int context, int first, int firstStep, int step, scoped Span<short> into)
+    {
+        ReadOnlySpan<byte> chances = _chances.AsSpan(type * 264 + Bands[first] + context * 11);
+        if (reader.Left <= MostBytes) return reader.Bit(chances[0]) ? Block<Near>(ref reader, type, context, first, firstStep, step, into) : first;
+        // Many blocks are empty, which the first decision tells.
+        var data = reader.Take(out var at, out var window, out var count, out var range);
+        var ended = false;
+        More<Far>(data, ref at, ref window, ref count);
+        var any = Bit<Far>(data, ref at, ref window, ref count, ref range, ref ended, chances[0]);
+        reader.Put(at, window, count, range, false);
+        return any ? Block<Far>(ref reader, type, context, first, firstStep, step, into) : first;
+    }
 
     /// <summary>More than one block can take: 16 coefficients of at most 20 decisions with 7 bits each.</summary>
     private const int MostBytes = 320;
@@ -271,6 +280,7 @@ internal sealed class Vp8
     /// <summary>The data may end within the block, so every decision has to look.</summary>
     private readonly struct Near : IDistance;
 
+    /// <summary>The block after the first decision, which said that it is not empty.</summary>
     [MethodImpl(Lanes.Hot)]
     private int Block<T>(ref BoolReader reader, int type, int context, int first, int firstStep, int step, scoped Span<short> into) where T : struct, IDistance
     {
@@ -282,7 +292,7 @@ internal sealed class Vp8
         var n = first;
         var p = bands[n] + context * 11;
         More<T>(data, ref at, ref window, ref count);
-        while (Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p]))
+        do
         {
             while (!Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p + 1]))
             {
@@ -319,8 +329,8 @@ internal sealed class Vp8
             range = (range - 1 + (uint)minus | 1) + 1;
             count--;
             into[order[n]] = (short)((value ^ minus) - minus);
-            if (++n == 16) break;
         }
+        while (++n < 16 && Bit<T>(data, ref at, ref window, ref count, ref range, ref ended, chances[p]));
         end:
         reader.Put(at, window, count, range, ended);
         return n;

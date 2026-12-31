@@ -194,7 +194,9 @@ internal static class WebP
         {
             var pixels = MemoryMarshal.Cast<byte, uint>(rgba);
             if (!Vp8L.Decode(data, width, height, pixels, ct)) return false;
-            foreach (ref var pixel in pixels) pixel = pixel << 16 & 0xFF000000; // it was stored as green
+            var (x, top) = (0, new Vector<uint>(0xFF000000)); // it was stored as green
+            for (; x <= pixels.Length - Vector<uint>.Count; x += Vector<uint>.Count) (new Vector<uint>(pixels[x..]) << 16 & top).CopyTo(pixels[x..]);
+            for (; x < pixels.Length; x++) pixels[x] = pixels[x] << 16 & 0xFF000000;
         }
         if (filter == 0) return true;
 
