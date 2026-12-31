@@ -142,10 +142,10 @@ internal static class Engine
             }
             if (only.Kept is { } kept)
             {
-                var read = new Averaged(large);
+                var read = new Seen(large);
                 var row = new byte[large.Width * 4];
                 for (var y = 0; y < large.Height; y++) if (!read.Next(data, row)) return Damaged();
-                results[only.Index] = jpeg.Sound(data) ? Result(kept, read.Mean, only, header) : Unreadable(header, null);
+                results[only.Index] = jpeg.Sound(data) ? Result(kept, read.Look, only, header) : Unreadable(header, null);
                 return results;
             }
             var rows = Smaller(large, only);
@@ -159,10 +159,10 @@ internal static class Engine
             {
                 // These two are saved as the rows come.
                 if (request.Overlay is { } overlay) rows = new Covered(rows, overlay, ct);
-                var seen = new Averaged(rows);
+                var seen = new Seen(rows);
                 var file = request.Output == PhotoOutput.Jpeg ? JpegWriter.Encode(seen, data, request.Quality, FullChroma(request.Quality), ct) : WebP.EncodeLossy(seen, data, request.Quality, ct);
                 if (!jpeg.Sound(data)) return Damaged();
-                results[only.Index] = Result(file, request.Quality, seen.Mean, only, header);
+                results[only.Index] = Result(file, request.Quality, seen.Look, only, header);
                 return results;
             }
             if (rows.Whole(data) is not { } whole || !jpeg.Sound(data)) return Damaged();
@@ -229,7 +229,7 @@ internal static class Engine
     {
         var request = order.Request;
         // Colours under full transparency must not get out, and here they would.
-        if (order.Kept is { } kept && MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(1u, 0xFFFFFFu) < 0) return Result(kept, Mean.Of(picture), order, header);
+        if (order.Kept is { } kept && MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(1u, 0xFFFFFFu) < 0) return Result(kept, Look.At(picture), order, header);
         if (request.Fit == PhotoFit.Pad) picture = Pad(picture, order.Width, order.Height);
         if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         if (request.Background is { } background) Flatten(picture, background);
@@ -237,7 +237,7 @@ internal static class Engine
         else Erase(picture);
         request.Overlay?.For(picture.Width, picture.Height, ct).Cover(picture);
         ct.ThrowIfCancellationRequested();
-        var average = Mean.Of(picture);
+        var look = Look.At(picture);
         if (request.Output == PhotoOutput.Auto)
         {
             // In a photo hardly any pixels are equal, and lossless files of photos are many times larger. There is no need to try.
@@ -245,25 +245,25 @@ internal static class Engine
             var (lossy, lowered) = Encode(picture, request with { Output = output }, ct);
             if (Flat(picture) && WebP.EncodeLossless(picture, ct) is { } exact && !(exact.Length > request.MaxOutputBytes) && (lossy is null || lowered < request.Quality || exact.Length <= lossy.Length * 5L / 4))
                 (lossy, lowered, output) = (exact, null, PhotoOutput.WebPLossless);
-            return Result(lossy, lowered, average, order with { Request = request with { Output = output } }, header, page);
+            return Result(lossy, lowered, look, order with { Request = request with { Output = output } }, header, page);
         }
         var (file, quality) = Encode(picture, request, ct);
-        return Result(file, quality, average, order, header, page);
+        return Result(file, quality, look, order, header, page);
     }
 
     /// <summary>Whether a file that is there already is what was asked for.</summary>
     private static bool Fits(PhotoRequest request, Bare bare) => (bare.Output == request.Output || request.Output == PhotoOutput.Auto && bare.Output is PhotoOutput.WebP or PhotoOutput.WebPLossless)
         && (request.Background is null || bare.Output == PhotoOutput.Jpeg) && !(bare.File.Length > request.MaxOutputBytes);
 
-    private static PhotoResult.Done Result(Bare kept, PhotoColor average, Order order, PhotoHeader header) => new(kept.File, kept.Output, null, order.Width, order.Height, average, header);
+    private static PhotoResult.Done Result(Bare kept, Look look, Order order, PhotoHeader header) => new(kept.File, kept.Output, null, order.Width, order.Height, look, header);
 
-    private static PhotoResult Result(byte[]? file, int? quality, PhotoColor average, Order order, PhotoHeader header, PhotoPage? page = null)
+    private static PhotoResult Result(byte[]? file, int? quality, Look look, Order order, PhotoHeader header, PhotoPage? page = null)
     {
         var (request, width, height) = (order.Request, order.Width, order.Height);
         if (file is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
         if (file.Length > request.MaxOutputBytes)
             return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} as {request.Output} takes {file.Length} bytes{(quality is null ? "" : $" at quality {quality}")}, over the limit of {request.MaxOutputBytes}.");
-        return new PhotoResult.Done(file, request.Output, quality, width, height, average, header, page);
+        return new PhotoResult.Done(file, request.Output, quality, width, height, look, header, page);
     }
 
     /// <summary>Whether a JPEG keeps colour at full resolution. On a document red and blue letters would blur without it.</summary>

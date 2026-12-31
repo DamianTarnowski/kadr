@@ -53,6 +53,9 @@ var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.B
 // Something to show in its place until it loads.
 var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
 
+// The same photo again, even if a messenger made it smaller. Store photo.Fingerprint.Bits.
+var again = photo.Fingerprint?.DistanceTo(stored) <= 10;
+
 // What the file says, without decoding it: format, size as people see it, transparency, when and where the photo was taken.
 PhotoInfo? info = Photo.Inspect(bytes);
 ```

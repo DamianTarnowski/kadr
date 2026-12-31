@@ -45,8 +45,8 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoColor average, PhotoHeader source, PhotoPage? page = null) =>
-            (Bytes, Output, Quality, Width, Height, AverageColor, Source, Page) = (bytes, output, quality, width, height, average, source, page);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, Look look, PhotoHeader source, PhotoPage? page = null) =>
+            (Bytes, Output, Quality, Width, Height, AverageColor, Fingerprint, Source, Page) = (bytes, output, quality, width, height, look.Colour, look.Fingerprint(), source, page);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
@@ -67,6 +67,9 @@ public abstract class PhotoResult
         /// The average colour, to fill the place of the photo while it loads. Transparent pixels count as far as they are seen; when there is nothing to see it is white.
         /// </summary>
         public PhotoColor AverageColor { get; }
+
+        /// <summary>By which to find the same photo again among others, or null when the picture is all of one colour.</summary>
+        public PhotoFingerprint? Fingerprint { get; }
 
         /// <summary>What came in.</summary>
         public PhotoHeader Source { get; }
