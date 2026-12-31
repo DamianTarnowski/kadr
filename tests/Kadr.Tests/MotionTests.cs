@@ -190,6 +190,19 @@ public sealed class MotionTests
     }
 
     [Fact]
+    public void It_looks_like_its_first_frame()
+    {
+        var file = Gif(5, 40, 30, 6);
+        foreach (var output in new[] { PhotoOutput.WebP, PhotoOutput.WebPLossless, PhotoOutput.Auto })
+        {
+            var (moving, still) = (Done(file, Exact with { Output = output }), Done(file, new() { Output = output }));
+            Assert.True(moving.Frames > 1);
+            Assert.NotNull(moving.Fingerprint);
+            Assert.Equal((still.AverageColor, still.Fingerprint), (moving.AverageColor, moving.Fingerprint));
+        }
+    }
+
+    [Fact]
     public void Still_and_moving_results_are_made_together()
     {
         var file = Scene(100, 80, 5);

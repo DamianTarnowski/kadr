@@ -48,8 +48,8 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoColor average, PhotoHeader source, PhotoPage? page = null, int frames = 1) =>
-            (Bytes, Output, Quality, Width, Height, AverageColor, Source, Page, Frames) = (bytes, output, quality, width, height, average, source, page, frames);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, Look look, PhotoHeader source, PhotoPage? page = null, int frames = 1) =>
+            (Bytes, Output, Quality, Width, Height, AverageColor, Fingerprint, Source, Page, Frames) = (bytes, output, quality, width, height, look.Colour, look.Fingerprint(), source, page, frames);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
@@ -70,6 +70,9 @@ public abstract class PhotoResult
         /// The average colour, to fill the place of the photo while it loads. Transparent pixels count as far as they are seen; when there is nothing to see it is white.
         /// </summary>
         public PhotoColor AverageColor { get; }
+
+        /// <summary>By which to find the same photo again among others, or null when the picture is all of one colour.</summary>
+        public PhotoFingerprint? Fingerprint { get; }
 
         /// <summary>
         /// How many frames the file has: 1 for a picture, more for the animation that <see cref="PhotoRequest.KeepAnimation"/> asks for. There may be fewer than in the original, because

@@ -5,6 +5,7 @@
 - `PhotoRequest.KeepEncoded`: when nothing about the picture has to change, it stays as it is compressed and loses nothing. Only the metadata goes, also the place where the photo was taken.
 - `PhotoPixels`: a picture that the program already has in memory, such as a page drawn by a PDF library, as RGBA, BGRA, BGRX, RGB, BGR or grey. `PhotoFormat.Pixels` stands for it in `PhotoResult.Done.Source`; it is not a format of files.
 - `PhotoResult.Done.AverageColor`: a colour to fill the place of the photo while it loads. `PhotoColor` turns into text as CSS writes it.
+- `PhotoResult.Done.Fingerprint`: 64 bits by which a photo is known again when it comes a second time in another size, quality or format. Null for a picture without anything on it. [What it can and cannot do](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md#knowing-a-photo-again).
 - `PhotoResult.Rejected.Source`: format and size of a photo that was refused, when they were known.
 - `PhotoInfo.IsTurned`: whether the picture is stored another way up.
 - `Photo.ProcessMany` decodes a photo only once for a thumbnail and a `Document` together, unless it is a JPEG.

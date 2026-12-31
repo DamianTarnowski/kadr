@@ -75,7 +75,7 @@ internal static class Motion
                     }, Vp8Writer.Step, request);
                 }
             }
-            return Engine.Result(file, quality, print.Average, print.Order with { Request = request with { Output = output } }, header, null, (lossy ?? exact)!.Frames);
+            return Engine.Result(file, quality, print.Look, print.Order with { Request = request with { Output = output } }, header, null, (lossy ?? exact)!.Frames);
         }
     }
 
@@ -127,8 +127,8 @@ internal static class Motion
         public WebPMotion? Lossy { get; private set; }
         public WebPMotion? Exact { get; private set; }
 
-        /// <summary>The average colour of the first frame.</summary>
-        public PhotoColor Average { get; private set; }
+        /// <summary>What the first frame looks like. There is none until it has been added.</summary>
+        public Look Look { get; private set; } = null!;
 
         public void Begin(Pixels first, bool solid, int? quality, CancellationToken ct)
         {
@@ -144,7 +144,7 @@ internal static class Motion
             var small = Small(picture, _placed!, solid, ct);
             colour?.Apply(small, ct);
             small = Engine.Dress(Turn.Upright(small, _orientation), Order, _overlay);
-            if ((Lossy ?? Exact) is { Frames: 0 }) Average = Mean.Of(small);
+            if ((Lossy ?? Exact) is { Frames: 0 }) Look = Look.At(small);
             if (Order.Request.Output == PhotoOutput.Auto && Exact is { Frames: 0 } && !Engine.Flat(small)) Exact = null;
             Lossy?.Add(small, milliseconds, ct);
             Exact?.Add(small, milliseconds, ct);

@@ -56,6 +56,9 @@ var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {p
 // An animated GIF as a small animated WebP. Without KeepAnimation the result is its first frame.
 new PhotoRequest { Width = 480, KeepAnimation = true }
 
+// The same photo again, even if a messenger made it smaller. Store photo.Fingerprint.Bits.
+var again = photo.Fingerprint?.DistanceTo(stored) <= 10;
+
 // What the file says, without decoding it: format, size as people see it, pages, transparency, frames, when and where the photo was taken.
 PhotoInfo? info = Photo.Inspect(bytes);
 

@@ -86,6 +86,33 @@ Counting characters in the order they are read, 95.2% become 97.3% at 2000 px, b
 
 An 8000×8000 JPEG of 30 MB takes a third of the time that saving it anew does.
 
+## Knowing a photo again
+
+`Fingerprint` holds for each of the 64 slowest waves of light in the picture whether it is above or below the middle one. It is taken from the result, so it costs next to nothing beside the decoder. Measured on 1,456 photos of COCO and BSDS, 1,059,240 pairs:
+
+| distance | different photos taken for the same |
+|---|---|
+| up to 10 | 0 |
+| up to 12 | 3 |
+
+| what happened to the photo | farthest | over 10 |
+|---|---|---|
+| 320 px, JPEG quality 30 | 4 | 0 |
+| 320 px, JPEG quality 10 | 6 | 0 |
+| 120 px | 10 | 0 |
+| WebP quality 50 | 6 | 0 |
+| grey | 6 | 0 |
+| darker | 4 | 0 |
+| lighter by 20% | | 0.8% |
+| 2% cut off each side | | 0.8% |
+| 5% cut off each side | | 46.5% |
+| a large watermark | | 58% |
+| a white frame of 5% | | 88% |
+
+So it finds the same photo after resizing and compression, not after cropping, framing or turning.
+
+Documents look alike: white paper with grey lines. Among 98 receipts no two were closer than 9, but one or two pairs were at 9 or 10. For documents a small distance is a reason to look, not proof.
+
 ## Finding the subject
 
 `PhotoFit.Smart` cuts off what matters least. The whole photo is first resized so that it covers the size asked for, and a copy of about 7,000 pixels goes through a convolutional network of 13,000 numbers that gives every place a weight. The part that holds the most of it stays, with some preference for the middle. On an Apple M2 a square of 400 px from a photo 3840 px wide takes 44 ms instead of 40.
