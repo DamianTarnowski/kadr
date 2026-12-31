@@ -62,14 +62,14 @@ How it became faster: a look at some of the rows tells whether prediction is wor
 
 Pages with photos in them. Letters and drawn areas repeat, and prediction spoils that; a photo needs prediction. One way for the whole picture is therefore wrong for a part of it. Now each block of 16×16 pixels goes its own way: where its pixels are cheaper as they are, it is "predicted" to be black, which leaves them unchanged, and they can be copied from other such blocks. In a page of 1600×900 with one small photo, the photo alone took 52 KB and the page without it 23, but both together 105 when nothing was predicted and 108 when all was. Now they take 78.
 
-Eleven drawn pages of 1 to 2 megapixels with one to six Kodak photos each: an article, cards with soft shadows, tables, a chat, a photo viewer, and a page with transparency. The rules were chosen on eleven other pages with other photos. Total KB / processor time on the old Xeon, every library warmed up with 60 files first, every file of ours checked to be exact:
+Eleven drawn pages of 1 to 2 megapixels with one to six Kodak photos each: an article, cards with soft shadows, tables, a chat, a photo viewer, and a page with transparency. The rules were chosen on eleven other pages with other photos. Total KB / processor time on the old Xeon, all in one run on one core, every library warmed up with 60 files or more first, every file of ours checked to be exact:
 
 | | Eleven pages | Screenshot of 1920×1080 with a photo |
 |---|---|---|
-| Kadr | 4,243 / 2,080 ms | 206 / 451 ms |
-| Kadr, 0.1.0-preview.6 | 4,512 / 3,519 ms | 278 / 1,033 ms |
-| ImageSharp | 4,277 / 14,383 ms | 256 / 1,708 ms |
-| Skia, effort 100 | 5,069 / 1,335 ms | 331 / 144 ms |
+| Kadr | 4,243 / 1,761 ms | 206 / 284 ms |
+| Kadr, 0.1.0-preview.6 | 4,512 / 2,897 ms | 278 / 647 ms |
+| ImageSharp | 4,277 / 15,869 ms | 256 / 2,007 ms |
+| Skia, effort 100 | 5,069 / 1,498 ms | 331 / 174 ms |
 | libwebp, method 4, quality 75 | 4,276 | 256 |
 
 A look at some of the rows tells whether the parts of a picture differ enough for this. Photos alone, screens alone and pictures of up to 256 colours are written as before.
