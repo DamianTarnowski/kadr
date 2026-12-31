@@ -232,31 +232,33 @@ Milliseconds on one thread, best of at least twelve runs, so after .NET has comp
 |---|---|---|---|
 | JPEG 12 Mpx, read | 67 / 78 / 97 | 144 / 261 / 195 | 49 / 95 / 39 |
 | Progressive JPEG, 8 photos of 0.4 Mpx, read | 34 / 38 / 34 | 72 / 121 / 113 | 25 / 38 / 20 |
-| PNG 12 Mpx, read | 148 / 248 / 164 | 335 / 538 / 276 | 187 / 243 / 163 |
-| PNG, 8 photos of 0.4 Mpx, read | 41 / 51 / 37 | 86 / 116 / 74 | 44 / 51 / 36 |
+| PNG 12 Mpx, read | 236 / 438 / 245 | 238 / 515 / 275 | 112 / 242 / 163 |
+| PNG, 8 photos of 0.4 Mpx, read | 40 / 61 / 55 | 63 / 116 / 76 | 26 / 51 / 36 |
 | WebP 12 Mpx, read | 177 / 276 / 174 | 375 / 628 / 421 | 157 / 323 / 125 |
-| Lossless WebP, 4 photos of 0.4 Mpx, read | 29 / 46 / 25 | 58 / 130 / 48 | 36 / 51 / 31 |
-| PNG 0.4 Mpx, write | 25 / 108 / 47 | 170 / 194 / 82 | 20 / 81 / 35 |
+| Lossless WebP, 4 photos of 0.4 Mpx, read | 28 / 56 / 29 | 46 / 160 / 48 | 27 / 48 / 30 |
+| PNG 0.4 Mpx, write | 19 / 168 / 64 | 36 / 203 / 85 | 13 / 81 / 35 |
 | JPEG 0.4 Mpx, write | 5 / 3 / 6 | 11 / 11 / 12 | 4 / 6 / 3 |
 | JPEG 12 Mpx to WebP 480 px | 54 / 153 / – | 163 / 491 / – | 43 / 276 / – |
 | JPEG 12 Mpx to WebP 1920 px | 313 / 879 / – | 647 / 2470 / – | 255 / 1759 / – |
 | JPEG 12 Mpx to JPEG 1920 px | 112 / 141 / – | 289 / 523 / – | 106 / 235 / – |
 | CMYK JPEG 12 Mpx with a print profile, read to sRGB | | 2189 / – / 2574 | 521 / – / 766 |
 
-The PNG written by all three: 738 / 768 / 762 KB on Windows. For CMYK our time includes writing a PNG, which Skia did not do. ImageSharp ignores the profile there.
+The rows for PNG and lossless WebP are newer than the others, all three libraries in one run each. The i7 was busier then, so compare it only within a row. The PNG written by all three: 752 / 768 / 762 KB. For CMYK our time includes writing a PNG, which Skia did not do. ImageSharp ignores the profile there.
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
-The table is from before the following changes, which have so far been measured only on the i7 with AVX2 switched off, old and new in turns:
+What 0.1.0-preview.6 changed, old and new in turns, on the i7 with AVX2 switched off:
 
-| ms, before and after | Before | After |
-|---|---|---|
-| PNG 12 Mpx, read | 168 | 141 |
-| PNG, 8 photos of 0.4 Mpx, read | 44 | 32 |
-| PNG with 16 bits, read | 95 | 24 |
-| Lossless WebP, 4 photos of 0.4 Mpx, read | 25 | 18 |
-| PNG 0.4 Mpx, write | 26 | 14 |
-| PNG, 24 photos of 0.4 Mpx, write | 651 | 438 |
+| ms, before / after | i7 | Xeon | M2 |
+|---|---|---|---|
+| PNG 12 Mpx, read | 168 / 141 | 317 / 267 | 186 / 111 |
+| PNG, 8 photos of 0.4 Mpx, read | 44 / 32 | 86 / 62 | 45 / 26 |
+| PNG with 16 bits, read | 95 / 24 | 210 / 62 | 85 / 23 |
+| Lossless WebP, 4 photos of 0.4 Mpx, read | 25 / 18 | 59 / 45 | 35 / 27 |
+| PNG 0.4 Mpx, write | 26 / 14 | 103 / 33 | 20 / 13 |
+| PNG, 24 photos of 0.4 Mpx, write | 651 / 438 | 2955 / 991 | 484 / 399 |
+| PNG with soft transparency, write | not measured | 718 / 220 | 113 / 94 |
+| PNG of a screenshot, write | not measured | 39 / 34 | 11 / 13 |
 
 - PNG is now unpacked by our own code, which takes two bytes from one look into its table, and the filters work on whole vectors. Most of the time was in the unpacking, not in the filters.
 - The filter of each row is chosen by how many bits the differences have, not by their sum. By itself that makes a photo 0.3% smaller and one with soft transparency 6%.
@@ -265,7 +267,7 @@ The table is from before the following changes, which have so far been measured 
 - A level of zlib below 6 was measured and left out: level 2 is 1.8 times as fast, but the photos come out 3% larger and a screenshot by half.
 - Millions of empty blocks in a PNG of 30 MB take 0.1 to 2.7 s, about what the zlib of .NET takes for them.
 
-Where there is work left: on ARM Skia reads everything in an eighth to a fifth less time, and on an old processor it reads and writes PNG and reads lossless WebP faster.
+Where there is work left: on ARM Skia reads JPEG and lossy WebP in a fifth less time and writes JPEG faster, and a screenshot is written as a PNG a fifth slower there than before.
 
 The start is a weak side of plain C#: .NET compiles the code while the first photos are made. The hot loops are therefore marked to be compiled for good at once. Processor time for the first 18 photos of 0.4 Mpx turned into JPEG thumbnails, on the old Xeon: 2.3 s in 0.1.0-preview.1, 0.64 s now, and 0.19 s for each further 18. A NativeAOT program has no such start.
 
