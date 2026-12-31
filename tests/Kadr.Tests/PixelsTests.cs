@@ -139,13 +139,22 @@ public sealed class PixelsTests
     public void The_pixels_are_copied_once_and_only_when_they_are_needed()
     {
         var pixels = new PhotoPixels(new byte[1024 * 1024 * 4], 1024, 1024, PhotoPixelFormat.Rgba);
-        Photo.Process(pixels, new() { Width = 32 });
+        var request = new PhotoRequest { Width = 32 };
+        Photo.Process(pixels, request);
+        Photo.ProcessMany(pixels, []);
+
+        // Keep the test runner and assertions outside the allocation measurements.
         var before = GC.GetAllocatedBytesForCurrentThread();
-        Assert.Empty(Photo.ProcessMany(pixels, []));
-        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 10_000);
+        var empty = Photo.ProcessMany(pixels, []);
+        var emptyBytes = GC.GetAllocatedBytesForCurrentThread() - before;
         before = GC.GetAllocatedBytesForCurrentThread();
-        Done(Photo.Process(pixels, new() { Width = 32 }));
-        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1024 * 1024 * 6);
+        var thumbnail = Photo.Process(pixels, request);
+        var thumbnailBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Empty(empty);
+        Assert.InRange(emptyBytes, 0, 10_000);
+        Assert.Equal(32, Done(thumbnail).Width);
+        Assert.InRange(thumbnailBytes, 0, 1024 * 1024 * 6);
     }
 
     [Fact]

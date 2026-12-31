@@ -152,6 +152,17 @@ public sealed class KeepTests
         Assert.Equal(Done(Photo.Process(Convert.FromBase64String(png), request)).Bytes, Done(Photo.Process(Convert.FromBase64String(png), request with { KeepEncoded = true })).Bytes);
     }
 
+    // A nonzero 16-bit alpha must survive even when its 8-bit approximation is zero.
+    [Theory]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAQAAAAOu2tCAAAAEUlEQVR4nGNg/MLA2M7+/z8AC/ADgyAF7mcAAAAASUVORK5CYII=")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAYAAACksqPJAAAAGUlEQVR4nGNg/ML84v9/hoZ2dgYeBq7//wE9iAcBbYjcTwAAAABJRU5ErkJggg==")]
+    public void Faint_opacity_is_not_full_transparency(string png)
+    {
+        var input = Convert.FromBase64String(png);
+        var saved = Done(Photo.Process(input, new() { Output = PhotoOutput.Png, KeepEncoded = true }));
+        Assert.Equal(input, saved.Bytes);
+    }
+
     // The transparent pixel is already black. Re-encoding would discard the
     // low bits of the neighbouring opaque pixel for no reason.
     [Theory]

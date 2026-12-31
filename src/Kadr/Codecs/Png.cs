@@ -98,7 +98,7 @@ internal static class Png
                 if (!Unfilter(row[0], row.AsSpan(1), above.AsSpan(1), Math.Max(1, h.BitsPerPixel / 8))) return null;
                 var target = result.AsSpan(line * h.Width * 4, h.Width * 4);
                 if (!Expand(h, row.AsSpan(1), lookup, transparency, target[(x * 4)..], width, stepX * 4)) return null;
-                if (h.Depth == 16 && !hidden) hidden = Hides(row.AsSpan(1), h.BitsPerPixel / 8, h.Colour is 0 or 4 ? 2 : 6, target[(x * 4)..], width, stepX * 4);
+                if (h.Depth == 16 && !hidden && (h.Colour is 4 or 6 || !transparency.IsEmpty)) hidden = Hides(row.AsSpan(1), h.BitsPerPixel / 8, h.Colour is 0 or 4 ? 2 : 6, target[(x * 4)..], width, stepX * 4);
                 if (fine.Length > 0)
                 {
                     Fine(row.AsSpan(1), h.BitsPerPixel / 16, fine);
@@ -333,7 +333,13 @@ internal static class Png
     private static bool Hides(ReadOnlySpan<byte> row, int size, int colour, ReadOnlySpan<byte> target, int width, int step)
     {
         for (var i = 0; i < width; i++)
-            if (target[i * step + 3] == 0 && row.Slice(i * size, colour).ContainsAnyExcept((byte)0)) return true;
+        {
+            if (target[i * step + 3] != 0) continue;
+            var pixel = row.Slice(i * size, size);
+            // An opacity of up to 128 of 65,535 is none in 8 bits, but soft edges are made of it and their colour is seen.
+            if (size > colour && pixel[^2..].ContainsAnyExcept((byte)0)) continue;
+            if (pixel[..colour].ContainsAnyExcept((byte)0)) return true;
+        }
         return false;
     }
 
