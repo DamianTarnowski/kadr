@@ -10,6 +10,7 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 | JPEG, read (baseline, progressive, CMYK, YCCK, restart markers, 1/2, 1/4 and 1/8 size) | ours |
 | GIF (first frame) and BMP, read | ours |
 | Colours: ICC with primaries and curves, `cICP`, `gAMA`, `cHRM` | ours |
+| Colours: HDR (PQ and HLG, in `nclx`, `cICP` and ICC profiles with `cicp`) to sRGB | ours |
 | Colours: ICC with tables, mostly print profiles (`mft1`, `mft2`, `mAB`; three channels and four inks) | ours |
 | JPEG, write (4:2:0, from quality 90 up and for documents 4:4:4, fitted Huffman tables, coefficients chosen by their cost) | ours |
 | WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
@@ -199,7 +200,33 @@ About 40% is reading numbers with changing probabilities, one after another. Lea
 
 **Broken files:** 423,000 on .NET 10 and 11 gave no exception. The size in the container has to be that in the AV1 data. The parts of a grid may share their data, but not without limit: a file of 46 KB with 15,000 times the same noise would have taken half a minute, and is refused now.
 
-**Not there, and refused as `NotSupported`:** a picture in several layers, a picture that needs other frames of a video, protected pictures, HEVC in the same container, and colours stored as ICtCp or in other ways that are not used for photos. HDR colours come out flat, as with PNG. A crop to a part of a pixel is rounded.
+**Not there, and refused as `NotSupported`:** a picture in several layers, a picture that needs other frames of a video, protected pictures, HEVC in the same container, and colours stored as ICtCp or in other ways that are not used for photos. A crop to a part of a pixel is rounded.
+
+## HDR
+
+PQ and HLG are turned into light by the formulas of BT.2100, HLG for a screen of 1000 nits. The white of paper, 203 nits (BT.2408), becomes 229 of 255, and everything up to about 90 nits stays exactly as bright as it was. What is above goes along the curve of BT.2390 up to the peak of the photo. The peak is its brightest pixel (`clli`, `cLLI`), else that of the screen on which it was made (`mdcv`, `mDCV`), else 1000 nits, and never more than 4000, because room for a few sparks would make all the rest darker.
+
+Red, green and blue are made darker by the same factor, so the hue stays. A colour outside sRGB moves towards grey of the same brightness; that begins a little before the edge, so that two such colours stay different. Making each channel darker alone was tried: skies and faces turned white. So was measuring the brightest channel before the change of primaries: orange became pink.
+
+**Exactness.** Against the same formulas in double precision, on random colours in two sets of primaries: less than 1.1 levels off. Grey stays grey to the last bit. The result is the same on every processor. The colours are converted before 10, 12 or 16 bits become 8: a grey ramp then has every level. From 8 bits a ramp in PQ reaches 148 of 256, which is seen as bands.
+
+**By eye and against ffmpeg,** on four frames of the film Cosmos Laundromat that Netflix gave to the AVIF test files, both in HDR and as graded by hand for ordinary screens. Read as sRGB they were grey and flat; now they have the colours and the contrast of the graded ones. Mean difference in levels:
+
+| Frame | From ours to ffmpeg, `mobius` | To the graded one: read as sRGB | ours | `mobius` | `hable` |
+|---|---|---|---|---|---|
+| 01000 | 2.2 | 23.6 | 19.1 | 17.3 | 7.1 |
+| 01650 | 4.4 | 20.7 | 19.6 | 15.9 | 5.9 |
+| 07296 | 1.6 | 29.1 | 11.9 | 11.5 | 7.9 |
+| 12920 | 6.5 | 38.0 | 17.5 | 13.9 | 10.0 |
+
+Ours are brighter than the graded ones. `hable` is closer to them because it darkens the whole picture, white paper too, which would be wrong for most photos. These files do not say how bright they are and reach 3000 to 10,000 nits, so the brightest places, such as the light around the bush in 01650, become one flat colour.
+
+**Speed**, in milliseconds on one thread of a laptop, the same file marked as sRGB / PQ / HLG:
+
+| | read | to a WebP of 1000 px |
+|---|---|---|
+| 10.5 Mpx, 1.2 MB, full of detail | 399 / 492 / 491 | 442 / 510 / 537 |
+| 12 Mpx, 0.25 MB, blurred | 236 / 332 / 350 | 312 / 403 / 409 |
 
 ## Lossy WebP files we write
 
@@ -309,5 +336,6 @@ Tried and left out:
 
 - Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
 - A photo in Display P3, whose numbers grow with light as in sRGB, is converted after the resize, on far fewer pixels. That differs from converting first by 1.4 levels of 255 on average between neighbouring pixels of strong contrast, and neither way is always the closer one to a mix of real light. Profiles with another scale are converted first.
-- HDR pictures (PQ or HLG) are read as if they were sRGB, as in Skia, and look flat. So is every photo whose colour description is damaged or of a kind we do not know.
+- A photo whose colour description is damaged or of a kind we do not know is read as if it were sRGB.
+- HDR: how bright the photo really is could be measured when the file does not say. The light level that is written only inside the AV1 data, and the map in an Ultra HDR JPEG, are not read.
 - HEIC stays out for as long as its codec, HEVC, needs a patent licence.
