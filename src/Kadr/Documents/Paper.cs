@@ -219,9 +219,10 @@ internal static class Paper
             }
             if (_whole is null)
             {
-                var whole = Engine.Decode(data, Header, _limits, out _missing, _ct);
+                var colour = _colour;
+                var whole = Engine.Decode(data, Header, _limits, ref colour, out _missing, _ct);
                 if (whole is null || whole.Width != Header.Width || whole.Height != Header.Height) return null;
-                _colour?.Apply(whole, _ct);
+                colour?.Apply(whole, _ct);
                 _whole = whole;
             }
             picture = Resizer.Resize(_whole, part, Header.Width, Header.Height, width, height, _ct, new(0, 0, Header.Width, Header.Height));

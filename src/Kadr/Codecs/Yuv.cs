@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -12,9 +13,12 @@ internal sealed record Yuv(ushort[][] Planes, int[] Strides, int Width, int Heig
 {
     private const int Bits = 20;
 
-    /// <summary>A part of the picture in red, green and blue of 8 bits. Colours that were stored for several pixels go over into each other.</summary>
+    /// <summary>
+    /// A part of the picture in red, green and blue of 8 bits. Colours that were stored for several pixels go over into each other. HDR colours are turned into
+    /// sRGB before their finer steps are given up.
+    /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public Pixels? ToRgba(int left, int top, int width, int height, ref string? missing, CancellationToken ct)
+    public Pixels? ToRgba(int left, int top, int width, int height, HighRange? bright, ref string? missing, CancellationToken ct)
     {
         Span<int> weights = stackalloc int[12];
         if (!Mono && Matrix == 0 && (SubX | SubY) != 0) return null;
@@ -27,6 +31,12 @@ internal sealed record Yuv(ushort[][] Planes, int[] Strides, int Width, int Heig
         var line = new byte[Width * 4 + 32];
         var room = Width + 32;
         var (mixed, u, v) = (new ushort[room], new ushort[room], new ushort[room]);
+        var (red, green, blue) = bright is null ? ([], [], []) : (new ushort[Width], new ushort[Width], new ushort[Width]);
+        if (bright is not null)
+        {
+            Refine(weights);
+            rgba.AsSpan().Fill(255);
+        }
         for (var y = 0; y < height; y++)
         {
             if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
@@ -35,6 +45,13 @@ internal sealed record Yuv(ushort[][] Planes, int[] Strides, int Width, int Heig
             {
                 Spread(1, top + y, mixed, u);
                 Spread(2, top + y, mixed, v);
+            }
+            if (bright is not null)
+            {
+                // Without colours their numbers are zero, and so are their weights.
+                Fine(light, u, v, weights, red, green, blue);
+                bright.Convert(red.AsSpan(left, width), green.AsSpan(left, width), blue.AsSpan(left, width), rgba.AsSpan(y * width * 4, width * 4));
+                continue;
             }
             if (Mono) Grey(light, weights, line);
             else Mix(light, u, v, weights, line);
@@ -127,6 +144,22 @@ internal sealed record Yuv(ushort[][] Planes, int[] Strides, int Width, int Heig
     }
 
     /// <summary>
+    /// The same weights for numbers up to <see cref="HighRange.Most"/>, which are 16 times as large. What is added follows from the weights as they are after
+    /// rounding, so that a picture without colour gives three equal numbers.
+    /// </summary>
+    private void Refine(Span<int> weights)
+    {
+        var (black, middle) = (Full ? 0 : 16 << Depth - 8, 16 << Depth - 1);
+        if (!Mono && Matrix == 0) weights[4] = weights[2] * 16;
+        if (Mono) for (var i = 4; i < 12; i++) weights[i] = weights[i - 4];
+        for (var i = 0; i < 12; i += 4)
+        {
+            var colours = weights[i + 1] + weights[i + 2];
+            weights[i + 3] = (1 << Bits - 5) - weights[i] * black - (!Mono && Matrix == 0 ? colours * 16 * black : colours * middle);
+        }
+    }
+
+    /// <summary>
     /// One row of a colour for every pixel of the picture, 16 times as large. Each pixel takes three quarters from the nearest stored one and one quarter from
     /// the next, in both directions, as with JPEG.
     /// </summary>
@@ -169,6 +202,30 @@ internal sealed record Yuv(ushort[][] Planes, int[] Strides, int Width, int Heig
         }
     }
 
+    /// <summary>A row in fine steps.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static void Fine(ReadOnlySpan<ushort> light, ReadOnlySpan<ushort> u, ReadOnlySpan<ushort> v, ReadOnlySpan<int> weights, Span<ushort> red, Span<ushort> green, Span<ushort> blue)
+    {
+        var x = 0;
+        var most = Vector128.Create((short)HighRange.Most);
+        for (; x <= light.Length - 8; x += 8)
+        {
+            var (y0, y1) = Vector128.Widen(Vector128.Create<ushort>(light[x..]).AsInt16());
+            var (u0, u1) = Vector128.Widen(Vector128.Create<ushort>(u[x..]));
+            var (v0, v1) = Vector128.Widen(Vector128.Create<ushort>(v[x..]));
+            var r = Channel(weights, y0, y1, u0.AsInt32(), u1.AsInt32(), v0.AsInt32(), v1.AsInt32(), Bits - 4);
+            var g = Channel(weights[4..], y0, y1, u0.AsInt32(), u1.AsInt32(), v0.AsInt32(), v1.AsInt32(), Bits - 4);
+            var b = Channel(weights[8..], y0, y1, u0.AsInt32(), u1.AsInt32(), v0.AsInt32(), v1.AsInt32(), Bits - 4);
+            Vector128.Min(Vector128.Max(r, default), most).AsUInt16().CopyTo(red[x..]);
+            Vector128.Min(Vector128.Max(g, default), most).AsUInt16().CopyTo(green[x..]);
+            Vector128.Min(Vector128.Max(b, default), most).AsUInt16().CopyTo(blue[x..]);
+        }
+        for (; x < light.Length; x++) (red[x], green[x], blue[x]) = (One(light, u, v, weights, x), One(light, u, v, weights[4..], x), One(light, u, v, weights[8..], x));
+
+        static ushort One(ReadOnlySpan<ushort> light, ReadOnlySpan<ushort> u, ReadOnlySpan<ushort> v, ReadOnlySpan<int> weights, int x) =>
+            (ushort)Math.Clamp(light[x] * weights[0] + u[x] * weights[1] + v[x] * weights[2] + weights[3] >> Bits - 4, 0, HighRange.Most);
+    }
+
     [MethodImpl(Lanes.Hot)]
     private static void Mix(ReadOnlySpan<ushort> light, ReadOnlySpan<ushort> u, ReadOnlySpan<ushort> v, ReadOnlySpan<int> weights, Span<byte> to)
     {
@@ -196,9 +253,9 @@ internal sealed record Yuv(ushort[][] Planes, int[] Strides, int Width, int Heig
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Vector128<short> Channel(ReadOnlySpan<int> weights, Vector128<int> y0, Vector128<int> y1, Vector128<int> u0, Vector128<int> u1, Vector128<int> v0, Vector128<int> v1)
+    private static Vector128<short> Channel(ReadOnlySpan<int> weights, Vector128<int> y0, Vector128<int> y1, Vector128<int> u0, Vector128<int> u1, Vector128<int> v0, Vector128<int> v1, [ConstantExpected] int bits = Bits)
     {
         var (light, u, v, one) = (Vector128.Create(weights[0]), Vector128.Create(weights[1]), Vector128.Create(weights[2]), Vector128.Create(weights[3]));
-        return Lanes.Pack(y0 * light + u0 * u + v0 * v + one >> Bits, y1 * light + u1 * u + v1 * v + one >> Bits);
+        return Lanes.Pack(y0 * light + u0 * u + v0 * v + one >> bits, y1 * light + u1 * u + v1 * v + one >> bits);
     }
 }

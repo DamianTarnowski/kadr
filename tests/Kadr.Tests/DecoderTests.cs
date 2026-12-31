@@ -54,7 +54,7 @@ public sealed class DecoderTests
         Assert.NotNull(Colour.Of(With(gamma), PhotoFormat.Png));
         Assert.Null(Colour.Of(With(Chunk("sRGB", [0]), gamma), PhotoFormat.Png)); // sRGB beats bare gamma
         Assert.Null(Colour.Of(With(Chunk("gAMA", [0, 0, 0xB1, 0x8F])), PhotoFormat.Png)); // 1/2.2, the old way to say sRGB
-        Assert.Same(Colour.Unknown, Colour.Of(With(Chunk("cICP", [9, 16, 0, 1])), PhotoFormat.Png)); // HDR
+        Assert.IsType<HighRange>(Colour.Of(With(Chunk("cICP", [9, 16, 0, 1])), PhotoFormat.Png));
         Assert.Same(Colour.Unknown, Colour.Of(With(Chunk("iCCP", "name\0\0garbage"u8.ToArray())), PhotoFormat.Png));
         Assert.Null(Colour.Of([.. file, .. p3], PhotoFormat.Png)); // after the picture it means nothing
 
@@ -277,7 +277,7 @@ public sealed class DecoderTests
         {
             PhotoFormat.Gif => [Samples.Gif(200, 150)],
             PhotoFormat.WebP => [Samples.WebP(60, 40, 255, 80), Samples.WebP(60, 40, 90, 30), Samples.WebP(60, 40, 90, null)],
-            PhotoFormat.Avif => [.. AvifTests.Samples],
+            PhotoFormat.Avif => [.. AvifTests.Samples, .. HighRangeTests.Photos().Where(file => PhotoHeader.DetectFormat(file) == PhotoFormat.Avif)],
             _ => [Samples.File(format, 40, 30)],
         };
         if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Path.Combine(corpus, format.ToString().ToLowerInvariant()) is var folder && Directory.Exists(folder))
@@ -295,7 +295,7 @@ public sealed class DecoderTests
                 PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
                 PhotoFormat.WebP => WebP.Decode(part, 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),
-                PhotoFormat.Avif => Avif.Decode(part, 400_000, out _),
+                PhotoFormat.Avif => Avif.Decode(part, 400_000, out _, default, Colour.Of(part, format) as HighRange),
                 _ => Bmp.Decode(part, 400_000),
             };
             if (picture is not null) read++;

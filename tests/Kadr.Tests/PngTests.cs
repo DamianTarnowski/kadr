@@ -28,14 +28,15 @@ public sealed class PngTests
     public void Broken_files_give_null_and_never_throw()
     {
         using var bitmap = Samples.Quarters(40, 30, alpha: 120);
-        var file = Samples.Encode(bitmap, SKEncodedImageFormat.Png);
+        byte[][] files = [Samples.Encode(bitmap, SKEncodedImageFormat.Png), .. HighRangeTests.Photos().Where(file => PhotoHeader.DetectFormat(file) == PhotoFormat.Png)];
         var random = new Random(11);
         for (var round = 0; round < 20_000; round++)
         {
-            var broken = (byte[])file.Clone();
+            var broken = (byte[])files[round / 2 % files.Length].Clone();
             for (var i = random.Next(1, 6); i > 0; i--) broken[random.Next(broken.Length)] = (byte)random.Next(256);
             if (round % 2 == 0) FixChecksums(broken); // otherwise the checksum would stop nearly everything at the door
-            _ = Png.Decode(broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length), 100_000);
+            var part = broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length);
+            _ = Png.Decode(part, 100_000, default, Colour.Of(part, PhotoFormat.Png) as HighRange);
         }
     }
 
