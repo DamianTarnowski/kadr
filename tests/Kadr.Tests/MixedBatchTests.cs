@@ -14,18 +14,35 @@ public sealed class MixedBatchTests
         var ct = TestContext.Current.CancellationToken;
         var logo = new PhotoOverlay(Samples.File(PhotoFormat.Png));
         PhotoRequest marked = new() { Output = PhotoOutput.Png, Overlay = logo }, small = new() { Width = 12, Height = 12, Output = PhotoOutput.Png }, whole = Scan with { Document = new() { Straighten = false } };
-        foreach (var file in AvifTests.Samples.Append(Samples.File(PhotoFormat.Png)).Append(Samples.File(PhotoFormat.Bmp)).Append(Samples.Gif(40, 30)).Append(Samples.WebP(60, 40, 90, 75)).Append(Samples.WebP(60, 40, 90, null)))
+        PhotoRequest kept = new() { Output = PhotoOutput.Auto, KeepEncoded = true }, moving = new() { Width = 20, KeepAnimation = true }, next = new() { Width = 30, PageIndex = 1 };
+        var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
+        // No JPEG: the size at which it is decoded depends on the largest result, so its small ones differ by a level here and there.
+        byte[][] files = [.. AvifTests.Samples, .. HighRangeTests.Photos(), .. TiffTests.Samples, Samples.File(PhotoFormat.Png), Samples.File(PhotoFormat.Bmp), Samples.Gif(40, 30),
+            Samples.WebP(60, 40, 90, 75), Samples.WebP(60, 40, 90, null), MotionTests.Gif(3, 40, 30, 5), MotionTests.WebPOf(4, 40, 30, 4)];
+        var (moved, turnedOver) = (0, 0);
+        foreach (var file in files)
             // The last ordinary result is once small, so that the photo is kept for the scans, and once has all its pixels.
-            foreach (var requests in new PhotoRequest[][] { [Scan, marked, whole, small], [small, marked, Scan] })
+            foreach (var requests in new PhotoRequest[][] { [Scan, marked, whole, small], [small, marked, Scan], [moving, Scan, next, kept, Scan with { PageIndex = 1 }, small] })
             {
-                var together = Photo.ProcessMany(file, requests, cancellationToken: ct);
+                var together = Photo.ProcessMany(file, requests, limits, ct);
                 for (var i = 0; i < requests.Length; i++)
                 {
-                    var (alone, got) = (Done(Photo.Process(file, requests[i], cancellationToken: ct)), Done(together[i]));
-                    Assert.Equal(alone.Page, got.Page);
-                    Assert.Equal(alone.Bytes, got.Bytes);
+                    var alone = Photo.Process(file, requests[i], limits, ct);
+                    if (alone is PhotoResult.Rejected no)
+                    {
+                        Assert.Equal((PhotoRejection.NoSuchPage, 1), (no.Reason, requests[i].PageIndex)); // all else can be read
+                        Assert.Equal(no.Message, Rejected(together[i]).Message);
+                        continue;
+                    }
+                    var (one, got) = (Done(alone), Done(together[i]));
+                    Assert.Equal((one.Page, one.Source, one.AverageColor, one.Frames), (got.Page, got.Source, got.AverageColor, got.Frames));
+                    Assert.True(one.Bytes.AsSpan().SequenceEqual(got.Bytes), $"file {Array.IndexOf(files, file)}, {got.Source}: {requests[i]}");
+                    if (got.Frames > 1) moved++;
+                    if (requests[i].PageIndex == 1) turnedOver++;
                 }
             }
+        Assert.Equal(2, moved);
+        Assert.True(turnedOver >= 2);
     }
 
     [Fact]
