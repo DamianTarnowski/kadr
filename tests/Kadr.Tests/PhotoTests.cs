@@ -26,7 +26,8 @@ public sealed class PhotoTests
             {
                 // Skia is built without a reader for it here. What dav1d makes of such files is in AvifWriterTests.
                 Assert.True(PhotoHeader.TryRead(done.Bytes, out var written));
-                Assert.Equal((new(PhotoFormat.Avif, done.Width, done.Height), "image/avif"), (written, done.ContentType));
+                Assert.Equal(new(PhotoFormat.Avif, done.Width, done.Height), written);
+                Assert.Equal("image/avif", done.ContentType);
                 continue;
             }
             using var codec = SKCodec.Create(new MemoryStream(done.Bytes));
