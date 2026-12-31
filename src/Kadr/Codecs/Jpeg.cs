@@ -602,7 +602,8 @@ internal sealed class Jpeg : Rows
             else Quick(block, c.Steps, into, stride);
         }
         else if (size == 8) Full(block, table, into, stride);
-        else Reduced(block, table, into, stride, size);
+        else if (size == 4) Reduced(block, table, into, stride);
+        else Smallest(block, table, into, stride);
     }
 
     /// <summary>
@@ -786,27 +787,39 @@ internal sealed class Jpeg : Rows
 
     /// <summary>The low frequencies alone, turned into a 2×2 or 4×4 block: the same picture at a fraction of the size.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static void Reduced(ReadOnlySpan<short> block, int[] table, Span<byte> into, int stride, int size)
+    private static void Reduced(ReadOnlySpan<short> block, ReadOnlySpan<int> steps, Span<byte> into, int stride)
     {
-        ReadOnlySpan<Vector128<float>> waves = size == 4 ? Waves4 : Waves2;
-        ReadOnlySpan<int> steps = table;
-        var (r0, r1, r2, r3) = (Row(block, steps, 0), Row(block, steps, 1), default(Vector128<float>), default(Vector128<float>));
-        if (size == 4) (r2, r3) = (Row(block, steps, 2), Row(block, steps, 3));
-        for (var y = 0; y < size; y++)
+        ReadOnlySpan<Vector128<float>> waves = Waves4;
+        var (r0, r1, r2, r3) = (Row(block, steps, 0), Row(block, steps, 1), Row(block, steps, 2), Row(block, steps, 3));
+        for (var y = 0; y < 4; y++)
         {
-            var half = r0 * waves[0][y] + r1 * waves[1][y];
-            if (size == 4) half = half + r2 * waves[2][y] + r3 * waves[3][y];
-            var sum = waves[0] * half[0] + waves[1] * half[1];
-            if (size == 4) sum = sum + waves[2] * half[2] + waves[3] * half[3];
-            var whole = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max(sum + Vector128.Create(128.5f), Vector128<float>.Zero), Vector128.Create(255f)));
-            var words = Vector128.Narrow(whole, whole).AsUInt16();
-            var four = Vector128.Narrow(words, words).AsUInt32().ToScalar();
-            if (size == 4) BinaryPrimitives.WriteUInt32LittleEndian(into[(y * stride)..], four);
-            else BinaryPrimitives.WriteUInt16LittleEndian(into[(y * stride)..], (ushort)four);
+            var half = r0 * waves[0][y] + r1 * waves[1][y] + r2 * waves[2][y] + r3 * waves[3][y];
+            BinaryPrimitives.WriteUInt32LittleEndian(into[(y * stride)..], Bytes(waves[0] * half[0] + waves[1] * half[1] + waves[2] * half[2] + waves[3] * half[3]));
         }
 
         static Vector128<float> Row(ReadOnlySpan<short> block, ReadOnlySpan<int> steps, int v) =>
             Vector128.ConvertToSingle(Vector128.WidenLower(Vector128.Create(block.Slice(v * 8, 8))) * Vector128.Create(steps.Slice(v * 8, 4)));
+    }
+
+    /// <summary>The same for 2×2, with all four pixels in one vector.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static void Smallest(ReadOnlySpan<short> block, ReadOnlySpan<int> steps, Span<byte> into, int stride)
+    {
+        var (flat, wave) = (Waves2[0], Waves2[1]);
+        var (flatDown, waveDown) = (Vector128.Shuffle(flat, Vector128.Create(0, 0, 1, 1)), Vector128.Shuffle(wave, Vector128.Create(0, 0, 1, 1)));
+        var left = flatDown * (block[0] * steps[0]) + waveDown * (block[8] * steps[8]);
+        var right = flatDown * (block[1] * steps[1]) + waveDown * (block[9] * steps[9]);
+        var four = Bytes(Vector128.Shuffle(flat, Vector128.Create(0, 1, 0, 1)) * left + Vector128.Shuffle(wave, Vector128.Create(0, 1, 0, 1)) * right);
+        BinaryPrimitives.WriteUInt16LittleEndian(into, (ushort)four);
+        BinaryPrimitives.WriteUInt16LittleEndian(into[stride..], (ushort)(four >> 16));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static uint Bytes(Vector128<float> samples)
+    {
+        var whole = Vector128.ConvertToInt32(Vector128.Min(Vector128.Max(samples + Vector128.Create(128.5f), Vector128<float>.Zero), Vector128.Create(255f)));
+        var words = Vector128.Narrow(whole, whole).AsUInt16();
+        return Vector128.Narrow(words, words).AsUInt32().ToScalar();
     }
 
     // For every frequency its value at each place.
@@ -872,7 +885,7 @@ internal sealed class Jpeg : Rows
     private sealed class Huffman
     {
         public const int FastBits = 9;
-        public const int ShortcutBits = 10;
+        public const int ShortcutBits = 10, LeapBits = 12;
         public readonly ushort[] Fast = new ushort[1 << FastBits]; // length and symbol of every short code
 
         /// <summary>Stands in the place of the zeros when nothing follows in the block.</summary>
@@ -895,11 +908,11 @@ internal sealed class Jpeg : Rows
 
         private int[] BuildLeaps()
         {
-            var leaps = new int[1 << ShortcutBits];
+            var leaps = new int[1 << LeapBits];
             for (var i = 0; i < leaps.Length; i++)
             {
                 var (bits, places, marks) = (0, 0, 0);
-                while (bits < ShortcutBits && Shortcut[i << bits & leaps.Length - 1] is not 0 and var entry && bits + (entry >> 16 & 255) <= ShortcutBits)
+                while (bits < LeapBits && Shortcut[(i << bits & leaps.Length - 1) >> LeapBits - ShortcutBits] is not 0 and var entry && bits + (entry >> 16 & 255) <= LeapBits)
                 {
                     bits += entry & 255;
                     if ((entry & 0xFF00) == Nothing) { (places, marks) = (places + 1, marks | Ends); break; }
@@ -1026,13 +1039,13 @@ internal sealed class Jpeg : Rows
             var (bits, count, used) = (_bits, _count, 0); // kept in registers; the fields are brought up to date before any call
             for (var k = 1; k < 64; k++)
             {
-                if (count < Huffman.ShortcutBits + 15 && !More(ref bits, ref count))
+                if (count < Huffman.LeapBits + 15 && !More(ref bits, ref count))
                 {
                     (_bits, _count) = (bits, count);
                     Fill();
                     (bits, count) = (_bits, _count);
                 }
-                if (k > last && leaps[(int)(bits >> 64 - Huffman.ShortcutBits)] is not 0 and var leap && k + (leap >> 8 & 255) <= 64)
+                if (k > last && leaps[(int)(bits >> 64 - Huffman.LeapBits)] is not 0 and var leap && k + (leap >> 8 & 255) <= 64)
                 {
                     bits <<= leap & 255;
                     count -= leap & 255;
