@@ -9,7 +9,7 @@ public static class Behaviour
 {
     public sealed record Result(byte[]? File, string? Refused, double Seconds, double Memory);
 
-    public static string Table(string[] names, string input, Func<string, string, bool, Outcome> run)
+    public static string Table(string[] names, string input, string heic, Func<string, string, bool, Outcome> run)
     {
         var photo = File.ReadAllBytes(Path.Combine(input, "photo.jpg"));
         var screenshot = File.ReadAllBytes(Path.Combine(input, "screenshot.png"));
@@ -22,6 +22,7 @@ public static class Behaviour
                 ("Camera name", r => Has(r, Pictures.CameraName) ? "stays in the file" : "removed"),
             ]),
             ("p3.jpg", Pictures.DisplayP3(), [("Colours of a Display P3 photo", Colours)]),
+            ("photo.heic", File.ReadAllBytes(heic), [("HEIC, as iPhones keep photos", r => r.File is null ? "refused" : "read")]),
             ("half.jpg", photo[..(photo.Length * 6 / 10)], [("JPEG cut off at 60%", Damaged)]),
             ("half.png", screenshot[..(screenshot.Length * 6 / 10)], [("PNG cut off at 60%", Damaged)]),
             ("huge.png", Pictures.HugePng(), [("PNG of 50 KB with 400 million pixels", Cost)]),

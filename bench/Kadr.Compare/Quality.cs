@@ -91,7 +91,7 @@ public static class Quality
     }
 
     // On the line through the two nearest points; beyond the ends, on the line through the last two.
-    private static double Between(double[] at, double[] value, double wanted)
+    public static double Between(double[] at, double[] value, double wanted)
     {
         var next = Math.Clamp(Array.FindIndex(at, a => a >= wanted) is >= 0 and var found ? found : at.Length - 1, 1, at.Length - 1);
         return value[next - 1] + (wanted - at[next - 1]) / (at[next] - at[next - 1]) * (value[next] - value[next - 1]);

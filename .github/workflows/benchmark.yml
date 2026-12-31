@@ -37,7 +37,7 @@ jobs:
         run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- speed memory --out results $PRECISE
       - name: Quality
         if: ${{ !cancelled() }}
-        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- quality --out results $PRECISE
+        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- quality avif --out results $PRECISE
       - name: Behaviour, size and NativeAOT
         if: ${{ !cancelled() }}
         run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- behaviour published --out results

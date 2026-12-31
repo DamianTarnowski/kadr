@@ -42,19 +42,29 @@ public static class Pictures
         "1071c68372cc5a01435c2c225a5cf7d4bb803846ec08bb6b3d6721b156d7cb96",
     ];
 
-    public static async Task<string[]> Download(string folder)
+    public static async Task<string[]> Kodak(string folder)
+    {
+        var files = new string[Hashes.Length];
+        for (var i = 0; i < files.Length; i++) files[i] = await Download($"{Address}kodim{i + 1:00}.png", Hashes[i], folder);
+        return files;
+    }
+
+    /// <summary>The example of libheif. Nothing here can write such a file.</summary>
+    public static Task<string> Heic(string folder) =>
+        Download("https://raw.githubusercontent.com/strukturag/libheif/b97d0c2b2353c8c132f334729fc75e2d47d3763d/examples/example.heic", "7f8b363e4936c0666a25f64f3a92fda10bd8e5453be4592530b65a55dd98f3f2", folder);
+
+    private static async Task<string> Download(string address, string hash, string folder)
     {
         Directory.CreateDirectory(folder);
-        using var client = new HttpClient();
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Kadr.Compare");
-        var files = new string[Hashes.Length];
-        for (var i = 0; i < files.Length; i++)
+        var file = Path.Combine(folder, Path.GetFileName(address));
+        if (!File.Exists(file))
         {
-            files[i] = Path.Combine(folder, $"kodim{i + 1:00}.png");
-            if (!File.Exists(files[i])) await File.WriteAllBytesAsync(files[i], await client.GetByteArrayAsync($"{Address}kodim{i + 1:00}.png"));
-            if (Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(files[i]))) != Hashes[i]) throw new InvalidDataException($"{files[i]} is not the file it should be.");
+            using var client = new HttpClient();
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Kadr.Compare");
+            await File.WriteAllBytesAsync(file, await client.GetByteArrayAsync(address));
         }
-        return files;
+        if (Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(file))) != hash) throw new InvalidDataException($"{file} is not the file it should be.");
+        return file;
     }
 
     /// <summary>Twelve megapixels, upright: 32 of the photos in four columns, pixel for pixel, with a few at the edges cut off.</summary>

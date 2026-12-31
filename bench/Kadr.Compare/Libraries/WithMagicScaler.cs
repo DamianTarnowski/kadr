@@ -29,7 +29,7 @@ public sealed class WithMagicScaler : ILibrary
         });
         if (format == Format.Jpeg) settings.EncoderOptions = new JpegEncoderOptions(quality, ChromaSubsampleMode.Default);
         if (format == Format.WebP) settings.EncoderOptions = new WebpLossyEncoderOptions(quality);
-        if (format == Format.WebPLossless) settings.EncoderOptions = new WebpLosslessEncoderOptions();
+        if (format == Format.WebPLossless) settings.EncoderOptions = new WebpLosslessEncoderOptions(6); // as hard as libwebp tries by default; the default here is the fastest, and the file more than twice as large
         return Save(photo, settings);
     }
 

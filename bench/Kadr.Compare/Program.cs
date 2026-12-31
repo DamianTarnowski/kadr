@@ -1,5 +1,5 @@
 // Kadr beside other libraries for .NET, on the same work. See docs/comparison.md for the results and for what is measured how.
-//   dotnet run -c Release --project bench/Kadr.Compare -- [speed] [memory] [quality] [behaviour] [published] [options]
+//   dotnet run -c Release --project bench/Kadr.Compare -- [speed] [memory] [quality] [avif] [behaviour] [published] [options]
 // Without a command all of them run. Options: --precise (more runs), --libraries Kadr,NetVips, --work TEXT (only work with this in its name), --mode one|default, --out FOLDER,
 // --corpus FOLDER (with or for the Kodak photos, otherwise $KADR_CORPUS/kodak or OUT/kodak).
 using System.Diagnostics;
@@ -18,7 +18,7 @@ var makers = new (string Name, Func<ILibrary> Create)[]
 if (args is ["child", var kind, var library, ..]) { Child(kind, library, args[3..]); return; }
 
 string Option(string name, string otherwise) => Array.IndexOf(args, "--" + name) is >= 0 and var at && at + 1 < args.Length ? args[at + 1] : otherwise;
-var commands = new[] { "speed", "memory", "quality", "behaviour", "published" };
+var commands = new[] { "speed", "memory", "quality", "avif", "behaviour", "published" };
 var chosen = commands.Where(args.Contains).ToArray() is { Length: > 0 } some ? some : commands;
 var output = Path.GetFullPath(Option("out", "artifacts/compare"));
 var names = Option("libraries", string.Join(',', makers.Select(m => m.Name))).Split(',').Select(n => makers.Single(m => m.Name.Equals(n, StringComparison.OrdinalIgnoreCase)).Name).ToArray();
@@ -35,7 +35,7 @@ Write("machine", $"{machine}\n\n{Versions()}{string.Concat(broken.Select(b => $"
 
 if (chosen.Any(c => c != "published"))
 {
-    var kodak = await Pictures.Download(Option("corpus", Environment.GetEnvironmentVariable("KADR_CORPUS") is { Length: > 0 } corpus ? Path.Combine(corpus, "kodak") : Path.Combine(output, "kodak")));
+    var kodak = await Pictures.Kodak(Option("corpus", Environment.GetEnvironmentVariable("KADR_CORPUS") is { Length: > 0 } corpus ? Path.Combine(corpus, "kodak") : Path.Combine(output, "kodak")));
     using var sheet = Pictures.Sheet(kodak);
     File.WriteAllBytes(Path.Combine(input, "photo.jpg"), Pictures.PhonePhoto(sheet));
     File.WriteAllBytes(Path.Combine(input, "screenshot.png"), Pictures.Screenshot(kodak));
@@ -44,8 +44,9 @@ if (chosen.Any(c => c != "published"))
         Write("results", Quality.OfResults(names, makers, sheet.GetPixelSpan().ToArray(), sheet.Width, sheet.Height, input));
         Write("encoders", Quality.OfEncoders(names, makers, kodak, precise));
     }
+    if (chosen.Contains("avif")) Write("avif", Start(["child", "avif", "nothing", .. kodak], 7200, onOneCore: true) .Json?.GetString() ?? "It did not work.");
 }
-if (chosen.Contains("behaviour")) Write("behaviour", Behaviour.Table(names, input, (name, file, careful) => Start(["child", "behaviour", name, file, careful ? "careful" : "shortest"], 180)));
+if (chosen.Contains("behaviour")) Write("behaviour", Behaviour.Table(names, input, await Pictures.Heic(input), (name, file, careful) => Start(["child", "behaviour", name, file, careful ? "careful" : "shortest"], 180)));
 if (chosen.Contains("memory"))
 {
     var rows = Work.All.Where(w => w.Name.Contains(only, StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -137,6 +138,9 @@ void Child(string kind, string name, string[] rest)
             case "speed":
                 if (rest[1] == "one") library.OneThread();
                 result = Speed.Measure(name, library, rest[0], rest[1], rest[2] == "precise", rest.ElementAtOrDefault(3) ?? "").ToArray();
+                break;
+            case "avif":
+                result = Avif.Table(rest);
                 break;
             case "memory":
                 var work = Work.All.Single(w => w.Name == rest[1]);
