@@ -42,13 +42,13 @@ internal sealed class WebPMotion
     /// <summary>Whether the format could not hold one of them. Then there is no file.</summary>
     public bool Failed { get; private set; }
 
-    /// <summary>One more picture, in which fully transparent pixels have no colour.</summary>
+    /// <summary>One more picture, in which fully transparent pixels have no colour. It may be changed.</summary>
     [MethodImpl(Lanes.Hot)]
     public void Add(Pixels picture, int milliseconds, CancellationToken ct)
     {
         if (Failed) return;
-        ReadOnlySpan<uint> pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
-        if (_tolerance > 0 && Frames > 0) pixels = Calm(pixels);
+        var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
+        if (_tolerance > 0 && Frames > 0) Calm(pixels);
         if (Changed(pixels) is not var (left, top, right, bottom))
         {
             if (Frames > 0 && _duration <= LongestFrame - milliseconds)
@@ -62,33 +62,29 @@ internal sealed class WebPMotion
         }
         (left, top) = (left & ~1, top & ~1); // the format counts places in twos
         var (wide, high) = (right - left, bottom - top);
-        var piece = new Pixels(wide, high, GC.AllocateUninitializedArray<byte>(wide * high * 4));
         var (still, over) = (0, true);
-        for (var y = 0; y < high; y++)
+        for (var y = top; y < bottom; y++)
         {
-            var line = pixels.Slice((top + y) * _width + left, wide);
-            var shown = _shown.AsSpan((top + y) * _width + left, wide);
-            line.CopyTo(MemoryMarshal.Cast<byte, uint>(piece.Rgba.AsSpan())[(y * wide)..]);
+            var line = pixels.Slice(y * _width + left, wide);
+            var shown = _shown.AsSpan(y * _width + left, wide);
             for (var x = 0; x < line.Length; x++)
                 if (line[x] == shown[x]) still++;
                 else if (line[x] < 0xFF000000) over = false; // nothing laid over a pixel makes it more transparent
         }
         byte[]? body = null;
         var clear = false;
-        if (still == 0 || !over) (over, body) = (false, WebP.Encode(piece, _quality, out clear, ct));
+        if (still == 0 || !over) (over, body) = (false, WebP.Encode(Piece(pixels, left, top, wide, high, 0, out _), _quality, out clear, ct));
         else
         {
             // Leaving out every pixel that stands still makes an outline that may take more room than those pixels. So there is a second way: a lossless frame has all of them,
             // and a lossy one those in the same small square as something that has changed.
             var both = _won < Sure || Frames % Again == 0;
             var fine = both || _fine;
-            if (fine) body = WebP.Encode(Holes(piece, left, top, 1, out _), _quality, out clear, ct);
+            if (fine) body = WebP.Encode(Piece(pixels, left, top, wide, high, 1, out _), _quality, out clear, ct);
             if (both || !fine)
             {
-                var holes = 0;
-                var coarse = _quality is null ? piece : Holes(piece, left, top, Side, out holes);
-                if (fine && holes == still) both = false; // the same picture
-                else
+                var coarse = Piece(pixels, left, top, wide, high, _quality is null ? 0 : Side, out var holes);
+                if (!fine || holes != still) // otherwise it is the same picture
                 {
                     var other = WebP.Encode(coarse, _quality, out var otherClear, ct);
                     // The fine one shakes fewer pixels, which is worth a little.
@@ -106,41 +102,39 @@ internal sealed class WebPMotion
     public byte[]? File(int plays) => Failed ? null : WebP.Animation(_width, _height, plays, _clear, _file.GetBuffer().AsSpan(0, (int)_file.Length));
 
     /// <summary>
-    /// The picture with squares in which hardly anything has changed as they were. They are compared with what the file was last asked to show, so a slow change is not missed: it
+    /// Puts squares in which hardly anything has changed back as they were. They are compared with what the file was last asked to show, so a slow change is not missed: it
     /// comes in small steps.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private uint[] Calm(ReadOnlySpan<uint> pixels)
+    private void Calm(Span<uint> pixels)
     {
-        var made = pixels.ToArray();
         for (var top = 0; top < _height; top += Side)
             for (var left = 0; left < _width; left += Side)
             {
                 var (bottom, wide, near) = (Math.Min(top + Side, _height), Math.Min(Side, _width - left), true);
                 for (var y = top; y < bottom && near; y++)
                 {
-                    var now = made.AsSpan(y * _width + left, wide);
+                    var now = pixels.Slice(y * _width + left, wide);
                     var before = _shown.AsSpan(y * _width + left, wide);
                     for (var x = 0; x < now.Length; x++) if (now[x] != before[x] && !Near(now[x], before[x])) near = false;
                 }
-                if (near) for (var y = top; y < bottom; y++) _shown.AsSpan(y * _width + left, wide).CopyTo(made.AsSpan(y * _width + left));
+                if (near) for (var y = top; y < bottom; y++) _shown.AsSpan(y * _width + left, wide).CopyTo(pixels[(y * _width + left)..]);
             }
-        return made;
 
         bool Near(uint one, uint other) => one >> 24 == other >> 24 && Off(one, other, 0) && Off(one, other, 8) && Off(one, other, 16);
 
         bool Off(uint one, uint other, int shift) => Math.Abs((int)(one >> shift & 0xFF) - (int)(other >> shift & 0xFF)) <= _tolerance;
     }
 
-    /// <summary>The piece with <paramref name="holes"/> where whole squares of this size stand still.</summary>
+    /// <summary>A part of the picture, with <paramref name="holes"/> where whole squares of this size stand still, or without them when there is no size.</summary>
     [MethodImpl(Lanes.Hot)]
-    private Pixels Holes(Pixels piece, int left, int top, int side, out int holes)
+    private Pixels Piece(ReadOnlySpan<uint> picture, int left, int top, int width, int height, int side, out int holes)
     {
-        var (width, height, rgba) = piece;
-        rgba = rgba.AsSpan().ToArray();
+        var rgba = GC.AllocateUninitializedArray<byte>(width * height * 4);
         var pixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
+        for (var y = 0; y < height; y++) picture.Slice((top + y) * _width + left, width).CopyTo(pixels[(y * width)..]);
         holes = 0;
-        for (var y = 0; y < height; y += side)
+        for (var y = 0; side > 0 && y < height; y += side)
             for (var x = 0; x < width; x += side)
             {
                 var (bottom, wide, still) = (Math.Min(y + side, height), Math.Min(side, width - x), true);
@@ -149,7 +143,7 @@ internal sealed class WebPMotion
                 for (var line = y; line < bottom; line++) pixels.Slice(line * width + x, wide).Clear();
                 holes += (bottom - y) * wide;
             }
-        return piece with { Rgba = rgba };
+        return new(width, height, rgba);
     }
 
     /// <summary>The smallest rectangle around all that has changed.</summary>

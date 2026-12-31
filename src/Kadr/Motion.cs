@@ -142,8 +142,8 @@ internal static class Motion
             colour?.Apply(small, ct);
             small = Engine.Dress(Turn.Upright(small, _orientation), Order, _overlay);
             if (Order.Request.Output == PhotoOutput.Auto && Exact is { Frames: 0 } && !Engine.Flat(small)) Exact = null;
-            Lossy?.Add(small, milliseconds, ct);
             Exact?.Add(small, milliseconds, ct);
+            Lossy?.Add(small, milliseconds, ct); // may change the picture
             // A lossless file so much larger will not catch up.
             if (Lossy is { Failed: false } lossy && Exact?.Bytes > 100_000 + 3 * lossy.Bytes) Exact = null;
         }

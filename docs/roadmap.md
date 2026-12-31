@@ -114,19 +114,19 @@ So it pays mostly in full size. Shrinking blends the edges of letters and lines,
 With `KeepAnimation` an animated GIF or WebP becomes an animated WebP. The canvas is put together once, frame by frame, and every frame goes the way of a photo: crop, resize, colours, frame around it, logo. Never more than one frame is in memory for each result.
 
 - **What stands still stays still.** The same arithmetic is used for all frames, also when only some of them are transparent. A frame holds only the rectangle that has changed, and in it holes for what has not, so those pixels are never written again. The holes follow either single pixels or squares of 8×8; both are tried on the first frames and on every eighth later, and the smaller file wins.
-- **Errors do not add up.** Changes are looked for between the pictures that go in, not in what was saved. In a lossy file a square of 8×8 whose pixels differ by at most 5 levels at quality 80 or less, and by fewer above it, from what was last written there counts as unchanged. It is always compared with that and not with the frame before, so a slow change comes in small steps and none is lost.
+- **Errors do not add up.** Changes are looked for between the pictures that go in, not in what was saved. In a lossy file a square of 8×8 whose pixels differ by at most 4 levels at quality 80, 5 below that and 2 at 92, from what was last written there counts as unchanged. It is always compared with that and not with the frame before, so a slow change comes in small steps and none is lost.
 - **Times.** What asks for 10 ms or less is shown for 100, as browsers do. Frames that repeat the one before make it last longer. The number of repeats is that of the original.
 - **Choices for the whole file:** `Smart` looks at the first frame, `MaxOutputBytes` finds one quality for all frames, `Auto` one kind of WebP. JPEG, PNG and `Document` cannot move and are refused as a mistake in the program.
 
 **Agreement.** Every frame of 60 random GIFs (all ways to leave a frame, transparency, small frames, palettes of their own, interlaced rows) is the same as in Skia, and of 60 random WebP animations as well, up to rounding where half transparent pixels are blended. Of 80 such files saved lossless, Skia shows the same pixels, times and repeats as in the original. So does libwebp, called by Pillow, for the six GIFs below in their own size, 675 frames.
 
-**Size.** Six GIFs from Wikimedia Commons, 9.0 MB together: line art, three rendered in 3D, a photo and a map of a factory, reduced to at most 320 px, quality 80. libwebp 1.6.0 got the pictures that Kadr had already read and resized, so its time is for saving only. Processor time on a laptop with other work, so good only for comparing.
+**Size.** Six GIFs from Wikimedia Commons, 9.0 MB together: moving dots, a drawing of a sextant, a heart on a transparent ground, two medical scans and an old film, reduced to at most 320 px, quality 80. libwebp 1.6.0 got the pictures that Kadr had already read and resized, so its time is for saving only. Processor time on a laptop with other work, so good only for comparing.
 
 @@TABLE@@
 
 **Where it is weak**
 
-- An ordinary lossy file of line art with few changes is much larger than a lossless one, 1.4 MB against 0.2 in the first GIF. `Auto` finds that out, and makes both for it.
+- An ordinary lossy file of a simple drawing with few changes is much larger than a lossless one, 1.4 MB against 0.2 in the first GIF. `Auto` finds that out, and makes both for it.
 - When something that was visible becomes transparent, nothing can be laid over it, so the whole rectangle is written again. In a lossy file of a picture with a transparent background, what stands still inside of that rectangle can therefore tremble slightly.
 - Next to something that moves, in the same square of 8×8, still pixels may tremble too when the file is smaller that way.
 - `MaxOutputBytes` makes the whole animation again for every try, two to four times as a rule.
