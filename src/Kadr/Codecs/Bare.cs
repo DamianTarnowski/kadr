@@ -7,7 +7,8 @@ namespace Kadr.Codecs;
 /// The compressed picture of a file, untouched, in a new file that holds nothing else: no EXIF, no place where the photo was taken, no thumbnail of what has been cut off, nothing
 /// behind the end. Only for a picture that is upright and in sRGB already, because what says otherwise goes too.
 /// </summary>
-internal sealed record Bare(byte[] File, PhotoOutput Output)
+/// <param name="Deep">Whether it has 16 bits a sample, more than are looked at here.</param>
+internal sealed record Bare(byte[] File, PhotoOutput Output, bool Deep = false)
 {
     /// <summary>Null for a format that is not written here, and for a file in which anything is unusual. Then the picture has to be saved anew.</summary>
     [MethodImpl(Lanes.Hot)]
@@ -74,6 +75,7 @@ internal sealed record Bare(byte[] File, PhotoOutput Output)
     {
         var result = new MemoryStream(file.Length);
         result.Write(file[..8]);
+        var deep = file.Length > 24 && file[24] == 16;
         for (var at = 8; file.Length - at >= 12;)
         {
             var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
@@ -83,7 +85,7 @@ internal sealed record Bare(byte[] File, PhotoOutput Output)
             else if (type.SequenceEqual("IEND"u8))
             {
                 result.Write(file.Slice(at, (int)length + 12));
-                return new(result.ToArray(), PhotoOutput.Png);
+                return new(result.ToArray(), PhotoOutput.Png, deep);
             }
             else if ((type[0] & 0x20) == 0) return null; // nothing may be left out that is needed to show the picture
             at += 12 + (int)length;

@@ -76,6 +76,22 @@ public sealed class FingerprintTests
         Assert.Equal("f97fa67b900b9c00", done.Fingerprint.ToString());
     }
 
+    [Theory, InlineData(1, 2001), InlineData(7, 768), InlineData(20, 9), InlineData(64, 1024), InlineData(1030, 40), InlineData(16_383, 3)]
+    public void The_average_colour_is_that_of_all_pixels(int width, int height)
+    {
+        // Rows of black and white in turns: with only every other one of them the result would be one of the two.
+        foreach (var rough in new[] { false, true })
+        {
+            var pixels = new byte[width * height * 4];
+            if (rough) new Random(3126).NextBytes(pixels);
+            else for (var i = 0; i < pixels.Length; i++) pixels[i] = (byte)(i % 4 == 3 || i / 4 / width % 2 == 0 ? 255 : 0);
+            Span<long> sums = stackalloc long[4];
+            for (var i = 0; i < pixels.Length; i++) sums[i % 4] += i % 4 == 3 ? pixels[i] : pixels[i] * pixels[i | 3];
+            byte Channel(long sum, long seen) => (byte)((sum + seen / 2) / seen);
+            Assert.Equal(new(Channel(sums[0], sums[3]), Channel(sums[1], sums[3]), Channel(sums[2], sums[3])), Look.At(new(width, height, pixels)).Colour);
+        }
+    }
+
     private static PhotoFingerprint Sign(byte[] file, PhotoRequest request) => Assert.IsType<PhotoResult.Done>(Photo.Process(file, request)).Fingerprint!.Value;
 
     /// <summary>Blurred spots, as light and dark lie in a photo.</summary>

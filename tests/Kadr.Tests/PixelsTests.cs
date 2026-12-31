@@ -111,6 +111,35 @@ public sealed class PixelsTests
         static void Near(PhotoColor a, PhotoColor b) => Assert.True(Math.Abs(a.Red - b.Red) <= 1 && Math.Abs(a.Green - b.Green) <= 1 && Math.Abs(a.Blue - b.Blue) <= 1, $"{a} and {b}");
     }
 
+    [Fact]
+    public void An_ordinary_result_and_a_document_do_not_disturb_each_other()
+    {
+        var bytes = new byte[160 * 120 * 4];
+        new Random(239).NextBytes(bytes);
+        byte[] before = [.. bytes];
+        var pixels = new PhotoPixels(bytes, 160, 120, PhotoPixelFormat.Rgba);
+        PhotoRequest whole = new() { Output = PhotoOutput.Png, Background = new(0, 0, 255) }, scan = new() { Output = PhotoOutput.Png, Document = new() { Straighten = false, EvenLight = false, Sharpen = false } };
+        foreach (var requests in new[] { new[] { whole, scan }, [scan, whole], [whole, scan, whole with { Width = 40 }] })
+        {
+            var results = Photo.ProcessMany(pixels, requests, cancellationToken: TestContext.Current.CancellationToken);
+            for (var i = 0; i < requests.Length; i++) Assert.Equal(Done(Photo.Process(pixels, requests[i], cancellationToken: TestContext.Current.CancellationToken)).Bytes, Done(results[i]).Bytes);
+        }
+        Assert.Equal(before, bytes);
+    }
+
+    [Fact]
+    public void The_pixels_are_copied_once_and_only_when_they_are_needed()
+    {
+        var pixels = new PhotoPixels(new byte[1024 * 1024 * 4], 1024, 1024, PhotoPixelFormat.Rgba);
+        Photo.Process(pixels, new() { Width = 32 });
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Empty(Photo.ProcessMany(pixels, []));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 10_000);
+        before = GC.GetAllocatedBytesForCurrentThread();
+        Done(Photo.Process(pixels, new() { Width = 32 }));
+        Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 0, 1024 * 1024 * 6);
+    }
+
     private static PhotoResult.Done Done(PhotoResult result) => result as PhotoResult.Done ?? throw new Xunit.Sdk.XunitException(result.ToString()!);
 
     private static PhotoResult.Rejected Rejected(PhotoResult result) => Assert.IsType<PhotoResult.Rejected>(result);

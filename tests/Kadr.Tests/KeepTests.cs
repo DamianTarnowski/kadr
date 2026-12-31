@@ -117,6 +117,48 @@ public sealed class KeepTests
         }
     }
 
+    [Theory, InlineData(PhotoOutput.Jpeg), InlineData(PhotoOutput.Png), InlineData(PhotoOutput.WebP), InlineData(PhotoOutput.WebPLossless)]
+    public void Changing_one_result_does_not_change_another(PhotoOutput output)
+    {
+        var request = new PhotoRequest { Output = output, KeepEncoded = true };
+        var file = Done(Photo.Process(Stripes(), request)).Bytes;
+        var results = Photo.ProcessMany(file, [request, request, request]);
+        Array.Clear(Done(results[0]).Bytes);
+        Assert.Equal(file, Done(results[1]).Bytes);
+        Array.Clear(Done(results[1]).Bytes);
+        Assert.Equal(file, Done(results[2]).Bytes);
+    }
+
+    [Fact]
+    public void A_crop_by_less_than_a_pixel_is_a_change()
+    {
+        var request = new PhotoRequest { Output = PhotoOutput.Png, Width = 96, Height = 97, Fit = PhotoFit.Cover, Focus = new(1, 0.5) };
+        var (anew, kept) = (Done(Photo.Process(Stripes(), request)), Done(Photo.Process(Stripes(), request with { KeepEncoded = true })));
+        Assert.Equal((32, 32), (kept.Width, kept.Height));
+        Assert.Equal(anew.Bytes, kept.Bytes);
+        Assert.Equal(Stripes(), Done(Photo.Process(Stripes(), request with { Height = 96, KeepEncoded = true })).Bytes);
+    }
+
+    // One pixel of 16 bits a sample whose colour is hidden and rounds to black: with opacity, grey with opacity, and one colour that means transparent.
+    [Theory]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAYAAABPhRjKAAAAEUlEQVR4nGNg4GYQY1BkYAAAAScAQwuINs4AAAAASUVORK5CYII=")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAQAAADljNBBAAAADUlEQVR4nGNg8GVgAAAA7ABOZ9O+NAAAAABJRU5ErkJggg==")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAIAAADA54+dAAAABnRSTlMADAAiADi4ncCAAAAAD0lEQVR4nGNg4GFQYrAAAADhAGcBa5AtAAAAAElFTkSuQmCC")]
+    public void A_hidden_colour_too_dark_for_8_bits_does_not_get_out(string png)
+    {
+        var request = new PhotoRequest { Output = PhotoOutput.Png };
+        Assert.Equal(Done(Photo.Process(Convert.FromBase64String(png), request)).Bytes, Done(Photo.Process(Convert.FromBase64String(png), request with { KeepEncoded = true })).Bytes);
+    }
+
+    [Theory]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAYAAABPhRjKAAAAEUlEQVR4nGNg4GYQY1D8/x8ABCQCQfVNYtQAAAAASUVORK5CYII=")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAIAAADA54+dAAAAD0lEQVR4nGPg/8l/xDUBAAiwAoEVoHnLAAAAAElFTkSuQmCC")]
+    [InlineData("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABEAAAAABq7kcWAAAAC0lEQVR4nGMIfQ8AAZwBRWql4tYAAAAASUVORK5CYII=")]
+    public void Colours_of_16_bits_are_kept_where_nothing_is_transparent(string png) =>
+        Assert.Equal(Convert.FromBase64String(png), Done(Photo.Process(Convert.FromBase64String(png), new() { Output = PhotoOutput.Png, KeepEncoded = true })).Bytes);
+
+    private static byte[] Stripes() => Png.Encode(new(32, 32, [.. Enumerable.Range(0, 32 * 32).SelectMany(i => new[] { (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)255 })]));
+
     private static (byte[] File, PhotoOutput Output) Clean(string kind)
     {
         using var rough = Samples.Rough(120, 90);

@@ -14,15 +14,15 @@ internal static class Paper
     }
 
     /// <summary>Requests without a document go back to the engine together, the others are made one after another, each as if it were the only one. The sheet is looked for once.</summary>
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Pixels? ready = null)
     {
         var results = new PhotoResult[requests.Length];
-        var left = new Engine.Leftover();
+        var left = new Engine.Leftover { Tried = ready is not null, Picture = ready };
         List<PhotoRequest> plain = [];
         foreach (var request in requests) if (request.Document is null) plain.Add(request);
         if (plain.Count > 0)
         {
-            var made = Engine.Process(data, header, page, plain.ToArray(), limits, ct, left);
+            var made = Engine.Process(data, header, page, plain.ToArray(), limits, ct, left, ready);
             for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].Document is null) results[i] = made[next++];
         }
         var source = new Source(data, header, page, limits, ct, left);

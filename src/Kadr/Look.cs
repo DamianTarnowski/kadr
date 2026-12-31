@@ -1,18 +1,18 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using Kadr.Codecs;
 
 namespace Kadr;
 
-/// <summary>What a picture looks like at a glance: its average colour and its fingerprint. A few hundred rows are enough for that, and as many pixels in each.</summary>
+/// <summary>What a picture looks like at a glance: its average colour and its fingerprint. Every pixel counts: with only some of them a pattern of lines could pass for one of its colours.</summary>
 internal sealed class Look(int width, int height)
 {
-    private const int Side = 32, Some = 256;
+    private const int Side = 32;
 
     private static readonly int[] Waves = [.. from wave in Enumerable.Range(0, Side) from at in Enumerable.Range(0, Side) select (int)Math.Round(4096 * Math.Cos((2 * at + 1) * wave * Math.PI / (2 * Side)))];
 
     private readonly long[] _light = new long[Side * Side];
     private readonly int[] _count = new int[Side * Side];
-    private readonly int _every = Math.Max(1, height / Some), _step = Math.Max(1, width / Some);
     private long _red, _green, _blue, _seen;
     private int _y, _first;
 
@@ -35,23 +35,44 @@ internal sealed class Look(int width, int height)
     public void Add(ReadOnlySpan<byte> row)
     {
         var y = _y++;
-        if (y % _every != 0) return;
         while (_first < Side - 1 && To(_first, height) <= y) _first++;
         for (var column = 0; column < Side; column++)
         {
-            long red = 0, green = 0, blue = 0, seen = 0, light = 0;
-            var (count, to) = (0, To(column, width));
-            for (var x = From(column, width); x < to; x += _step, count++)
-            {
-                var pixel = row.Slice(x * 4, 4);
-                int alpha = pixel[3];
-                (red, green, blue, seen) = (red + pixel[0] * alpha, green + pixel[1] * alpha, blue + pixel[2] * alpha, seen + alpha);
-                light += (pixel[0] * 77 + pixel[1] * 150 + pixel[2] * 29) * alpha + 65_280 * (255 - alpha); // on white
-            }
-            (_red, _green, _blue, _seen) = (_red + red, _green + green, _blue + blue, _seen + seen);
+            var (from, to) = (From(column, width), To(column, width));
+            var (red, green, blue, seen) = Sum(row[(from * 4)..(to * 4)]);
+            if (width >= Side) (_red, _green, _blue, _seen) = (_red + red, _green + green, _blue + blue, _seen + seen);
+            var light = red * 77 + green * 150 + blue * 29 + 65_280 * (255L * (to - from) - seen); // on white
             // In a picture with fewer rows than cells one row belongs to several.
-            for (var line = _first; line < Side && From(line, height) <= y; line++) (_light[line * Side + column], _count[line * Side + column]) = (_light[line * Side + column] + light, _count[line * Side + column] + count);
+            for (var line = _first; line < Side && From(line, height) <= y; line++) (_light[line * Side + column], _count[line * Side + column]) = (_light[line * Side + column] + light, _count[line * Side + column] + to - from);
         }
+        if (width >= Side) return;
+        // Here the same pixel belongs to several cells.
+        var all = Sum(row[..(width * 4)]);
+        (_red, _green, _blue, _seen) = (_red + all.Red, _green + all.Green, _blue + all.Blue, _seen + all.Seen);
+    }
+
+    /// <summary>The colours times opacity, and opacity itself. For a few thousand pixels at most, or the numbers would not fit.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static (long Red, long Green, long Blue, long Seen) Sum(ReadOnlySpan<byte> pixels)
+    {
+        var (red, green, blue, seen, i) = (0L, 0L, 0L, 0L, 0);
+        if (Vector128.IsHardwareAccelerated)
+        {
+            var (one, reds, greens, blues, alphas) = (Vector128.Create(255u), Vector128<uint>.Zero, Vector128<uint>.Zero, Vector128<uint>.Zero, Vector128<uint>.Zero);
+            for (; i + 16 <= pixels.Length; i += 16)
+            {
+                var four = Vector128.Create(pixels.Slice(i, 16)).AsUInt32();
+                var alpha = four >>> 24;
+                (reds, greens, blues, alphas) = (reds + (four & one) * alpha, greens + (four >>> 8 & one) * alpha, blues + (four >>> 16 & one) * alpha, alphas + alpha);
+            }
+            (red, green, blue, seen) = (Vector128.Sum(reds), Vector128.Sum(greens), Vector128.Sum(blues), Vector128.Sum(alphas));
+        }
+        for (; i + 3 < pixels.Length; i += 4)
+        {
+            int alpha = pixels[i + 3];
+            (red, green, blue, seen) = (red + pixels[i] * alpha, green + pixels[i + 1] * alpha, blue + pixels[i + 2] * alpha, seen + alpha);
+        }
+        return (red, green, blue, seen);
     }
 
     /// <summary>

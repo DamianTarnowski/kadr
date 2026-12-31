@@ -111,8 +111,10 @@ public static class Photo
     {
         if (pixels.Width == 0) throw new ArgumentException("There are no pixels.", nameof(pixels));
         ct.ThrowIfCancellationRequested();
+        if (requests.Length == 0) return [];
         var header = new PhotoHeader(PhotoFormat.Pixels, pixels.Width, pixels.Height);
-        var results = CheckSize(pixels.Width, pixels.Height, limits) is { } no ? All(no, requests) : Engine.Process(pixels.ToRgba(), header, 0, requests, limits, ct);
+        var results = CheckSize(pixels.Width, pixels.Height, limits) is { } no ? All(no, requests)
+            : Engine.Process(default, header, 0, requests, limits, ct, ready: new(pixels.Width, pixels.Height, pixels.ToRgba(ct)));
         for (var i = 0; i < results.Length; i++) if (requests[i].PageIndex > 0) results[i] = NoPage(requests[i].PageIndex, 1);
         return From(header, results);
     }

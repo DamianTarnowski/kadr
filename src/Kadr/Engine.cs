@@ -19,7 +19,8 @@ internal static class Engine
         public Bare? Kept { get; init; }
 
         /// <summary>Whether the result has the pixels of the stored picture and no others.</summary>
-        public bool Same(PhotoHeader header) => Request is { Overlay: null, Document: null } && (Across, Down, Width, Height) == (header.Width, header.Height, header.Width, header.Height);
+        public bool Same(PhotoHeader header) => Request is { Overlay: null, Document: null } && (Across, Down, Width, Height) == (header.Width, header.Height, header.Width, header.Height)
+            && Part.Width > header.Width - 0.001 && Part.Height > header.Height - 0.001; // a part hardly smaller than the whole rounds to the same size
     }
 
     /// <summary>The whole picture after the ordinary results, for those of a document, so that it is not decoded again.</summary>
@@ -52,7 +53,6 @@ internal static class Engine
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
             PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct, bright),
-            PhotoFormat.Pixels => new(header.Width, header.Height, data.ToArray()),
             PhotoFormat.Tiff => Tiff.Decode(data, page, colour is { Ink: true }, header.Pixels, out missing, ct),
             _ => throw new UnreachableException($"There is no decoder for {header.Format}."),
         };
@@ -61,12 +61,15 @@ internal static class Engine
     internal static PhotoResult.Rejected Unreadable(PhotoHeader header, string? missing) =>
         Photo.NotSupported(header.Format, missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
 
-    /// <summary>One result for every request, all of them for the same page. The photo is read once, as large as the largest of them needs.</summary>
+    /// <summary>
+    /// One result for every request, all of them for the same page. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
+    /// Those are written over.
+    /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null)
     {
         if (Motion.Wanted(data, header, requests, out var reel)) return Motion.Process(data, header, reel, requests, limits, ct);
-        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, page, requests, limits, ct);
+        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, page, requests, limits, ct, ready);
         var results = new PhotoResult[requests.Length];
         var orientation = new Exif(data, header.Format, page).Orientation;
         var orders = new List<Order>(requests.Length);
@@ -83,11 +86,17 @@ internal static class Engine
         if (orientation == 1 && (colour is null || colour == Colour.Unknown) && orders.Exists(order => order.Request.KeepEncoded && order.Same(header)) && Bare.Of(data, header) is { } bare)
         {
             data = bare.File; // so that whoever gets this file gets one that has been read in full
-            for (var i = 0; i < orders.Count; i++) if (orders[i].Request.KeepEncoded && orders[i].Same(header) && Fits(orders[i].Request, bare)) orders[i] = orders[i] with { Kept = bare };
+            var given = false;
+            for (var i = 0; i < orders.Count; i++)
+            {
+                if (!orders[i].Request.KeepEncoded || !orders[i].Same(header) || !Fits(orders[i].Request, bare)) continue;
+                orders[i] = orders[i] with { Kept = given ? bare with { File = [.. bare.File] } : bare }; // whoever changes the bytes of one result must not change another
+                given = true;
+            }
         }
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
         string? missing = null;
-        var picture = header.Format == PhotoFormat.Jpeg ? null : Decode(data, header, page, limits, ref colour, out missing, ct);
+        var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, page, limits, ref colour, out missing, ct);
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
         // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
         if (Shrunk(header, frame) is not { } shrunk) return Damaged();
@@ -112,6 +121,7 @@ internal static class Engine
             // What comes next writes over the pixels, and the large picture is still needed until the last of the results.
             if (i == orders.Count - 1)
             {
+                if (left is not null && ready is not null && small == picture) small = small with { Rgba = [.. small.Rgba] }; // the document is made of the same pixels
                 // Next to a large result it would take too much memory.
                 if (left is not null && small.Rgba.Length <= picture.Rgba.Length / 4) (left.Tried, left.Picture, left.Colour) = (true, picture, late);
                 picture = null!;
@@ -231,8 +241,8 @@ internal static class Engine
     internal static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct, PhotoPage? page = null)
     {
         var request = order.Request;
-        // Colours under full transparency must not get out, and here they would.
-        if (order.Kept is { } kept && MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(1u, 0xFFFFFFu) < 0) return Result(kept, Look.At(picture), order, header);
+        // Colours under full transparency must not get out, and here they would. Of 16 bits only the upper ones are seen, so black may be another colour.
+        if (order.Kept is { } kept && MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(kept.Deep ? 0u : 1u, 0xFFFFFFu) < 0) return Result(kept, Look.At(picture), order, header);
         if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         picture = Dress(picture, order, request.Overlay?.For(order.Width, order.Height, ct));
         ct.ThrowIfCancellationRequested();
