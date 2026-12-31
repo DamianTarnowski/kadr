@@ -21,6 +21,7 @@ internal static class Upright
     private const double Enough = 12, Agree = 3, Each = 0.5; // when the network is believed
     private const int Tall = 24, Wide = 64; // of a piece as the network sees it
     private const int Pieces = 64; // the network looks at no more in one direction
+    private const int Compared = 30_000_000; // pairs of letters: a page full of small print needs a tenth of that, and a narrow strip of dashes would take fifteen times as many
 
     private static readonly Lazy<Network> Loaded = new(Network.Load);
 
@@ -50,15 +51,15 @@ internal static class Upright
         var (next, nextAside) = (Neighbours(asIs, out var near), Neighbours(aside, out var nearAside));
         long along = 0, down = 0;
         // Both lists were put in order by Neighbours, so each letter is known by its place in the page.
-        var other = new Dictionary<(int, int), int>(aside.Length);
-        for (var i = 0; i < aside.Length; i++) other[(aside[i].Top, pageHeight - aside[i].Left)] = nearAside[i];
+        var other = new Dictionary<Box, int>(aside.Length);
+        for (var i = 0; i < aside.Length; i++) other[new(aside[i].Top, pageHeight - aside[i].Right, aside[i].Bottom, pageHeight - aside[i].Left)] = nearAside[i];
         for (var i = 0; i < asIs.Length; i++)
         {
             var b = asIs[i];
             var (width, height) = (b.Right - b.Left, b.Bottom - b.Top);
             if (width >= 2 * height) along += Math.Min(width / height, 8);
             else if (height >= 2 * width && Math.Min(width, height) >= Least) down += Math.Min(height / width, 8);
-            var (a, d) = (near[i], other[(b.Left, b.Bottom)]);
+            var (a, d) = (near[i], other[b]);
             if (a < d) along += 2;
             else if (d < a) down += 2;
         }
@@ -251,7 +252,7 @@ internal static class Upright
 
     /// <summary>
     /// Puts the boxes in order from left to right and finds for each the nearest one to the right that is of about the same height and in the same line, or -1. The distance
-    /// is to the nearer of the neighbours on both sides.
+    /// is to the nearer of the neighbours on both sides. Where that would take too long it is not a page of text, and nothing has a neighbour.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
     private static int[] Neighbours(Box[] boxes, out int[] near)
@@ -260,6 +261,7 @@ internal static class Upright
         var next = new int[boxes.Length];
         near = new int[boxes.Length];
         Array.Fill(near, int.MaxValue);
+        var left = Compared;
         for (var i = 0; i < boxes.Length; i++)
         {
             var one = boxes[i];
@@ -267,6 +269,12 @@ internal static class Upright
             var (best, least) = (-1, height + 1);
             for (var j = i + 1; j < boxes.Length && boxes[j].Left < one.Right + least; j++)
             {
+                if (--left < 0)
+                {
+                    Array.Fill(next, -1);
+                    Array.Fill(near, int.MaxValue);
+                    return next;
+                }
                 var two = boxes[j];
                 var tall = two.Bottom - two.Top;
                 if (tall * 5 < height * 2 || height * 5 < tall * 2 || (Math.Min(one.Bottom, two.Bottom) - Math.Max(one.Top, two.Top)) * 2 < Math.Min(height, tall) || two.Right <= one.Right) continue;

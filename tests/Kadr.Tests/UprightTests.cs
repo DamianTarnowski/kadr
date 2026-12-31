@@ -210,6 +210,25 @@ public sealed class UprightTests
         }
     }
 
+    [Theory, InlineData(5, 2, 0), InlineData(2, 5, 0), InlineData(2, 5, 3)]
+    public void A_strip_full_of_dashes_does_not_hold_it_up(int wide, int high, int shift)
+    {
+        // Every dash could be a letter, and each has thousands of others beside it.
+        var (width, height) = (33, 30_303);
+        var rgba = new byte[width * height * 4];
+        rgba.AsSpan().Fill(255);
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+                if (x % (wide + 1) < wide && (y + x / (wide + 1) % 2 * shift) % (high + 1) < high) rgba.AsSpan((y * width + x) * 4, 3).Clear();
+        var strip = new Pixels(width, height, rgba);
+        foreach (var page in new[] { strip, Turn.Upright(strip, 6) })
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Null(Upright.Turns(page, Token));
+            Assert.InRange(watch.Elapsed.TotalSeconds, 0, 5); // a third of a second on a laptop
+        }
+    }
+
     private static PhotoResult.Done Done(byte[] file, PhotoRequest request) => Assert.IsType<PhotoResult.Done>(Photo.Process(file, request, cancellationToken: Token));
 
     private static byte[] File(SKBitmap picture, ushort orientation = 1) => orientation == 1 ? Samples.Encode(picture, SKEncodedImageFormat.Png) : Samples.WithExif(Samples.Encode(picture, SKEncodedImageFormat.Jpeg, 95), orientation);
