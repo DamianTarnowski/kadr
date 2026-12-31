@@ -126,6 +126,37 @@ public sealed class ZlibTests
             }
     }
 
+    /// <summary>Whatever repeats, a few bytes stand for each 258, wherever it begins.</summary>
+    [Theory, InlineData(0), InlineData(1), InlineData(255)]
+    public void What_repeats_takes_next_to_nothing(byte value)
+    {
+        foreach (var before in new[] { 0, 3, 10, 5000 })
+        {
+            var data = new byte[1_000_000];
+            data.AsSpan().Fill(value);
+            new Random(before).NextBytes(data.AsSpan(0, before));
+            Assert.InRange(Ours(data, 3000).Length, 0, 4000 + before);
+        }
+    }
+
+    /// <summary>Blocks of one byte, after which we look far, and in turns with them blocks full of places that begin alike and then differ.</summary>
+    [Fact]
+    public void Places_that_only_begin_alike_do_not_hold_it_up()
+    {
+        const int Block = 65_536;
+        var random = new Random(5);
+        var (photo, unkind) = (new byte[64 * Block], new byte[64 * Block]);
+        for (var i = 0; i < photo.Length; i++) photo[i] = (byte)(random.Next(8) * random.Next(4));
+        var starts = new byte[64 * 7];
+        for (var i = 0; i < starts.Length; i++) starts[i] = (byte)random.Next(1, 3);
+        for (var i = 0; i < unkind.Length; i++)
+            unkind[i] = i / Block % 2 == 0 ? (byte)1 : i % 8 < 7 ? starts[i / 8 % 64 * 7 + i % 8] : (byte)(3 + (i / 8 * 41 + i / 512) % 250);
+        var (fair, worst) = (double.MaxValue, double.MaxValue);
+        for (var i = 0; i < 4; i++) (fair, worst) = (Math.Min(fair, Time(() => Ours(photo, 3000))), Math.Min(worst, Time(() => Ours(unkind, 3000))));
+        TestContext.Current.TestOutputHelper?.WriteLine($"{worst:F1} ms, and {fair:F1} ms for a photo of the same size");
+        Assert.True(worst < fair * 5, $"{worst:F1} ms, and {fair:F1} ms for a photo of the same size");
+    }
+
     [Fact]
     public void Damaged_data_are_refused_in_the_same_place()
     {
@@ -198,13 +229,13 @@ public sealed class ZlibTests
             worst = Math.Min(worst, Time(() => Assert.False(Unpack(blocks, 10, 10).Sound)));
         }
         Assert.True(worst < fair * 50, $"{worst:F1} ms, and {fair:F1} ms for a photo of the same size");
+    }
 
-        static double Time(Action action)
-        {
-            var start = Stopwatch.GetTimestamp();
-            action();
-            return Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-        }
+    private static double Time(Action action)
+    {
+        var start = Stopwatch.GetTimestamp();
+        action();
+        return Stopwatch.GetElapsedTime(start).TotalMilliseconds;
     }
 
     [Theory, InlineData(0), InlineData(1), InlineData(2)]

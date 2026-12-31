@@ -244,7 +244,7 @@ The table is from before the following changes, which have so far been measured 
 
 - PNG is now unpacked by our own code, which takes two bytes from one look into its table, and the filters work on whole vectors. Most of the time was in the unpacking, not in the filters.
 - The filter of each row is chosen by how many bits the differences have, not by their sum. By itself that makes a photo 0.3% smaller and one with soft transparency 6%.
-- Photos are packed by our own code as well. It looks at two earlier places for a repeat and leaves out those that would take more room than their bytes. The 24 Kodak photos come out 0.3% larger than before, single ones from 1.7% smaller to 3.5% larger. Looking at up to sixteen places made them 0.5% smaller, but took longer.
+- Photos are packed by our own code as well. It looks at two earlier places for a repeat and leaves out those that would take more room than their bytes. The 24 Kodak photos come out 0.1% larger than before, single ones from 1.7% smaller to 1.9% larger. Looking at up to sixteen places made them 0.5% smaller, but took longer.
 - Flat pictures and palettes stay with the zlib of .NET: for a screenshot ours took three times as long, and the file was 7% larger.
 - A level of zlib below 6 was measured and left out: level 2 is 1.8 times as fast, but the photos come out 3% larger and a screenshot by half.
 - Millions of empty blocks in a PNG of 30 MB take 0.1 to 2.7 s, about what the zlib of .NET takes for them.
