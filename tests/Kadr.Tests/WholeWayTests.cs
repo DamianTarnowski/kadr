@@ -109,6 +109,15 @@ public sealed class WholeWayTests
         Assert.Equal(expected, Convert.ToHexString(all.GetHashAndReset())[..16]);
     }
 
+    [Theory, InlineData(PhotoOutput.WebPLossless, "?"), InlineData(PhotoOutput.WebP, "?")]
+    public void Animations_are_the_same_everywhere(PhotoOutput output, string expected)
+    {
+        using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var file in new[] { MotionTests.Scene(120, 90, 5), MotionTests.Scene(120, 90, 5, blinking: true), MotionTests.Gif(3, 80, 60, 8), MotionTests.WebPOf(3, 80, 60, 8) })
+            foreach (int? width in new int?[] { null, 50 }) all.AppendData(Done(Photo.Process(file, new() { KeepAnimation = true, Output = output, Width = width }, cancellationToken: TestContext.Current.CancellationToken)));
+        Assert.Equal(expected, Convert.ToHexString(all.GetHashAndReset())[..16]);
+    }
+
     [Theory, InlineData(100, 50), InlineData(50, 100), InlineData(100, 100), InlineData(13, 13)]
     public void A_jpeg_hidden_in_another_is_not_shown(int width, int height)
     {
@@ -287,10 +296,10 @@ public sealed class WholeWayTests
         List<byte[]> files = [Samples.WebP(48, 36, 90, 60), Samples.WebP(48, 36, 90, null), Samples.Gif(40, 30), Samples.File(PhotoFormat.Bmp), Samples.Progressive(),
             Samples.Encode(wide, SKEncodedImageFormat.Png), Samples.Encode(wide, SKEncodedImageFormat.Jpeg), Samples.Encode(wide, SKEncodedImageFormat.Webp),
             Samples.WithExif(Samples.File(PhotoFormat.Jpeg), 6), With(Samples.File(PhotoFormat.Png), Chunk("cICP", [12, 13, 0, 1])), With(Samples.File(PhotoFormat.Png), Chunk("gAMA", [0, 0, 0x80, 0])),
-            .. AvifTests.Samples, .. ColourTableTests.Photos()];
+            .. AvifTests.Samples, .. ColourTableTests.Photos(), .. Enumerable.Range(0, 6).SelectMany(i => (byte[][])[MotionTests.Gif(i, 40, 30, 5), MotionTests.WebPOf(i, 40, 30, 4)])];
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
-        var limits = new PhotoLimits { MaxPixels = 200_000 };
+        var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 };
         var (round, done) = (0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
@@ -312,7 +321,9 @@ public sealed class WholeWayTests
         Assert.InRange(done, round / 10, round);
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
 
-        PhotoRequest Any() => new()
+        PhotoRequest Any() => random.Next(2) == 0 ? Still() : Still() with { KeepAnimation = true, Document = null, Output = random.Next(3) switch { 0 => PhotoOutput.WebP, 1 => PhotoOutput.WebPLossless, _ => PhotoOutput.Auto } };
+
+        PhotoRequest Still() => new()
         {
             Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
             Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
