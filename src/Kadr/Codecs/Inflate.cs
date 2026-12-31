@@ -80,18 +80,23 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
         while (true)
         {
             seen += _filled - _read;
+            Spare |= seen > 0;
             _read = _filled;
             // The final byte can fill the allowance exactly, with the end code and checksum still to read.
             if (seen > Extra || _state is State.Short) return true;
             if (_state == State.Broken) return false;
             if (_state == State.Ended)
             {
-                if (_at + 4 > _end) Load();
+                Load();
+                Spare |= _at + 4 < _end;
                 return _at + 4 > _end || BinaryPrimitives.ReadUInt32BigEndian(_data.AsSpan(_at)) == _checksum;
             }
             More();
         }
     }
+
+    /// <summary>Whether <see cref="Sound"/> has seen anything behind what was asked for, unpacked or not.</summary>
+    public bool Spare { get; private set; }
 
     [MethodImpl(Lanes.Hot)]
     private void More()

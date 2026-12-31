@@ -108,7 +108,7 @@ Counting characters in the order they are read, 95.2% become 97.3% at 2000 px, b
 
 ## Only the metadata
 
-`KeepEncoded` copies the compressed picture into a new file and leaves out everything that is not needed to show it. What stays is a list, not what goes, so an unknown kind of metadata goes as well.
+`KeepEncoded` copies the compressed picture into a new file and leaves out everything that is not needed to show it. What stays is a list, not what goes, so an unknown kind of metadata goes as well. When the decoder finds more in the compressed data than the picture, the photo is saved anew: behind the checksum of a PNG, before a marker inside a JPEG scan, at the end of a part of a WebP. Of 834 files at hand this concerned none but three WebP with two or three zeros there, which are let through.
 
 - The new file is the one that is decoded, so what is handed out has been read in full, as with every other result.
 - It is only for a picture that is upright and in sRGB. The orientation and the profile are metadata too, and without them the colours or the way up would change.
@@ -488,7 +488,7 @@ Tried and left out:
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
 - A GIF, BMP, AVIF or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once. What an AVIF hides behind its crop counts as well.
-- The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.6 GB.
+- The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.6 GB. A progressive JPEG inside a TIFF is unpacked whole, 680 MB for a thumbnail and 820 MB with four inks.
 - Code tables of a lossless WebP take at most 64 MB.
 - A GIF of 60 KB can have thousands of frames of 4000×4000. An animation is therefore counted before the first frame is decoded: at most 1000 frames and 250 million pixels in all of them by default, whatever little of each changes. The same holds for the frames of the result. Between the frames work can be cancelled.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.

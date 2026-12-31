@@ -84,9 +84,9 @@ new PhotoRequest { Width = 2000, Document = new() { Upright = true } }
 // The corners of the sheet, for a person to correct before they go into PhotoDocument.Sheet.
 PhotoSheet? sheet = Photo.FindSheet(bytes);
 
-// Scans and faxes in TIFF, every page. Browsers do not show TIFF, so it is let in only when asked for.
+// Scans and faxes in TIFF, up to 50 pages. Browsers do not show TIFF, so it is let in only when asked for. A small file can have thousands of large pages, so set a limit.
 var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
-var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, Photo.Inspect(bytes)?.Pages ?? 1).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
+var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, Math.Min(Photo.Inspect(bytes)?.Pages ?? 1, 50)).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
 
 // A page that a PDF library has drawn, straight from its memory.
 var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.Bgra), new PhotoRequest { Width = 800 });

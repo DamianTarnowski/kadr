@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 using System.Text;
 using SkiaSharp;
 using Xunit;
@@ -208,6 +209,102 @@ public sealed class KeepTests
                 if (Photo.Process(burdened, new() { Output = PhotoOutput.Png, KeepEncoded = true }) is PhotoResult.Done done) Assert.DoesNotContain(Secret, Encoding.Latin1.GetString(done.Bytes));
         // A palette that is only advice goes, and the picture stays as it is.
         Assert.Equal(many, Done(Photo.Process(With(many, "PLTE"u8, 33), new() { Output = PhotoOutput.Png, KeepEncoded = true })).Bytes);
+    }
+
+    [Theory, MemberData(nameof(Kinds))]
+    public void Nothing_hides_behind_the_compressed_picture(string kind)
+    {
+        var (clean, output) = Clean(kind);
+        var request = new PhotoRequest { Output = output, KeepEncoded = true };
+        clean = Done(Photo.Process(clean, request)).Bytes;
+        Assert.Equal(clean, Done(Photo.Process(clean, request)).Bytes);
+        var all = output switch { PhotoOutput.Jpeg => InScans(clean), PhotoOutput.Png => InPacked(clean), _ => InChunks(clean) };
+        Assert.InRange(all.Count, 2, 100);
+        foreach (var file in all)
+        {
+            Assert.Contains(Secret, Encoding.Latin1.GetString(file));
+            Assert.Equal(Pixels(clean), Pixels(file)); // it does no harm to the picture
+            var anew = Done(Photo.Process(file, request with { KeepEncoded = false })).Bytes;
+            Assert.DoesNotContain(Secret, Encoding.Latin1.GetString(anew));
+            Assert.Equal(anew, Done(Photo.Process(file, request)).Bytes);
+            foreach (var result in Photo.ProcessMany(file, [request, request])) Assert.Equal(anew, Done(result).Bytes);
+        }
+    }
+
+    /// <summary>Something before every marker that ends a scan or a part of one, and behind one marker too many.</summary>
+    private static List<byte[]> InScans(byte[] jpeg)
+    {
+        var (result, secret, inside) = (new List<byte[]>(), Encoding.ASCII.GetBytes(Secret), false);
+        for (var at = 2; Codecs.Jpeg.NextMarker(jpeg, ref at, out var marker);)
+        {
+            var again = marker is >= 0xD0 and <= 0xD7;
+            if (inside) result.Add([.. jpeg.AsSpan(0, at - 2), .. secret, .. jpeg.AsSpan(at - 2)]);
+            if (inside && !again) result.Add([.. jpeg.AsSpan(0, at - 2), 0xFF, 0xD0, .. secret, .. jpeg.AsSpan(at - 2)]);
+            if (marker == 0xD9) break;
+            if (!again) (inside, at) = (marker == 0xDA, at + BinaryPrimitives.ReadUInt16BigEndian(jpeg.AsSpan(at)));
+        }
+        return result;
+    }
+
+    /// <summary>Something behind the checksum of the packed data, in the same chunk and in one more, and at the end of what they unpack to.</summary>
+    private static List<byte[]> InPacked(byte[] png)
+    {
+        var (first, packed, secret) = (0, new MemoryStream(), Encoding.ASCII.GetBytes(Secret));
+        for (var at = 8; at < png.Length; at += 12 + BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(at)))
+        {
+            if (!png.AsSpan(at + 4).StartsWith("IDAT"u8)) continue;
+            if (first == 0) first = at;
+            packed.Write(png.AsSpan(at + 8, BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(at))));
+        }
+        packed.Position = 0;
+        using var rows = new MemoryStream();
+        new ZLibStream(packed, CompressionMode.Decompress).CopyTo(rows);
+        rows.Write(secret);
+        using var longer = new MemoryStream();
+        using (var writer = new ZLibStream(longer, CompressionLevel.NoCompression, leaveOpen: true)) writer.Write(rows.ToArray());
+        return [With([.. packed.ToArray(), .. secret]), With(packed.ToArray(), secret), With(longer.ToArray())];
+
+        byte[] With(params byte[][] bodies)
+        {
+            byte[] file = [.. png.AsSpan(0, first)];
+            foreach (var body in bodies)
+            {
+                var length = new byte[4];
+                BinaryPrimitives.WriteInt32BigEndian(length, body.Length);
+                file = [.. file, .. length, .. "IDAT"u8, .. body, 0, 0, 0, 0];
+            }
+            file = [.. file, .. png.AsSpan(png.Length - 12)];
+            PngTests.FixChecksums(file);
+            return file;
+        }
+    }
+
+    /// <summary>Something at the end of the colours, of the opacity, and of the first of the two parts that lossy colours have.</summary>
+    private static List<byte[]> InChunks(byte[] webp)
+    {
+        var (result, secret) = (new List<byte[]>(), Encoding.ASCII.GetBytes(Secret));
+        for (int at = 12, length; at < webp.Length; at += 8 + length + (length & 1))
+        {
+            length = BinaryPrimitives.ReadInt32LittleEndian(webp.AsSpan(at + 4));
+            if (webp.AsSpan(at).StartsWith("VP8X"u8)) continue;
+            Add(at, length, length);
+            Add(at, length, length, extra: 4); // the same, but the length of the chunk is odd or even the other way
+            if (!webp.AsSpan(at).StartsWith("VP8 "u8)) continue;
+            var tag = webp[at + 8] | webp[at + 9] << 8 | webp[at + 10] << 16;
+            Add(at, length, 10 + (tag >> 5));
+            var (file, more) = (result[^1], tag + (secret.Length << 5));
+            (file[at + 8], file[at + 9], file[at + 10]) = ((byte)more, (byte)(more >> 8), (byte)(more >> 16));
+        }
+        return result;
+
+        void Add(int at, int length, int place, int extra = 1)
+        {
+            byte[] body = [.. webp.AsSpan(at + 8, place), .. secret, .. new byte[extra - 1], .. webp.AsSpan(at + 8 + place, length - place)];
+            byte[] file = [.. webp.AsSpan(0, at + 8), .. body, .. new byte[body.Length & 1], .. webp.AsSpan(at + 8 + length + (length & 1))];
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 4), body.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(4), file.Length - 8);
+            result.Add(file);
+        }
     }
 
     private static byte[] Stripes() => Codecs.Png.Encode(new(32, 32, [.. Enumerable.Range(0, 32 * 32).SelectMany(i => new[] { (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)255 })]));

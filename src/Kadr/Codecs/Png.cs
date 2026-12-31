@@ -14,6 +14,9 @@ internal sealed record Pixels(int Width, int Height, byte[] Rgba)
 {
     /// <summary>Of a file with 16 bits a sample: whether the decoder saw that no pixel without opacity has a colour. In these 8 bits a dark one could no longer be seen.</summary>
     public bool NothingHidden { get; init; }
+
+    /// <summary>Whether more lies in the compressed data than the picture. It does no harm here, but must not be handed on with them.</summary>
+    public bool Spare { get; init; }
 }
 
 /// <summary>
@@ -81,7 +84,7 @@ internal static class Png
         if (h is { Depth: 8, Colour: 6, Interlaced: false } or { Depth: 8, Colour: 2, Interlaced: false } && (h.Colour == 6 || transparency.Length < 6))
         {
             if (!UnpackPhoto(h.Width, h.Height, h.Colour == 6, ref data, MemoryMarshal.Cast<byte, uint>(result.AsSpan()), ct)) return null;
-            return data.Sound() ? new(h.Width, h.Height, result) : null;
+            return data.Sound() ? new(h.Width, h.Height, result) { Spare = data.Spare } : null;
         }
         foreach (var (x, y, stepX, stepY) in h.Interlaced ? Passes : [(0, 0, 1, 1)])
         {
@@ -107,7 +110,7 @@ internal static class Png
                 (row, above) = (above, row);
             }
         }
-        return data.Sound() ? new(h.Width, h.Height, result) { NothingHidden = h.Depth == 16 && !hidden } : null;
+        return data.Sound() ? new(h.Width, h.Height, result) { NothingHidden = h.Depth == 16 && !hidden, Spare = data.Spare } : null;
     }
 
     /// <summary>

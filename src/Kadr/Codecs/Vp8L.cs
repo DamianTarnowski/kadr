@@ -45,8 +45,9 @@ internal static class Vp8L
 
     /// <summary>Fills <paramref name="pixels"/> with ARGB values. <paramref name="data"/> starts after the signature and the size. False for a damaged file.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static bool Decode(ReadOnlySpan<byte> data, int width, int height, Span<uint> pixels, CancellationToken ct)
+    public static bool Decode(ReadOnlySpan<byte> data, int width, int height, Span<uint> pixels, out bool spare, CancellationToken ct)
     {
+        spare = false;
         var bits = new Bits(data);
         var transforms = new List<Transform>(4);
         var (used, stored) = (0, width);
@@ -79,6 +80,7 @@ internal static class Vp8L
             }
         }
         if (!Picture(ref bits, stored, height, pixels[..(stored * height)], true, ct)) return false;
+        spare = bits.Left > 3; // old writers fill up to three with zeros
         Undo(transforms, pixels, height, ct);
         return true;
     }
@@ -598,6 +600,9 @@ internal static class Vp8L
 
         /// <summary>Bits ready to be read. Below zero, more was read than the file has.</summary>
         public int Count { get; private set; }
+
+        /// <summary>Whole bytes that nothing has asked for.</summary>
+        public readonly int Left => _data.Length - _at + (Count >> 3);
 
         /// <summary>At least 56 bits are ready afterwards, unless the file ends.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
