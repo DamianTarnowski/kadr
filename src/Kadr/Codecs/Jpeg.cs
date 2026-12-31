@@ -805,6 +805,9 @@ internal sealed class Jpeg : Rows
         /// <summary>Stands in the place of the zeros when nothing follows in the block.</summary>
         public const int Nothing = 64 << 8;
 
+        /// <summary>Added to the length of a code when its value did not fit behind it. In the place of the value there is then its size.</summary>
+        public const int Apart = 128;
+
         /// <summary>Code and value in one step, for those that fit together: value, zeros before it, bits used.</summary>
         public readonly int[] Shortcut = new int[1 << ShortcutBits];
         private readonly int[] _limit = new int[18], _offset = new int[17];
@@ -824,6 +827,7 @@ internal sealed class Jpeg : Rows
                     if (length <= FastBits) table.Fast.AsSpan(code << FastBits - length, 1 << FastBits - length).Fill((ushort)(length << 8 | symbols[at]));
                     var (zeros, size) = (symbols[at] >> 4, symbols[at] & 15);
                     var free = ShortcutBits - length - size;
+                    if (length <= ShortcutBits && free < 0) table.Shortcut.AsSpan(code << ShortcutBits - length, 1 << ShortcutBits - length).Fill(size << 16 | zeros << 8 | Apart | length);
                     if (free < 0) continue;
                     if (symbols[at] == 0) table.Shortcut.AsSpan(code << free, 1 << free).Fill(Nothing | length);
                     if (size == 0) continue;
@@ -873,15 +877,17 @@ internal sealed class Jpeg : Rows
             var at = Position;
             while (_count <= 56)
             {
-                if (_count <= 32 && at + 4 <= _data.Length && _made == 0)
+                if (at + 8 <= _data.Length && _made == 0)
                 {
-                    var next = BinaryPrimitives.ReadUInt32BigEndian(_data[at..]);
-                    if (((~next - 0x01010101) & next & 0x80808080) == 0) // none of the four bytes is 0xFF
+                    var next = BinaryPrimitives.ReadUInt64BigEndian(_data[at..]);
+                    if (((~next - 0x0101010101010101) & next & 0x8080808080808080) == 0) // none of the eight bytes is 0xFF
                     {
-                        _bits |= (ulong)next << 32 - _count;
-                        _count += 32;
-                        at += 4;
-                        continue;
+                        // Bits that do not count yet are put in again next time, with the same values.
+                        var bytes = 64 - _count >> 3;
+                        _bits |= next >> _count;
+                        _count += bytes * 8;
+                        at += bytes;
+                        break;
                     }
                 }
                 var value = 0;
@@ -902,7 +908,7 @@ internal sealed class Jpeg : Rows
         {
             if (_count < 32) Fill();
             int size, average = c.Dc!.Shortcut[(int)(_bits >> 64 - Huffman.ShortcutBits)];
-            if (average != 0 && (average & 0xFF00) == 0)
+            if (average != 0 && (average & (0xFF00 | Huffman.Apart)) == 0)
             {
                 _bits <<= average & 255;
                 _count -= average & 255;
@@ -927,7 +933,7 @@ internal sealed class Jpeg : Rows
                     (bits, count) = (_bits, _count);
                 }
                 var entry = shortcut[(int)(bits >> 64 - Huffman.ShortcutBits)];
-                if (entry != 0)
+                if ((byte)(entry - 1) < Huffman.Apart - 1)
                 {
                     bits <<= entry & 255;
                     count -= entry & 255;
@@ -938,6 +944,14 @@ internal sealed class Jpeg : Rows
                         return (entry & 0xFF00) == Huffman.Nothing ? end : -1;
                     }
                     block[ZigZag[k]] = (short)(entry >> 16);
+                    end = k;
+                    continue;
+                }
+                if (entry != 0)
+                {
+                    k += entry >> 8 & 255;
+                    if (k > 63) return -1;
+                    block[ZigZag[k]] = (short)Behind(entry, ref bits, ref count);
                     end = k;
                     continue;
                 }
@@ -963,6 +977,19 @@ internal sealed class Jpeg : Rows
             return end;
         }
 
+        /// <summary>The value behind a code, when the table holds only its size.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int Behind(int entry, ref ulong bits, ref int count)
+        {
+            var (length, size) = (entry & Huffman.Apart - 1, entry >> 16);
+            bits <<= length;
+            // A value that begins with a zero is negative. Which one it is cannot be guessed, so there is no jump here.
+            var value = (int)(bits >> 64 - size) + (int)(~(long)bits >> 63 & (-1L << size) + 1);
+            bits <<= size;
+            count -= length + size;
+            return value;
+        }
+
         /// <summary>The first look at some frequencies of one block of a progressive file.</summary>
         [MethodImpl(Lanes.Hot)]
         public bool Band(Huffman table, scoped Span<short> block, ReadOnlySpan<byte> places, ref ulong filled, int first, int last, int shift, ref int endOfBand)
@@ -978,7 +1005,7 @@ internal sealed class Jpeg : Rows
                     (bits, count) = (_bits, _count);
                 }
                 var entry = shortcut[(int)(bits >> 64 - Huffman.ShortcutBits)];
-                if (entry != 0)
+                if ((byte)(entry - 1) < Huffman.Apart - 1)
                 {
                     bits <<= entry & 255;
                     count -= entry & 255;
@@ -989,6 +1016,14 @@ internal sealed class Jpeg : Rows
                         return (entry & 0xFF00) == Huffman.Nothing;
                     }
                     block[places[k]] = (short)((entry >> 16) << shift);
+                    filled |= 1ul << k;
+                    continue;
+                }
+                if (entry != 0)
+                {
+                    k += entry >> 8 & 255;
+                    if (k > last) return false;
+                    block[places[k]] = (short)(Behind(entry, ref bits, ref count) << shift);
                     filled |= 1ul << k;
                     continue;
                 }
