@@ -178,12 +178,13 @@ internal sealed class TiffPage
 
         var samples = file.Number(table, 277, 1);
         if (samples == 0) return null;
-        if (samples > 16) missing = $"{samples} channels";
+        if (samples > 8) missing = $"{samples} channels";
         var depths = file.Find(table, 258);
         var bits = depths.Count > 0 ? file.Value(depths, 0) : 1;
         for (var i = 1; i < depths.Count && i < samples; i++) if (file.Value(depths, i) != bits) missing = "channels of different depths";
         if (bits is not (1 or 2 or 4 or 8 or 16)) missing = $"samples of {bits} bits";
-        if (file.Number(table, 339, 1) is not (1 or 4)) missing = "samples that are not whole numbers above zero";
+        var formats = file.Find(table, 339);
+        for (var i = 0; i < formats.Count && i < samples; i++) if (file.Value(formats, i) is not (1 or 4)) missing = "samples that are not whole numbers above zero";
         if (missing is not null) return null;
         (page.Samples, page.Bits) = ((int)samples, (int)bits);
 
@@ -235,11 +236,20 @@ internal sealed class TiffPage
         (page.PieceWidth, page.PieceHeight) = ((int)wide, (int)high);
         var (across, down) = ((page.Width + wide - 1) / wide, (page.Height + high - 1) / high);
         var pieces = across * down * (page.Apart ? page.Samples : 1); // each of the three is small enough for this
-        (page.Places, page.Lengths) = (file.Find(table, tiled ? 324 : 273), file.Find(table, tiled ? 325 : 279));
+        // The first programs with tiles listed them under the tags of strips.
+        if (tiled) (page.Places, page.Lengths) = (file.Find(table, 324), file.Find(table, 325));
+        if (page.Places.Count == 0) (page.Places, page.Lengths) = (file.Find(table, 273), file.Find(table, 279));
         if (pieces > page.Places.Count || page.Lengths.Count > 0 && pieces > page.Lengths.Count) return null;
         if (pieces > MostPieces)
         {
             missing = $"a page in {pieces} pieces";
+            return null;
+        }
+        // A tile is unpacked over its whole width, however little of it lies in the page, so a small page must not stand for a huge one. Tiles no larger than the page
+        // never cover four times as much, and the usual ones may be larger than a small page.
+        if (across * wide * (down * high) > Math.Max(4L * page.Width * page.Height, 1 << 24))
+        {
+            missing = "tiles far larger than the page";
             return null;
         }
         (page.Across, page.Down) = ((int)across, (int)down);

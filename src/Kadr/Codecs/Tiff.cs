@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 
 namespace Kadr.Codecs;
 
@@ -60,9 +61,10 @@ internal static class Tiff
         {
             TiffPage.PackBits => new TiffRuns(),
             TiffPage.Lzw => new TiffLzw(),
-            TiffPage.Jpeg => new TiffJpeg(page, file.Bytes(page.Tables), ct),
+            TiffPage.Jpeg => new TiffJpeg(page, file.Bytes(page.Tables), maxPixels, ct),
             _ => (TiffPacking)new TiffPlain(),
         };
+        var photo = packing is TiffJpeg { Paints: true } one ? one : null;
         var shades = Shades(file, page);
         var upper = file.Little ? 1 : 0; // where the upper byte of a sample lies
         var row = GC.AllocateUninitializedArray<byte>(page.Stride);
@@ -79,6 +81,7 @@ internal static class Tiff
                 var packed = Piece(file, data, page, plane * page.Across * page.Down + piece);
                 if (page.LowFirst)
                 {
+                    // On purpose for every packing and depth, as the common readers do it: the bits of all the data are turned, before anything is unpacked.
                     if (turned.Length < packed.Length) turned = GC.AllocateUninitializedArray<byte>(packed.Length);
                     TurnBits(packed, turned);
                     packed = turned.AsSpan(0, packed.Length);
@@ -94,6 +97,11 @@ internal static class Tiff
                 for (var y = top; y < top + down; y++)
                 {
                     if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
+                    if (photo is not null)
+                    {
+                        if (!photo.Paint(packed, pixels.Slice(y * width + left, across))) return null;
+                        continue;
+                    }
                     if (!packing.Next(packed, row))
                     {
                         if (fax is { Uncompressed: true }) missing = "a fax with pixels that are not packed";
@@ -216,7 +224,13 @@ internal static class Tiff
         {
             if (page.Bits == 8 && page.Samples == 3)
             {
-                for (int x = 0, from = 0; x + 3 < to.Length; x += 4, from += 3) (to[x], to[x + 1], to[x + 2], to[x + 3]) = (row[from], row[from + 1], row[from + 2], 255);
+                var i = 0;
+                if (Vector128.IsHardwareAccelerated)
+                {
+                    var (order, opaque) = (Vector128.Create((byte)0, 1, 2, 255, 3, 4, 5, 255, 6, 7, 8, 255, 9, 10, 11, 255), Vector128.Create(0xFF000000));
+                    for (; i + 4 <= pixels.Length && i * 3 + 16 <= row.Length; i += 4) (Vector128.Shuffle(Vector128.Create(row.Slice(i * 3, 16)), order).AsUInt32() | opaque).CopyTo(pixels[i..]);
+                }
+                for (var from = i * 3; i < pixels.Length; i++, from += 3) pixels[i] = 0xFF000000 | (uint)(row[from] | row[from + 1] << 8 | row[from + 2] << 16);
                 return;
             }
             pixels.Fill(0xFF000000);
@@ -237,7 +251,17 @@ internal static class Tiff
     [MethodImpl(Lanes.Hot)]
     private static void Add(Span<byte> row, bool wide, int step, bool little)
     {
-        if (!wide) for (var i = step; i < row.Length; i++) row[i] += row[i - step];
+        if (!wide && step == 3)
+        {
+            var (red, green, blue) = ((byte)0, (byte)0, (byte)0);
+            for (var i = 0; i + 2 < row.Length; i += 3)
+            {
+                row[i] = red += row[i];
+                row[i + 1] = green += row[i + 1];
+                row[i + 2] = blue += row[i + 2];
+            }
+        }
+        else if (!wide) for (var i = step; i < row.Length; i++) row[i] += row[i - step];
         else if (little) for (var i = step * 2; i + 1 < row.Length; i += 2) BinaryPrimitives.WriteUInt16LittleEndian(row[i..], (ushort)(BinaryPrimitives.ReadUInt16LittleEndian(row[i..]) + BinaryPrimitives.ReadUInt16LittleEndian(row[(i - step * 2)..])));
         else for (var i = step * 2; i + 1 < row.Length; i += 2) BinaryPrimitives.WriteUInt16BigEndian(row[i..], (ushort)(BinaryPrimitives.ReadUInt16BigEndian(row[i..]) + BinaryPrimitives.ReadUInt16BigEndian(row[(i - step * 2)..])));
     }

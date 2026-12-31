@@ -302,7 +302,7 @@ public sealed class TiffTests
         {
             ([.. "II+\0"u8, 8, 0, 0, 0, .. new byte[40]], "BigTIFF"), ([.. "MM\0+"u8, 0, 8, 0, 0, .. new byte[40]], "BigTIFF"),
             (With((259, 6)), "JPEG in the old way"), (With((259, 34_712)), "JPEG 2000"), (With((259, 50_000)), "Zstandard"), (With((259, 50_001)), "WebP"), (With((259, 777)), "777"),
-            (With((262, 8)), "Lab"), (With((262, 6)), "YCbCr"), (With((262, 32_803)), "raw photo"), (With((262, 4)), "mask"), (With((339, 3)), "whole numbers"), (With((277, 40)), "40 channels"),
+            (With((262, 8)), "Lab"), (With((262, 6)), "YCbCr"), (With((262, 32_803)), "raw photo"), (With((262, 4)), "mask"), (With((339, 3)), "whole numbers"), (With((277, 40)), "40 channels"), (Formats(1, 1, 3), "whole numbers"),
             (TiffSample.Write(rgb with { Bits = 16, Value = Rough(16), Tags = [(339, 2)] }), "whole numbers"), (TiffSample.Write(rgb with { Bits = 32, Pieces = [new byte[61 * 47 * 12]] }), "32 bits"),
             (TiffSample.Write(rgb with { Bits = 12, Pieces = [new byte[61 * 47 * 5]] }), "12 bits"), (With((50_706, 1)), "raw photo"), (With((254, 1), (330, 8)), "raw photo"),
             (TiffSample.Write(rgb with { Packing = TiffPage.Lzw, Tags = [(317, 3)] }), "predictor"), (TiffSample.Write(Sample("4 bits") with { Packing = TiffPage.Deflate, Tags = [(317, 2)] }), "predictor"),
@@ -317,6 +317,19 @@ public sealed class TiffTests
         Assert.Contains("100001 pieces", missing);
 
         byte[] With(params (int, long)[] tags) => TiffSample.Write(rgb with { Tags = tags });
+
+        // Every sample has a format of its own. Three of them do not fit into the table, so they are put behind the file.
+        byte[] Formats(params short[] formats)
+        {
+            byte[] some = [.. With((339, 1)), 0, 0, 0, 0, 0, 0];
+            var read = new TiffFile(some);
+            var at = read.Find(read.Pages[0], 339).At - 8;
+            BinaryPrimitives.WriteInt16LittleEndian(some.AsSpan(at + 2), 3);
+            BinaryPrimitives.WriteInt32LittleEndian(some.AsSpan(at + 4), 3);
+            BinaryPrimitives.WriteInt32LittleEndian(some.AsSpan(at + 8), some.Length - 6);
+            for (var i = 0; i < 3; i++) BinaryPrimitives.WriteInt16LittleEndian(some.AsSpan(some.Length - 6 + i * 2), formats[i]);
+            return some;
+        }
     }
 
     [Fact]
@@ -330,6 +343,14 @@ public sealed class TiffTests
         // Palettes of some programs hold bytes in place of 16 bits.
         var palette = Sample("palette of 16");
         Assert.Equal(palette.Expected(), Decode(TiffSample.Write(palette with { Palette = [.. palette.Palette.Select(p => (ushort)(p >> 8))] }))!.Rgba);
+        // The first programs with tiles listed them under the tags of strips.
+        var tiles = TiffSample.Write(Sample("RGB, Deflate, tiles"));
+        var read = new TiffFile(tiles);
+        var table = read.Pages[0];
+        Assert.Equal(0, read.Find(table, 273).Count);
+        for (var at = table + 2; at < tiles.Length - 12; at += 12)
+            if (BinaryPrimitives.ReadUInt16LittleEndian(tiles.AsSpan(at)) is (324 or 325) and var old) BinaryPrimitives.WriteUInt16LittleEndian(tiles.AsSpan(at), (ushort)(old == 324 ? 273 : 279));
+        Assert.Equal(Sample("RGB, Deflate, tiles").Expected(), Decode(tiles)!.Rgba);
         foreach (var tag in new[] { 256, 257, 273 }) Assert.Equal(PhotoRejection.Damaged, Refused(TiffSample.Write(Sample("RGB") with { Tags = [(tag, -1)] })).Reason);
         Assert.Equal(PhotoRejection.Damaged, Refused(TiffSample.Write(Sample("RGB, LZW, differences") with { Tags = [(279, -1)] })).Reason);
         Assert.Equal(PhotoRejection.Damaged, Refused(TiffSample.Write(Sample("palette") with { Palette = [1, 2, 3, 4] })).Reason);
@@ -399,6 +420,34 @@ public sealed class TiffTests
         // Blank pages are small, and good.
         var blank = new TiffSample(Side, Side, (_, _, _) => 0) { Bits = 1, Samples = 1, Meaning = 0, Packing = TiffPage.Fax4, Pieces = [[.. Enumerable.Repeat((byte)255, Side / 8)]] };
         Assert.True(Decode(TiffSample.Write(blank))!.Rgba.AsSpan().IndexOfAnyExcept((byte)255) < 0);
+    }
+
+    /// <summary>Only a corner of a tile may lie in the page, but all of it has to be unpacked.</summary>
+    [Fact]
+    public void Tiles_far_larger_than_the_page_are_turned_away()
+    {
+        TiffSample narrow = new(1, 16_384, (_, _, _) => 0) { Bits = 16, Samples = 8, Packing = TiffPage.Lzw, Tile = (65_536, 4096) }, dot = new(1, 1, (_, _, _) => 0) { Meaning = TiffPage.Luma, Packing = TiffPage.Jpeg, Tile = (65_520, 65_520) };
+        // As Skia writes it, but progressive, and with a size it does not have.
+        var photo = Kadr.Tests.Samples.Progressive();
+        var frame = photo.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC2]);
+        (photo[frame + 5], photo[frame + 6], photo[frame + 7], photo[frame + 8]) = (0xFF, 0xF0, 0xFF, 0xF0);
+        foreach (var file in new[] { TiffSample.Write(narrow with { Pieces = [.. Enumerable.Repeat(new byte[2_000_000], 4)] }), TiffSample.Write(dot with { Pieces = [[.. photo, .. new byte[9_000_000]]] }) })
+        {
+            var (before, clock) = (GC.GetAllocatedBytesForCurrentThread(), Stopwatch.StartNew());
+            Assert.Null(Tiff.Decode(file, 0, false, 64_000_000, out var missing, TestContext.Current.CancellationToken));
+            Assert.Equal("tiles far larger than the page", missing);
+            Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 1_000_000 && clock.ElapsedMilliseconds < 500);
+        }
+        // What the caller allows holds for the JPEG in a tile as well, but the usual tiles are read whatever it is.
+        foreach (var (side, most, read) in new[] { (256, 1, true), (512, 1, true), (1024, 1, false), (1024, 2_000_000, true) })
+            foreach (var packing in new[] { TiffPage.Jpeg, TiffPage.Lzw })
+            {
+                var small = new TiffSample(1, 1, (_, _, _) => 128) { Samples = 1, Meaning = TiffPage.Black, Packing = packing, Tile = (side, side) };
+                Assert.Equal(read || packing != TiffPage.Jpeg, Tiff.Decode(TiffSample.Write(small), 0, false, most, out _, TestContext.Current.CancellationToken) is not null);
+            }
+        // The largest tiles that are no larger than the page.
+        var half = new TiffSample(2100, 2100, (x, y, _) => x * y >> 8 & 255) { Samples = 1, Meaning = TiffPage.Black, Packing = TiffPage.Deflate, Tile = (2096, 2096) };
+        Assert.Equal(half.Expected(), Decode(TiffSample.Write(half))!.Rgba);
     }
 
     /// <summary>Data that say nothing again and again, up to the largest file, and the smallest tiles there may be.</summary>

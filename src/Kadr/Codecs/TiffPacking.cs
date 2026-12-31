@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Kadr.Codecs;
 
@@ -184,18 +185,36 @@ internal sealed class TiffDeflate : TiffPacking, IDisposable
 }
 
 /// <summary>A JPEG in every strip or tile. Its tables may be kept once for all of them, and the page says what the colours mean.</summary>
-internal sealed class TiffJpeg(TiffPage page, ReadOnlySpan<byte> tables, CancellationToken ct) : TiffPacking
+internal sealed class TiffJpeg(TiffPage page, ReadOnlySpan<byte> tables, long maxPixels, CancellationToken ct) : TiffPacking
 {
     private readonly Jpeg? _tables = tables.IsEmpty ? null : Jpeg.Tables(tables);
     private readonly byte[] _pixels = GC.AllocateUninitializedArray<byte>(page.PieceWidth * 4);
+
+    // A progressive JPEG is in memory whole, so the limit of the caller holds for each of them as well. Tiles of 512 × 512 are common and always small enough.
+    private readonly long _most = Math.Min((long)page.PieceWidth * page.PieceHeight, Math.Max(maxPixels, 512 * 512));
     private Jpeg? _jpeg;
     private int _given;
 
     public override bool Start(ReadOnlySpan<byte> data)
     {
-        _jpeg = Jpeg.Open(data, 1, (long)page.PieceWidth * page.PieceHeight, ct, true, null, _tables, page.Meaning == TiffPage.Luma);
+        _jpeg = Jpeg.Open(data, 1, _most, ct, true, null, _tables, page.Meaning == TiffPage.Luma);
         _given = 0;
         return _jpeg is not null && _jpeg.Width == page.PieceWidth && _jpeg.Channels == (page.Apart ? 1 : page.Samples);
+    }
+
+    /// <summary>Whether the JPEG gives the very pixels of the page, so that <see cref="Paint"/> can take the place of <see cref="Next"/>.</summary>
+    public bool Paints { get; } = !page.Apart && (page.Channels, page.Samples) is (3, 3) || page is { Samples: 1, Meaning: TiffPage.Black };
+
+    /// <summary>The next row, or its beginning, as pixels.</summary>
+    [MethodImpl(Lanes.Hot)]
+    public bool Paint(ReadOnlySpan<byte> data, Span<uint> to)
+    {
+        if (_given++ == _jpeg!.Height) return false;
+        var row = MemoryMarshal.AsBytes(to);
+        if (row.Length == _pixels.Length) return _jpeg.Next(data, row);
+        if (!_jpeg.Next(data, _pixels)) return false;
+        _pixels.AsSpan(0, row.Length).CopyTo(row);
+        return true;
     }
 
     [MethodImpl(Lanes.Hot)]
