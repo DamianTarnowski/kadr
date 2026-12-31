@@ -2,7 +2,7 @@
 
 ## 0.1.0-preview.6 (2026-12-31)
 
-Scans in TIFF, animations, HDR, and files that stay as they are compressed.
+Scans in TIFF, animations, HDR, documents found far more often, and files that stay as they are compressed.
 
 - `PhotoRequest.KeepEncoded`: when nothing about the picture has to change, it stays as it is compressed and loses nothing. Only the metadata goes, also the place where the photo was taken.
 - `PhotoPixels`: a picture that the program already has in memory, such as a page drawn by a PDF library, as RGBA, BGRA, BGRX, RGB, BGR or grey. `PhotoFormat.Pixels` stands for it in `PhotoResult.Done.Source`; it is not a format of files.
@@ -17,6 +17,8 @@ Scans in TIFF, animations, HDR, and files that stay as they are compressed.
 - TIFF files are read, page by page: 1 to 16 bits, grey, palette, RGB and CMYK, strips and tiles, unpacked or packed with PackBits, LZW, Deflate, fax (group 3 and 4) or JPEG. They are for scans and faxes, so they are let in only by `PhotoLimits.Default.Accepting(PhotoFormat.Tiff)`. `PhotoRequest.PageIndex` chooses the page, `PhotoInfo.Pages` counts them.
 - New reasons of a refusal, for whoever has a `switch` over them: `PhotoRejection.NoSuchPage`, for a `PageIndex` that the file does not have. A TIFF is now `FormatNotAllowed` by default; it was `NotSupported`.
 - `Document` finds the sheet more often. On 98 held-out receipts, correct outlines rose from 29 to 56. On all 9,963 frames of the SmartDoc test recordings, correct outlines rose from 5,253 to 8,197 and cuts losing more than 10% of the sheet rose from 17 to 25. It handles more shadows and printed borders, but overlapping white sheets remain difficult. [Evaluation and limitations](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md#photos-of-documents).
+- **To change in your code:** what says where the sheet of paper lies in a photo is now called a sheet, because files have pages too: `PhotoPage` is `PhotoSheet`, `Photo.FindPage` is `Photo.FindSheet`, `PhotoDocument.Page` and `PhotoResult.Done.Page` are `Sheet`. It works as before.
+- `PhotoDocument.Upright` turns a page photographed sideways or upside down so that its text is upright. When that is not clear the page stays as it was. It is off unless asked for. `PhotoResult.Done.Turned` tells what was done. Of 363 photos of printed documents 96% were put right and none wrongly, and none that was upright was turned.
 - PNG files are read in a sixth to three quarters less time and written in about a third less. Photos take 0.1% more room on average, a single one at most 2%. Lossless WebP is read in a quarter less time.
 - [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md): from ImageSharp and SkiaSharp to Kadr.
 

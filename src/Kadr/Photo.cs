@@ -49,17 +49,13 @@ public static class Photo
         await RunAsync(content, Checked(requests), Checked(limits), cancellationToken).ConfigureAwait(false);
 
     /// <summary>
-    /// Finds the sheet of paper in a photo of a document, for example to let a person move its corners before <see cref="PhotoDocument.Page"/> is set to them. Null when no sheet is
-    /// seen clearly, and for a file that <see cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)"/> would turn away. Of a file with several
-    /// pages it looks at the first.
+    /// Finds the sheet of paper in a photo of a document, for example to let a person move its corners before <see cref="PhotoDocument.Sheet"/> is set to them. Null when no sheet is
+    /// seen clearly, and for a file that <see cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)"/> would turn away.
+    /// In a TIFF it looks at the page with this <paramref name="pageIndex"/>, as in <see cref="PhotoRequest.PageIndex"/>.
     /// </summary>
-    /// <exception cref="ArgumentException">The limits make no sense.</exception>
+    /// <exception cref="ArgumentException">The limits make no sense, or <paramref name="pageIndex"/> is below zero.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, PhotoLimits? limits = null, CancellationToken cancellationToken = default) => FindPage(data, limits, 0, cancellationToken);
-
-    /// <summary>The same for the page of a TIFF with this <paramref name="pageIndex"/>, as in <see cref="PhotoRequest.PageIndex"/>. Null when there is no such page.</summary>
-    /// <inheritdoc cref="FindPage(ReadOnlySpan{byte}, PhotoLimits?, CancellationToken)" path="/exception"/>
-    public static PhotoPage? FindPage(ReadOnlySpan<byte> data, PhotoLimits? limits, int pageIndex, CancellationToken cancellationToken = default)
+    public static PhotoSheet? FindSheet(ReadOnlySpan<byte> data, PhotoLimits? limits = null, int pageIndex = 0, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(pageIndex);
         limits = Checked(limits);

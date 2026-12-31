@@ -238,7 +238,7 @@ internal static class Engine
         return null;
     }
 
-    internal static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct, PhotoPage? page = null)
+    internal static PhotoResult Save(Pixels picture, Order order, PhotoHeader header, CancellationToken ct, PhotoSheet? page = null)
     {
         var request = order.Request;
         // A 16-bit PNG must be checked before its samples are rounded to eight bits.
@@ -289,7 +289,7 @@ internal static class Engine
         return picture;
     }
 
-    internal static PhotoResult Result(byte[]? file, int? quality, Look look, Order order, PhotoHeader header, PhotoPage? page = null, int frames = 1)
+    internal static PhotoResult Result(byte[]? file, int? quality, Look look, Order order, PhotoHeader header, PhotoSheet? page = null, int frames = 1)
     {
         var (request, width, height) = (order.Request, order.Width, order.Height);
         if (file is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{width}×{height} cannot be saved as {request.Output}.");

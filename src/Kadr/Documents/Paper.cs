@@ -27,6 +27,7 @@ internal static class Paper
         }
         var source = new Source(data, header, page, limits, ct, left);
         var found = new List<(PhotoCrop Crop, Quad? Page, bool Doubt)>();
+        var turned = new Dictionary<(PhotoCrop, Quad?), int>();
         for (var i = 0; i < results.Length; i++)
         {
             if (requests[i].Document is not { } document) continue;
@@ -38,7 +39,7 @@ internal static class Paper
             }
             Quad? sheet = null;
             var doubt = false;
-            if (document.Page is { } given) sheet = new(Corner(given.TopLeft), Corner(given.TopRight), Corner(given.BottomRight), Corner(given.BottomLeft));
+            if (document.Sheet is { } given) sheet = new(Corner(given.TopLeft), Corner(given.TopRight), Corner(given.BottomRight), Corner(given.BottomLeft));
             else if (document.Straighten)
             {
                 var known = found.FindIndex(one => one.Crop == crop);
@@ -53,7 +54,7 @@ internal static class Paper
                 }
                 else (_, sheet, doubt) = found[known];
             }
-            results[i] = Make(data, source, requests[i], i, crop, sheet, doubt, limits, ct);
+            results[i] = Make(data, source, requests[i], i, crop, sheet, doubt, turned, limits, ct);
         }
         return results;
 
@@ -61,13 +62,13 @@ internal static class Paper
     }
 
     /// <summary>The sheet as an application sees it, or null.</summary>
-    public static PhotoPage? Find(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, CancellationToken ct)
+    public static PhotoSheet? Find(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, CancellationToken ct)
     {
         var source = new Source(data, header, page, limits, ct, new());
         return source.Find(data, new(0, 0, source.Width, source.Height), out var sheet, out _) && sheet is { } quad ? source.Public(quad) : null;
     }
 
-    private static PhotoResult Make(ReadOnlySpan<byte> data, Source source, PhotoRequest request, int index, PhotoCrop crop, Quad? page, bool doubt, PhotoLimits limits, CancellationToken ct)
+    private static PhotoResult Make(ReadOnlySpan<byte> data, Source source, PhotoRequest request, int index, PhotoCrop crop, Quad? page, bool doubt, Dictionary<(PhotoCrop, Quad?), int> turned, PhotoLimits limits, CancellationToken ct)
     {
         var document = request.Document!;
         double width = crop.Width, height = crop.Height;
@@ -86,25 +87,28 @@ internal static class Paper
             var spot = page is { } quad ? new Perspective(quad).Back(x, y) : new Spot((x - crop.X) / crop.Width, (y - crop.Y) / crop.Height);
             focus = new(double.IsFinite(spot.X) ? Math.Clamp(spot.X, 0, 1) : 0.5, double.IsFinite(spot.Y) ? Math.Clamp(spot.Y, 0, 1) : 0.5);
         }
-        var whole = new PhotoHeader(source.Header.Format, (int)width, (int)height);
-        if (Engine.Plan(index, request with { Crop = null, Focus = focus }, whole, 1, limits, out var order) is { } no) return no;
-        var (part, across, down) = (order!.Part, order.Across, order.Down);
-
-        Pixels? picture;
-        if (page is { } corners)
+        if (Plan(0, out var order) is { } no) return no;
+        if (Read(data, 0, order!) is not { } picture) return Engine.Unreadable(source.Header, source.Missing);
+        var turns = 0;
+        if (document.Upright)
         {
-            var view = new Perspective(corners);
-            var cut = new Area(part.Left / width, part.Top / height, part.Width / width, part.Height / height);
-            var wanted = new Quad(view[cut.Left, cut.Top], view[cut.Left + cut.Width, cut.Top], view[cut.Left + cut.Width, cut.Top + cut.Height], view[cut.Left, cut.Top + cut.Height]);
-            if (source.Read(data, wanted, crop, across, down) is not var (large, there)) return Engine.Unreadable(source.Header, source.Missing);
-            source.Flatten(large, request.Background);
-            picture = Straightener.Straighten(large, there, new(0, 0, 1, 1), across, down, ct);
-        }
-        else
-        {
-            picture = source.Read(data, new(part.Left + crop.X, part.Top + crop.Y, part.Width, part.Height), across, down);
-            if (picture is null) return Engine.Unreadable(source.Header, source.Missing);
-            source.Flatten(picture, request.Background);
+            // The finished picture will do when all of the sheet is in it and the letters are large enough. Otherwise the sheet is read once more.
+            if (Whole(order!) && picture.Width * (double)picture.Height >= Math.Min(Upright.Looked, width * height)) turns = Upright.Turns(picture, ct) ?? 0;
+            else if (!turned.TryGetValue((crop, page), out turns))
+            {
+                var shrink = Math.Min(1, Math.Sqrt(Upright.Looked / (width * height)));
+                var large = order! with { Part = new(0, 0, width, height), Across = Math.Max(1, (int)Math.Round(width * shrink)), Down = Math.Max(1, (int)Math.Round(height * shrink)) };
+                if (Read(data, 0, large) is not { } seen) return Engine.Unreadable(source.Header, source.Missing);
+                turned[(crop, page)] = turns = Upright.Turns(seen, ct) ?? 0;
+            }
+            if (turns != 0)
+            {
+                var before = order!;
+                if (Plan(turns, out order) is { } not) return not;
+                if (Whole(before) && Whole(order!) && (order!.Across, order.Down) == (turns == 2 ? (before.Across, before.Down) : (before.Down, before.Across))) picture = Turn.Upright(picture, Way(turns));
+                else if (Read(data, turns, order!) is { } again) picture = again;
+                else return Engine.Unreadable(source.Header, source.Missing);
+            }
         }
         // A sheet that was pointed out or found is one even when little of its paper is seen.
         // Where one may lie on a table, the table could pass for paper and the letters would be lost.
@@ -112,7 +116,44 @@ internal static class Paper
         light?.Apply(picture, ct);
         if (page is not null) Engine.Flatten(picture, request.Background ?? PhotoColor.White); // where the sheet reaches out of the photo
         if (document.Sharpen && (light is not null || page is not null || !document.EvenLight)) Sharpener.Apply(picture, ct);
-        return Engine.Save(picture, order, source.Header, ct, page is { } straightened ? source.Public(straightened) : null);
+        var result = Engine.Save(picture, order!, source.Header, ct, page is { } straightened ? source.Public(straightened) : null);
+        if (result is PhotoResult.Done done) done.Turned = turns * 90;
+        return result;
+
+        // The sheet may be turned clockwise by quarters first, and is then the photo.
+        PhotoResult.Rejected? Plan(int turns, out Engine.Order? order)
+        {
+            var place = focus is { } p ? turns switch { 1 => new(1 - p.Y, p.X), 2 => new(1 - p.X, 1 - p.Y), 3 => new(p.Y, 1 - p.X), _ => p } : focus;
+            var (across, down) = turns is 1 or 3 ? ((int)height, (int)width) : ((int)width, (int)height);
+            return Engine.Plan(index, request with { Crop = null, Focus = place }, new(source.Header.Format, across, down), 1, limits, out order);
+        }
+
+        bool Whole(Engine.Order order) => order.Part.Width * order.Part.Height > width * height - 0.5;
+
+        Pixels? Read(ReadOnlySpan<byte> data, int turns, Engine.Order order)
+        {
+            var (part, across, down) = (order.Part, order.Across, order.Down);
+            Pixels? picture;
+            if (page is { } quad)
+            {
+                var view = new Perspective(new(quad[4 - turns], quad[5 - turns], quad[6 - turns], quad[7 - turns]));
+                var (wide, high) = turns is 1 or 3 ? (height, width) : (width, height);
+                var cut = new Area(part.Left / wide, part.Top / high, part.Width / wide, part.Height / high);
+                var wanted = new Quad(view[cut.Left, cut.Top], view[cut.Left + cut.Width, cut.Top], view[cut.Left + cut.Width, cut.Top + cut.Height], view[cut.Left, cut.Top + cut.Height]);
+                if (source.Read(data, wanted, crop, across, down) is not var (large, there)) return null;
+                source.Flatten(large, request.Background);
+                return Straightener.Straighten(large, there, new(0, 0, 1, 1), across, down, ct);
+            }
+            part = Turn.Back(part, Way(turns), crop.Width, crop.Height);
+            if (turns is 1 or 3) (across, down) = (down, across);
+            picture = source.Read(data, new(part.Left + crop.X, part.Top + crop.Y, part.Width, part.Height), across, down);
+            if (picture is null) return null;
+            source.Flatten(picture, request.Background);
+            return Turn.Upright(picture, Way(turns));
+        }
+
+        // As EXIF calls it.
+        static int Way(int turns) => turns switch { 1 => 6, 2 => 3, 3 => 8, _ => 1 };
     }
 
     /// <summary>The file as something parts can be read from, turned upright. Places are counted in pixels from the upper left corner of the upright photo.</summary>
@@ -240,7 +281,7 @@ internal static class Paper
             if (Header.Format is not (PhotoFormat.Jpeg or PhotoFormat.Bmp)) Engine.Flatten(picture, background ?? PhotoColor.White);
         }
 
-        public PhotoPage Public(Quad quad)
+        public PhotoSheet Public(Quad quad)
         {
             return new(Place(quad.A), Place(quad.B), Place(quad.C), Place(quad.D));
 

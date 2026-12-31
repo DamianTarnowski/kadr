@@ -46,6 +46,15 @@ M. Rusinol.
 Photos without a sheet are from COCO 2017 (https://cocodataset.org) and from
 Wikimedia Commons. None of these photos is part of this software.
 
+Which way up a page is
+----------------------
+
+The numbers in src/Kadr/Documents/Upright.bin were computed by
+eng/train_upright.py from pictures that it draws, without any photo. The words
+in them are drawn with about 120 fonts of Google Fonts, under the SIL Open Font
+License 1.1 and, for two of them, the Apache License 2.0. Neither the fonts nor
+the pictures are part of this software.
+
 WebP
 ----
 The formats were implemented from RFC 6386 and RFC 9649. The tables in

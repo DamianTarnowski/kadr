@@ -101,7 +101,7 @@ var scan = Photo.Process(bytes, new PhotoRequest
 });
 ```
 
-When a page edge is uncertain, an application can show `Photo.FindPage(bytes)` as an editable outline and pass the adjusted corners in `PhotoDocument.Page`. Use `Straighten = false` to keep the full frame. Retain the original when the completeness of a scan matters.
+When a page edge is uncertain, an application can show `Photo.FindSheet(bytes)` as an editable outline and pass the adjusted corners in `PhotoDocument.Sheet`. Use `Straighten = false` to keep the full frame. Retain the original when the completeness of a scan matters.
 
 ```csharp
 // Reading TIFF is opt-in. The page index starts at zero.
@@ -118,7 +118,11 @@ if (Photo.Inspect(bytes) is { Format: PhotoFormat.Tiff } info)
 
 ![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
 
-*`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's.*
+*A synthetic invoice before and after processing with the default document settings.*
+
+Set `Document = new() { Upright = true }` to rotate a sideways or upside-down scan. When Kadr cannot tell which way the text runs, it leaves the orientation unchanged. `photo.Turned` reports the clockwise rotation in degrees.
+
+## What Kadr handles
 
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, AVIF, GIF and BMP get through, and TIFF when you ask for it; the declared content type is ignored.
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.

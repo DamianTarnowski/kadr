@@ -14,7 +14,7 @@ if (args[0] == "find")
     Parallel.For(0, photos.Length, most, i =>
     {
         var (name, path, corners) = photos[i];
-        var page = Photo.FindPage(File.ReadAllBytes(path));
+        var page = Photo.FindSheet(File.ReadAllBytes(path));
         var (alike, kept) = corners is null || page is null ? (0, 0) : Shape.Compare(Shape.Of(corners), Shape.Of(page.Value));
         rows[i] = $"{name}\t{(page is null ? 0 : 1)}\t{alike:0.0000}\t{kept:0.0000}\t{(page is { } p ? string.Join(',', new[] { p.TopLeft, p.TopRight, p.BottomRight, p.BottomLeft }.Select(c => $"{c.X:0.00000},{c.Y:0.00000}")) : "")}";
     });
@@ -93,7 +93,7 @@ internal static class Shape
 {
     public static (double X, double Y)[] Of(double[] c) => [(c[0], c[1]), (c[2], c[3]), (c[4], c[5]), (c[6], c[7])];
 
-    public static (double X, double Y)[] Of(PhotoPage p) => [(p.TopLeft.X, p.TopLeft.Y), (p.TopRight.X, p.TopRight.Y), (p.BottomRight.X, p.BottomRight.Y), (p.BottomLeft.X, p.BottomLeft.Y)];
+    public static (double X, double Y)[] Of(PhotoSheet p) => [(p.TopLeft.X, p.TopLeft.Y), (p.TopRight.X, p.TopRight.Y), (p.BottomRight.X, p.BottomRight.Y), (p.BottomLeft.X, p.BottomLeft.Y)];
 
     public static (double X, double Y)[] Of(Quad q, int width, int height) => [.. new[] { q.A, q.B, q.C, q.D }.Select(s => ((s.X + 0.5) / width, (s.Y + 0.5) / height))];
 

@@ -48,8 +48,8 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, Look look, PhotoHeader source, PhotoPage? page = null, int frames = 1) =>
-            (Bytes, Output, Quality, Width, Height, AverageColor, Fingerprint, Source, Page, Frames) = (bytes, output, quality, width, height, look.Colour, look.Fingerprint(), source, page, frames);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, Look look, PhotoHeader source, PhotoSheet? sheet = null, int frames = 1) =>
+            (Bytes, Output, Quality, Width, Height, AverageColor, Fingerprint, Source, Sheet, Frames) = (bytes, output, quality, width, height, look.Colour, look.Fingerprint(), source, sheet, frames);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
@@ -83,8 +83,11 @@ public abstract class PhotoResult
         /// <summary>What came in. Of a file with several pages it is the one that was asked for.</summary>
         public PhotoHeader Source { get; }
 
-        /// <summary>The sheet of paper that was straightened, found by itself or given in <see cref="PhotoDocument.Page"/>; null when the whole photo was kept.</summary>
-        public PhotoPage? Page { get; }
+        /// <summary>The sheet of paper that was straightened, found by itself or given in <see cref="PhotoDocument.Sheet"/>; null when the whole photo was kept.</summary>
+        public PhotoSheet? Sheet { get; }
+
+        /// <summary>How far <see cref="PhotoDocument.Upright"/> turned the page so that its text is upright: 0, 90, 180 or 270 degrees clockwise, counted from the photo as people see it.</summary>
+        public int Turned { get; internal set; }
 
         /// <summary>Content type to store and serve the file with.</summary>
         public string ContentType => Output switch

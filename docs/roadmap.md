@@ -77,6 +77,22 @@ Real sheets are not as flat as drawn ones, so in life the error is larger than 0
 
 Drawn again in another way (`train_page.py draw`, 1,000 photos with other grounds than those for learning, much harder: folds, crumpled paper, shadows as dark as the table), the version before found 417 of 803 sheets, 338 rightly, and cut 75. Now it is 441, 410 and 13. On 197 grounds without a sheet both see one twice.
 
+**Which way up?** `PhotoDocument.Upright` turns the page by quarters until its text is upright, and says "not clear" by leaving it alone. It is off unless asked for. The letters are found in a copy of at most a million pixels and put in lines, which tells lines across the page from lines down it. Up to 64 pieces of the lines, 24 by 64 pixels each, then go through a small convolutional network that says how much more a piece looks like text upright than like text upside down. The page is turned only when the pieces agree far more than chance would have it, and when each says enough on average, because rows of the same bar over and over also agree.
+
+The network has 19,124 numbers, `Upright.bin`, SHA-256 `8f14dbea7aab65277bf8793f2de8f6de1116a1590a296c1ad8697d4880ac34a2`. `eng/train_upright.py` makes it from pictures that it draws itself: words in about 120 fonts of Google Fonts (the SIL Open Font License, two of them the Apache License 2.0), bent, blurred, faded and saved as JPEG, and dirt, bars and shapes of which it should have no opinion. No photo was used for learning, and neither the fonts nor the pictures are in the library. The margins were chosen on the photos of the table, except for the half of the receipts marked as kept, which was measured once, after everything was settled. The sheets were laid flat first, by the corners that come with the sets, and each was tried in all four positions.
+
+| | photos | upright: turned by mistake | turned by 90, 180, 270: put right | put wrong |
+|---|---|---|---|---|
+| Receipts, the half kept for the test | 98 | 0 | 96.9% | 0 |
+| Receipts, the other half | 98 | 0 | 99.0% | 0 |
+| DocScanner, print | 120 | 0 | 99.2% | 0 |
+| Documents from Wikimedia Commons | 47 | 0 | 79% | 0 |
+| SmartDoc, frames of video | 180 | 0 | 27% | 0 |
+
+All others stay as they were. None of 363 photos turned by mistake still leaves room for almost 1 in 100. In the frames of SmartDoc the small letters are about 3 pixels high; a program that reads text finds at most three words in any of them, and here most of them are simply not clear. With them the share put right is 73%, without them 96%.
+
+None of 603 other pictures was turned while upright: 424 photos of COCO, BSDS500 and Kodak without a document, 45 pictures from Commons without enough print, 40 pages of handwriting, and 94 drawn pages that were empty or had only a drawing, an empty table, handwriting, or Chinese, Japanese, Korean, Arabic, Hebrew, Thai or Hindi text. Such text and handwriting are often put right when turned, but do not rely on it. Drawn pages in fonts that were not learned from were put right in 95% (Latin, 60 pages), 100% (Cyrillic, 30) and 99% (Greek, 30), and none wrongly. The whole way, with the sheet found by itself, on DocScanner: none of 120 turned by mistake, 96% put right, none wrongly. A thumbnail is looked at apart from the large picture, and in 6 of those 480 results the two did not agree: one was turned and the other was not. It takes up to 20 ms for a page of 1400 by 1980 pixels on one thread of a laptop, and a second read of the photo when the result is small. The answer is the same on every processor.
+
 **Can it be read?** 50 drawn 12-megapixel photos, read by Apple's text recognition; the share of words that came out right, in any order.
 
 | | Without the mode | With it |
