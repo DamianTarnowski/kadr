@@ -178,6 +178,27 @@ public sealed class KeepTests
     public void Colours_of_16_bits_are_kept_where_nothing_is_transparent(string png) =>
         Assert.Equal(Convert.FromBase64String(png), Done(Photo.Process(Convert.FromBase64String(png), new() { Output = PhotoOutput.Png, KeepEncoded = true })).Bytes);
 
+    [Fact]
+    public void Nothing_hides_in_the_parts_of_a_png_that_stay()
+    {
+        var colours = new byte[32 * 32 * 4];
+        new Random(3).NextBytes(colours);
+        for (var i = 3; i < colours.Length; i += 4) colours[i] = 255;
+        var (few, many) = (Stripes(), Codecs.Png.Encode(new(32, 32, colours))); // with a palette and without one
+        byte[] secret = [.. Encoding.ASCII.GetBytes(Secret), .. "!!!"u8]; // three bytes for every colour
+        byte[] With(byte[] file, ReadOnlySpan<byte> type, int at)
+        {
+            byte[] result = [.. file.AsSpan(0, at), 0, 0, 0, (byte)secret.Length, .. type, .. secret, 0, 0, 0, 0, .. file.AsSpan(at)];
+            PngTests.FixChecksums(result);
+            return result;
+        }
+        foreach (var file in new[] { few, many })
+            foreach (var burdened in new[] { With(file, "PLTE"u8, 33), With(file, "tRNS"u8, 33), With(file, "tRNS"u8, file.Length - 12), With(file, "IEND"u8, file.Length - 12) })
+                if (Photo.Process(burdened, new() { Output = PhotoOutput.Png, KeepEncoded = true }) is PhotoResult.Done done) Assert.DoesNotContain(Secret, Encoding.Latin1.GetString(done.Bytes));
+        // A palette that is only advice goes, and the picture stays as it is.
+        Assert.Equal(many, Done(Photo.Process(With(many, "PLTE"u8, 33), new() { Output = PhotoOutput.Png, KeepEncoded = true })).Bytes);
+    }
+
     private static byte[] Stripes() => Codecs.Png.Encode(new(32, 32, [.. Enumerable.Range(0, 32 * 32).SelectMany(i => new[] { (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)255 })]));
 
     private static (byte[] File, PhotoOutput Output) Clean(string kind)

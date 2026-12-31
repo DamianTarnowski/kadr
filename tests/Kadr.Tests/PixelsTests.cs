@@ -128,6 +128,14 @@ public sealed class PixelsTests
     }
 
     [Fact]
+    public void There_is_one_page()
+    {
+        var pixels = new PhotoPixels(new byte[8 * 8 * 4], 8, 8, PhotoPixelFormat.Rgba);
+        var results = Photo.ProcessMany(pixels, [new() { PageIndex = 1, Document = new() }, new() { Width = 4 }, new() { PageIndex = 7 }]);
+        Assert.Equal((PhotoRejection.NoSuchPage, 4, PhotoRejection.NoSuchPage), (Rejected(results[0]).Reason, Done(results[1]).Width, Rejected(results[2]).Reason));
+    }
+
+    [Fact]
     public void The_pixels_are_copied_once_and_only_when_they_are_needed()
     {
         var pixels = new PhotoPixels(new byte[1024 * 1024 * 4], 1024, 1024, PhotoPixelFormat.Rgba);

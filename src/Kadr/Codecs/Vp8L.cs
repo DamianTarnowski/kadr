@@ -21,12 +21,12 @@ internal static class Vp8L
     /// <summary>Where the lookup table of a prefix code starts, and which bits of the file index it.</summary>
     private readonly record struct Code(int Start, int Mask);
 
-    /// <summary>The five codes one block of the picture uses. When only green varies, <c>Rest</c> holds the other three channels.</summary>
+    /// <summary>The five codes one block of the picture uses. <c>Rest</c> holds the other three channels when only green varies, and alpha when that does not.</summary>
     private struct Group
     {
         public Code Green, Red, Blue, Alpha, Distance;
         public uint Rest;
-        public bool OnlyGreen;
+        public bool OnlyGreen, SameAlpha;
     }
 
     // Order in which lengths of the code for code lengths are stored.
@@ -134,8 +134,11 @@ internal static class Vp8L
                 {
                     argb |= r.Symbol(tables, group.Red) << 16;
                     argb |= r.Symbol(tables, group.Blue);
-                    if (r.Count < 15) r.Refill();
-                    argb |= r.Symbol(tables, group.Alpha) << 24;
+                    if (!group.SameAlpha)
+                    {
+                        if (r.Count < 15) r.Refill();
+                        argb |= r.Symbol(tables, group.Alpha) << 24;
+                    }
                 }
                 pixels[at++] = argb;
                 if (cache.Length > 0) cache[argb * 0x1E35A7BD >> hash] = argb;
@@ -224,6 +227,7 @@ internal static class Vp8L
                 end += size;
             }
             if (number < 0) { end = start; continue; }
+            if (group.Alpha.Mask == 0) (group.SameAlpha, group.Rest) = (true, tables[group.Alpha.Start] >> 8 << 24);
             if (group.Red.Mask == 0 && group.Blue.Mask == 0 && group.Alpha.Mask == 0)
                 (group.OnlyGreen, group.Rest) = (true, (tables[group.Alpha.Start] >> 8) << 24 | (tables[group.Red.Start] >> 8) << 16 | tables[group.Blue.Start] >> 8);
             groups[number] = group;
@@ -483,98 +487,107 @@ internal static class Vp8L
             {
                 var a = Vector128.Create(rows.Slice(x + first, 4)).AsByte();
                 var b = Vector128.Create(rows.Slice(x + second, 4)).AsByte();
-                var both = (a & b) + ((a ^ b) >> 1 & Vector128.Create((byte)0x7F));
-                (Vector128.Create(rows.Slice(width + x, 4)).AsByte() + both).AsUInt32().CopyTo(rows.Slice(width + x, 4));
+                (Vector128.Create(rows.Slice(width + x, 4)).AsByte() + Lanes.Middle(a, b)).AsUInt32().CopyTo(rows.Slice(width + x, 4));
             }
         }
-        var left = rows[width + x - 1];
-        if (Vector128.IsHardwareAccelerated && mode is 11 or 12 or 13)
+        // The row above from one pixel to the left to one to the right, and what is to be finished with the pixel before it.
+        var above = rows.Slice(x - 1, end - x + 2);
+        var now = rows.Slice(width + x - 1, end - x + 1);
+        switch (mode)
         {
-            var four = Vector128.CreateScalar(left).AsByte();
-            var corner = Vector128.CreateScalar(rows[x - 1]).AsByte();
-            for (; x < end; x++)
-            {
-                var above = Vector128.CreateScalar(rows[x]).AsByte();
-                Vector128<byte> predicted;
-                if (mode == 11)
-                {
-                    // Left plus above minus corner lies as far from the left pixel as the pixel above from the corner.
-                    var fromLeft = Lanes.Distance(above, corner);
-                    var fromAbove = Lanes.Distance(four, corner);
-                    predicted = fromLeft < fromAbove ? four : above;
-                }
-                else
-                {
-                    var (l, t, c) = (Vector128.WidenLower(four).AsInt16(), Vector128.WidenLower(above).AsInt16(), Vector128.WidenLower(corner).AsInt16());
-                    if (mode == 12) l += t - c;
-                    else
-                    {
-                        l = l + t >> 1;
-                        var half = l - c;
-                        l += half + (half >>> 15) >> 1; // halves round towards zero
-                    }
-                    predicted = Lanes.Pack(l, l);
-                }
-                four = predicted + Vector128.CreateScalar(rows[width + x]).AsByte();
-                four = four.AsUInt32().WithElement(1, 0u).AsByte();
-                rows[width + x] = four.AsUInt32().ToScalar();
-                corner = above;
-            }
-            return;
+            case 1: Go<Left>(above, now); break;
+            case 2: Go<Above>(above, now); break;
+            case 3: Go<Right>(above, now); break;
+            case 4: Go<Corner>(above, now); break;
+            case 5: Go<LeftRightAbove>(above, now); break;
+            case 6: Go<LeftCorner>(above, now); break;
+            case 7: Go<LeftAbove>(above, now); break;
+            case 8: Go<CornerAbove>(above, now); break;
+            case 9: Go<AboveRight>(above, now); break;
+            case 10: Go<AllFour>(above, now); break;
+            case 11: Go<Closer>(above, now); break;
+            case 12: Go<Slope>(above, now); break;
+            case 13: Go<HalfSlope>(above, now); break;
+            default: Go<Opaque>(above, now); break;
         }
-        for (; x < end; x++)
+    }
+
+    /// <summary>What a pixel is expected to be. The four bytes of each neighbour come first in their vector, and zeros after them.</summary>
+    private interface IGuess
+    {
+        static abstract Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right);
+    }
+
+    private readonly struct Opaque : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => Vector128.CreateScalar(Black).AsByte(); }
+
+    private readonly struct Left : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => left; }
+
+    private readonly struct Above : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => above; }
+
+    private readonly struct Right : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => right; }
+
+    private readonly struct Corner : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => corner; }
+
+    private readonly struct LeftRightAbove : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => Lanes.Middle(Lanes.Middle(left, right), above); }
+
+    private readonly struct LeftCorner : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => Lanes.Middle(left, corner); }
+
+    private readonly struct LeftAbove : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => Lanes.Middle(left, above); }
+
+    private readonly struct CornerAbove : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => Lanes.Middle(corner, above); }
+
+    private readonly struct AboveRight : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => Lanes.Middle(above, right); }
+
+    private readonly struct AllFour : IGuess { public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) => Lanes.Middle(Lanes.Middle(left, corner), Lanes.Middle(above, right)); }
+
+    /// <summary>The left pixel or the one above, whichever is closer to left plus above minus corner. That lies as far from the left one as the one above from the corner.</summary>
+    private readonly struct Closer : IGuess
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right) =>
+            Vector128.ConditionalSelect(Vector128.GreaterThan(Lanes.Apart(left, corner), Lanes.Apart(above, corner)).AsByte(), left, above);
+    }
+
+    /// <summary>Left plus above minus corner, cut to a byte in every channel.</summary>
+    private readonly struct Slope : IGuess
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right)
         {
-            uint above = rows[x], corner = rows[x - 1], right = rows[x + 1];
-            left = Add(rows[width + x], mode switch
-            {
-                1 => left,
-                2 => above,
-                3 => right,
-                4 => corner,
-                5 => Average(Average(left, right), above),
-                6 => Average(left, corner),
-                7 => Average(left, above),
-                8 => Average(corner, above),
-                9 => Average(above, right),
-                10 => Average(Average(left, corner), Average(above, right)),
-                11 => Select(left, above, corner),
-                12 => EachChannel(left, above, corner, false),
-                13 => EachChannel(Average(left, above), 0, corner, true),
-                _ => Black,
-            });
-            rows[width + x] = left;
+            var sum = Vector128.WidenLower(left).AsInt16() + (Vector128.WidenLower(above) - Vector128.WidenLower(corner)).AsInt16();
+            return Lanes.Pack(sum, Vector128<short>.Zero);
+        }
+    }
+
+    /// <summary>The middle between left and above, and half the way on from the corner to it.</summary>
+    private readonly struct HalfSlope : IGuess
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Vector128<byte> Of(Vector128<byte> left, Vector128<byte> above, Vector128<byte> corner, Vector128<byte> right)
+        {
+            var middle = Vector128.WidenLower(Lanes.Middle(left, above)).AsInt16();
+            var way = middle - Vector128.WidenLower(corner).AsInt16();
+            return Lanes.Pack(middle + (way + (way >>> 15) >> 1), Vector128<short>.Zero); // halves round towards zero
+        }
+    }
+
+    [MethodImpl(Lanes.Hot)]
+    private static void Go<T>(ReadOnlySpan<uint> above, Span<uint> now) where T : IGuess
+    {
+        if (now.Length < 2 || above.Length <= now.Length) return;
+        var left = Vector128.CreateScalar(now[0]).AsByte();
+        var corner = Vector128.CreateScalar(above[0]).AsByte();
+        var over = Vector128.CreateScalar(above[1]).AsByte();
+        for (var x = 1; x < now.Length; x++)
+        {
+            var right = Vector128.CreateScalar(above[x + 1]).AsByte();
+            left = T.Of(left, over, corner, right) + Vector128.CreateScalar(now[x]).AsByte();
+            now[x] = left.AsUInt32().ToScalar();
+            (corner, over) = (over, right);
         }
     }
 
     private static uint Add(uint a, uint b) => (a & 0xFF00FF00) + (b & 0xFF00FF00) & 0xFF00FF00 | (a & 0x00FF00FF) + (b & 0x00FF00FF) & 0x00FF00FF;
-
-    private static uint Average(uint a, uint b) => (a & b) + ((a ^ b) >> 1 & 0x7F7F7F7F);
-
-    [MethodImpl(Lanes.Hot)]
-    private static uint Select(uint left, uint above, uint corner)
-    {
-        var (fromLeft, fromAbove) = (0, 0);
-        for (var shift = 0; shift < 32; shift += 8)
-        {
-            int c = (byte)(corner >> shift);
-            fromLeft += Math.Abs((byte)(above >> shift) - c);
-            fromAbove += Math.Abs((byte)(left >> shift) - c);
-        }
-        return fromLeft < fromAbove ? left : above;
-    }
-
-    /// <summary>a + b - c, or a + (a - c) / 2, cut to a byte in every channel.</summary>
-    [MethodImpl(Lanes.Hot)]
-    private static uint EachChannel(uint a, uint b, uint c, bool half)
-    {
-        uint result = 0;
-        for (var shift = 0; shift < 32; shift += 8)
-        {
-            int x = (byte)(a >> shift), z = (byte)(c >> shift);
-            result |= (uint)Math.Clamp(half ? x + (x - z) / 2 : x + (byte)(b >> shift) - z, 0, 255) << shift;
-        }
-        return result;
-    }
 
     /// <summary>Reads from the lowest bit up. Past the end come zeros, and <see cref="Count"/> goes below zero.</summary>
     private ref struct Bits(ReadOnlySpan<byte> data)

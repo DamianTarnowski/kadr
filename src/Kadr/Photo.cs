@@ -118,14 +118,13 @@ public static class Photo
     {
         if (pixels.Width == 0) throw new ArgumentException("There are no pixels.", nameof(pixels));
         ct.ThrowIfCancellationRequested();
-        if (requests.Length == 0) return [];
         var header = new PhotoHeader(PhotoFormat.Pixels, pixels.Width, pixels.Height);
+        if (requests.Length == 0) return [];
+        if (CheckSize(pixels.Width, pixels.Height, limits) is { } no) return From(header, All(no, requests));
         // Raw pixels describe a single page. Reject other indices before allocating or encoding.
         var first = Array.Exists(requests, r => r.PageIndex != 0) ? Array.FindAll(requests, r => r.PageIndex == 0) : requests;
-        PhotoResult[] made;
-        if (first.Length == 0) made = [];
-        else if (CheckSize(pixels.Width, pixels.Height, limits) is { } no) made = All(no, first);
-        else made = Engine.Process(default, header, 0, first, limits, ct, ready: new(pixels.Width, pixels.Height, pixels.ToRgba(ct)));
+        PhotoResult[] made = first.Length == 0 ? []
+            : Engine.Process(default, header, 0, first, limits, ct, ready: new(pixels.Width, pixels.Height, pixels.ToRgba(ct)));
         if (first == requests) return From(header, made);
         var results = new PhotoResult[requests.Length];
         for (int i = 0, next = 0; i < results.Length; i++)
@@ -194,15 +193,16 @@ public static class Photo
             if (format == PhotoFormat.Tiff) Codecs.Tiff.Size(data, 0, out missing);
             return NotSupported(format, missing) ?? new(PhotoRejection.Damaged, $"The {format} header is damaged.");
         }
-        if (page > 0)
+        if (page > 0 && format == PhotoFormat.Tiff)
         {
-            var pages = 1;
-            if (format == PhotoFormat.Tiff) Codecs.Tiff.Kind(data, out pages);
+            header = default; // that was the first page
+            Codecs.Tiff.Kind(data, out var pages);
             if (page >= pages) return NoPage(page, pages);
             if (Codecs.Tiff.Size(data, page, out _) is not var (width, height)) return new(PhotoRejection.Damaged, $"The page with the index {page} is damaged.");
             header = new(format, width, height);
         }
         if (CheckSize(header.Width, header.Height, limits) is { } no) return no;
+        if (page > 0 && format != PhotoFormat.Tiff) return NoPage(page, 1);
         if (format != PhotoFormat.Avif) return null;
         Codecs.Avif.Size(data, out var stored, out _);
         return CheckSize(stored.Width, stored.Height, limits);

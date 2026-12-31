@@ -280,6 +280,10 @@ public sealed class PhotoTests
             Assert.Equal(reason, Rejected(await Photo.ProcessAsync(stream, Same, cancellationToken: ct)));
             Assert.True(stream.Position < 200_000); // one read
         }
+        // The same answer as for bytes, also when it is wrong in two ways.
+        using var both = new MemoryStream(bomb);
+        PhotoRequest[] pages = [Same, Same with { PageIndex = 1 }];
+        Assert.Equal(Photo.ProcessMany(bomb, pages).Select(Rejected), (await Photo.ProcessManyAsync(both, pages, cancellationToken: ct)).Select(Rejected));
         using var good = new MemoryStream(Samples.File(PhotoFormat.WebP));
         Done(await Photo.ProcessAsync(good, Same, cancellationToken: ct));
     }
