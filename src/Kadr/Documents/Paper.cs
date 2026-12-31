@@ -17,14 +17,15 @@ internal static class Paper
     public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct)
     {
         var results = new PhotoResult[requests.Length];
+        var left = new Engine.Leftover();
         List<PhotoRequest> plain = [];
         foreach (var request in requests) if (request.Document is null) plain.Add(request);
         if (plain.Count > 0)
         {
-            var made = Engine.Process(data, header, plain.ToArray(), limits, ct);
+            var made = Engine.Process(data, header, plain.ToArray(), limits, ct, left);
             for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].Document is null) results[i] = made[next++];
         }
-        var source = new Source(data, header, limits, ct);
+        var source = new Source(data, header, limits, ct, left);
         var found = new List<(PhotoCrop Crop, Quad? Page, bool Doubt)>();
         for (var i = 0; i < results.Length; i++)
         {
@@ -62,7 +63,7 @@ internal static class Paper
     /// <summary>The sheet as an application sees it, or null.</summary>
     public static PhotoPage? Find(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, CancellationToken ct)
     {
-        var source = new Source(data, header, limits, ct);
+        var source = new Source(data, header, limits, ct, new());
         return source.Find(data, new(0, 0, source.Width, source.Height), out var page, out _) && page is { } quad ? source.Public(quad) : null;
     }
 
@@ -121,18 +122,18 @@ internal static class Paper
         private readonly Colour? _colour;
         private readonly PhotoLimits _limits;
         private readonly CancellationToken _ct;
+        private readonly Engine.Leftover _left;
         private Pixels? _whole; // of a format that is read only at once
-        private string? _missing;
 
-        public Source(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, CancellationToken ct)
+        public Source(ReadOnlySpan<byte> data, PhotoHeader header, PhotoLimits limits, CancellationToken ct, Engine.Leftover left)
         {
-            (Header, _limits, _ct) = (header, limits, ct);
+            (Header, _limits, _ct, _left) = (header, limits, ct, left);
             (_orientation, _colour) = (new Exif(data, header.Format).Orientation, Colour.Of(data, header.Format));
             (Width, Height) = _orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
         }
 
         /// <summary>What the file needs that cannot be read here, when that is why nothing was read.</summary>
-        public string? Missing => _missing;
+        public string? Missing => _left.Missing;
 
         public PhotoHeader Header { get; }
         public int Width { get; }
@@ -219,10 +220,10 @@ internal static class Paper
             }
             if (_whole is null)
             {
-                var whole = Engine.Decode(data, Header, _limits, out _missing, _ct);
-                if (whole is null || whole.Width != Header.Width || whole.Height != Header.Height) return null;
-                _colour?.Apply(whole, _ct);
-                _whole = whole;
+                if (!_left.Tried) (_left.Tried, _left.Picture, _left.Missing, _left.Colour) = (true, Engine.Decode(data, Header, _limits, out var missing, _ct), missing, _colour);
+                if (_left.Picture is not { } whole || whole.Width != Header.Width || whole.Height != Header.Height) return null;
+                _left.Colour?.Apply(whole, _ct);
+                (_whole, _left.Picture) = (whole, null);
             }
             picture = Resizer.Resize(_whole, part, Header.Width, Header.Height, width, height, _ct, new(0, 0, Header.Width, Header.Height));
             return picture == _whole ? picture with { Rgba = [.. picture.Rgba] } : picture; // what comes next writes over the pixels

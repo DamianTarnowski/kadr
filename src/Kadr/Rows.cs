@@ -67,6 +67,56 @@ internal sealed class Converted : Rows
     public override void Skip(int rows) => _source.Skip(rows);
 }
 
+/// <summary>The same picture, with its average colour known at the end.</summary>
+internal sealed class Averaged : Rows
+{
+    private readonly Rows _source;
+    private Mean _mean;
+
+    public Averaged(Rows source) => (_source, _mean, Width, Height) = (source, new(source.Height), source.Width, source.Height);
+
+    public PhotoColor Mean => _mean.Colour;
+
+    public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
+    {
+        if (!_source.Next(file, row)) return false;
+        _mean.Add(row);
+        return true;
+    }
+
+    public override void Skip(int rows) => _source.Skip(rows);
+}
+
+/// <summary>The average colour of a picture, from a few hundred of its rows.</summary>
+internal struct Mean(int height)
+{
+    private readonly int _every = Math.Max(1, height / 256);
+    private long _red, _green, _blue, _seen;
+    private int _y;
+
+    public readonly PhotoColor Colour => _seen == 0 ? PhotoColor.White : new((byte)((_red + _seen / 2) / _seen), (byte)((_green + _seen / 2) / _seen), (byte)((_blue + _seen / 2) / _seen));
+
+    public static PhotoColor Of(Pixels picture)
+    {
+        var mean = new Mean(picture.Height);
+        for (var y = 0; y < picture.Height; y++) mean.Add(picture.Rgba.AsSpan(y * picture.Width * 4, picture.Width * 4));
+        return mean.Colour;
+    }
+
+    [MethodImpl(Lanes.Hot)]
+    public void Add(ReadOnlySpan<byte> row)
+    {
+        if (_y++ % _every != 0) return;
+        long red = 0, green = 0, blue = 0, seen = 0;
+        for (var i = 0; i + 3 < row.Length; i += 4)
+        {
+            int alpha = row[i + 3];
+            (red, green, blue, seen) = (red + row[i] * alpha, green + row[i + 1] * alpha, blue + row[i + 2] * alpha, seen + alpha);
+        }
+        (_red, _green, _blue, _seen) = (_red + red, _green + green, _blue + blue, _seen + seen);
+    }
+}
+
 /// <summary>The same picture with something laid over it.</summary>
 internal sealed class Covered : Rows
 {

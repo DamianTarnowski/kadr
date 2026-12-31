@@ -312,10 +312,10 @@ public sealed class WholeWayTests
         Assert.InRange(done, round / 10, round);
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
 
-        PhotoRequest Any() => new()
+        // One in four asks for no size and for no other change, as those do who only want the metadata gone.
+        PhotoRequest Any() => random.Next(4) == 0 ? new() { KeepEncoded = true, Output = outputs[random.Next(outputs.Length)], MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null } : new()
         {
-            Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
-            Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
+            Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101), Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
             Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Page = random.Next(3) switch { 0 => new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)), 1 => Steep(), _ => null } } : null,

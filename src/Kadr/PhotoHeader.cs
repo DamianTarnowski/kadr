@@ -22,6 +22,9 @@ public enum PhotoFormat
 
     /// <summary>AVIF; of an animation only the picture that stands for it is used.</summary>
     Avif,
+
+    /// <summary>No file at all, but <see cref="PhotoPixels"/> from the program.</summary>
+    Pixels,
 }
 
 /// <summary>

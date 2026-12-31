@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-preview.6
+
+- `PhotoRequest.KeepEncoded`: when nothing about the picture has to change, it stays as it is compressed and loses nothing. Only the metadata goes, also the place where the photo was taken.
+- `PhotoPixels`: a picture that the program already has in memory, such as a page drawn by a PDF library, as RGBA, BGRA, BGRX, RGB, BGR or grey. `PhotoFormat.Pixels` stands for it in `PhotoResult.Done.Source`; it is not a format of files.
+- `PhotoResult.Done.AverageColor`: a colour to fill the place of the photo while it loads. `PhotoColor` turns into text as CSS writes it.
+- `PhotoResult.Rejected.Source`: format and size of a photo that was refused, when they were known.
+- `PhotoInfo.IsTurned`: whether the picture is stored another way up.
+- `Photo.ProcessMany` decodes a photo only once for a thumbnail and a `Document` together, unless it is a JPEG.
+- [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md): from ImageSharp and SkiaSharp to Kadr.
+
 ## 0.1.0-preview.5 (2026-12-31)
 
 AVIF photos, and documents with a sharp shadow on them.

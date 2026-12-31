@@ -111,7 +111,7 @@ internal sealed class Jpeg : Rows
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static bool NextMarker(ReadOnlySpan<byte> file, ref int at, out byte marker)
+    internal static bool NextMarker(ReadOnlySpan<byte> file, ref int at, out byte marker)
     {
         for (; at + 1 < file.Length; at++)
         {

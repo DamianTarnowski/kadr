@@ -44,6 +44,15 @@ new PhotoRequest { Width = 1600, Overlay = logo }
 // A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
 new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
 
+// Without the place where it was taken and all other metadata. A photo that is upright and in sRGB loses nothing, others are saved anew.
+new PhotoRequest { Output = PhotoOutput.Jpeg, Quality = 90, KeepEncoded = true }
+
+// A page that a PDF library has drawn, straight from its memory.
+var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.Bgra), new PhotoRequest { Width = 800 });
+
+// Something to show in its place until it loads.
+var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
+
 // What the file says, without decoding it: format, size as people see it, transparency, when and where the photo was taken.
 PhotoInfo? info = Photo.Inspect(bytes);
 ```
@@ -57,6 +66,8 @@ PhotoInfo? info = Photo.Inspect(bytes);
 - **A bad file is a result, not an exception.**
 
 An animated GIF or WebP gives its first frame, an animated PNG or AVIF the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
+
+Coming from ImageSharp or SkiaSharp? [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md) shows what becomes what, and what will be different.
 
 ## Measured
 

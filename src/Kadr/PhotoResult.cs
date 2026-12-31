@@ -45,8 +45,8 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoHeader source, PhotoPage? page = null) =>
-            (Bytes, Output, Quality, Width, Height, Source, Page) = (bytes, output, quality, width, height, source, page);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoColor average, PhotoHeader source, PhotoPage? page = null) =>
+            (Bytes, Output, Quality, Width, Height, AverageColor, Source, Page) = (bytes, output, quality, width, height, average, source, page);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
@@ -54,7 +54,7 @@ public abstract class PhotoResult
         /// <summary>Its format.</summary>
         public PhotoOutput Output { get; }
 
-        /// <summary>The quality it was saved with, lower than the one asked for when <see cref="PhotoRequest.MaxOutputBytes"/> required it; null for a lossless file.</summary>
+        /// <summary>The quality it was saved with, lower than the one asked for when <see cref="PhotoRequest.MaxOutputBytes"/> required it; null for a lossless file and for one that <see cref="PhotoRequest.KeepEncoded"/> kept.</summary>
         public int? Quality { get; }
 
         /// <summary>Width in pixels.</summary>
@@ -62,6 +62,11 @@ public abstract class PhotoResult
 
         /// <summary>Height in pixels.</summary>
         public int Height { get; }
+
+        /// <summary>
+        /// The average colour, to fill the place of the photo while it loads. Transparent pixels count as far as they are seen; when there is nothing to see it is white.
+        /// </summary>
+        public PhotoColor AverageColor { get; }
 
         /// <summary>What came in.</summary>
         public PhotoHeader Source { get; }
@@ -91,6 +96,11 @@ public abstract class PhotoResult
 
         /// <summary>Why, for the log.</summary>
         public string Message { get; }
+
+        /// <summary>What came in, for example to tell people how large their photo is; null when the file was turned away before that was known.</summary>
+        public PhotoHeader? Source { get; private init; }
+
+        internal Rejected From(PhotoHeader source) => Source is null && source.Width > 0 ? new(Reason, Message) { Source = source } : this;
 
         /// <summary>The reason and the message, for the log.</summary>
         public override string ToString() => $"{Reason}: {Message}";

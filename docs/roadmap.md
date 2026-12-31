@@ -73,6 +73,17 @@ Counting characters in the order they are read, 95.2% become 97.3% at 2000 px, b
 
 **Cost.** On the M2 a 12-megapixel JPEG to a JPEG of 2000 px takes 112 ms of processor time instead of 78, of which 29 are the search. In its full size a 64-megapixel JPEG takes 583 MB instead of 119, because the sheet cannot be turned row by row; at 2000 px 118 MB instead of 66. A cancelled call ended after at most 0.12 s.
 
+## Only the metadata
+
+`KeepEncoded` copies the compressed picture into a new file and leaves out everything that is not needed to show it. What stays is a list, not what goes, so an unknown kind of metadata goes as well.
+
+- The new file is the one that is decoded, so what is handed out has been read in full, as with every other result.
+- It is only for a picture that is upright and in sRGB. The orientation and the profile are metadata too, and without them the colours or the way up would change.
+- Pixels under full transparency can carry a picture that nobody sees. When any of them has a colour, the photo is saved anew.
+- A JPEG in inks is always saved anew, because not every program shows it. So is a file with anything unusual in it.
+
+An 8000×8000 JPEG of 30 MB takes a third of the time that saving it anew does.
+
 ## Finding the subject
 
 `PhotoFit.Smart` cuts off what matters least. The whole photo is first resized so that it covers the size asked for, and a copy of about 7,000 pixels goes through a convolutional network of 13,000 numbers that gives every place a weight. The part that holds the most of it stays, with some preference for the middle. On an Apple M2 a square of 400 px from a photo 3840 px wide takes 44 ms instead of 40.
@@ -161,6 +172,8 @@ How much memory a photo takes, as the highest of the whole process, for 8000×80
 | Progressive CMYK JPEG to a lossless WebP in full size | not measured | 1387 MB |
 
 About 50 MB of each is .NET itself and the file. A JPEG is read, shrunk and saved row by row: two rows of its blocks and the rows under the filter are in memory, never the whole picture. A lossy WebP needs the picture twice, so it keeps it as luma and chroma, 1.5 bytes a pixel, and besides that every decision until the chances for them are known. What still needs the whole picture: PNG, WebP, GIF and BMP as a source, a photo turned by EXIF once it has been shrunk, the two lossless outputs, and a JPEG in several scans, where a progressive one keeps two bytes for each sample of the size decoded.
+
+Writing the result to a stream was measured and left out. A photo may be handed out only when it is known to be sound, and that is known at its end, so nothing could be sent sooner. What it would save is the last copy of the file: 14 to 19% of the memory for a JPEG of 64 megapixels saved in its full size, and 3 MB for a photo from a phone.
 
 Taking arrays from a pool was considered and left out. A 12-megapixel JPEG to 480 px takes 2 MB of new arrays in all, to 1920 px 15 to 17 MB, and new arrays of 15 MB cost half a millisecond on the M2, where the whole photo takes 100 to 260. A pool hands out memory with somebody else's photo in it, which is not worth that.
 

@@ -8,7 +8,7 @@ public readonly record struct PhotoLocation(double Latitude, double Longitude);
 
 /// <summary>
 /// What a file says about its photo, read by <see cref="Photo.Inspect"/> without decoding the picture. It is what the file claims: that the picture can be read is known
-/// only after <see cref="Photo.Process"/>, whose results carry none of this any more.
+/// only after <see cref="Photo.Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)"/>, whose results carry none of this any more.
 /// </summary>
 public sealed record PhotoInfo
 {
@@ -20,6 +20,9 @@ public sealed record PhotoInfo
 
     /// <summary>Height as people see the photo.</summary>
     public required int Height { get; init; }
+
+    /// <summary>Whether the picture is stored another way up, so that a program which leaves out the metadata has to turn its pixels.</summary>
+    public bool IsTurned { get; init; }
 
     /// <summary>Whether there is more than one frame. Kadr uses only the first.</summary>
     public bool IsAnimated { get; init; }
@@ -53,7 +56,7 @@ public sealed record PhotoInfo
         return new()
         {
             Format = header.Format, Width = turned ? header.Height : header.Width, Height = turned ? header.Width : header.Height,
-            IsAnimated = animated, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
+            IsTurned = exif.Orientation != 1, IsAnimated = animated, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
         };
     }
 
