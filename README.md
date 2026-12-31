@@ -48,6 +48,10 @@ new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOu
 PhotoInfo? info = Photo.Inspect(bytes);
 ```
 
+![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
+
+*`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's. Where a shadow ends sharply, a grey line stays.*
+
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
 - **A bad file is a result, not an exception.**
@@ -60,14 +64,14 @@ Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The Xeon 
 
 | | Apple M2 | Xeon E5-2660 v2 (2013) |
 |---|---|---|
-| JPEG 12 Mpx to a WebP of 480 px | **45** / 274 | **169** / 557 |
-| JPEG 12 Mpx to a WebP of 1920 px | **257** / 1714 | **693** / 2262 |
-| JPEG 12 Mpx to a JPEG of 1920 px | **99** / 228 | **336** / 648 |
-| JPEG 12 Mpx, read | **52** / 93 | **194** / 387 |
-| PNG 0.4 Mpx, write | **19** / 78 | **152** / 213 |
-| JPEG 0.4 Mpx, write | **2** / 6 | **6** / 7 |
+| JPEG 12 Mpx to a WebP of 480 px | **43** / 276 | **163** / 491 |
+| JPEG 12 Mpx to a WebP of 1920 px | **255** / 1759 | **647** / 2470 |
+| JPEG 12 Mpx to a JPEG of 1920 px | **106** / 235 | **289** / 523 |
+| JPEG 12 Mpx, read | **49** / 95 | **144** / 261 |
+| PNG 0.4 Mpx, write | **20** / 81 | **170** / 194 |
+| JPEG 0.4 Mpx, write | **4** / 6 | 11 / 11 |
 
-At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
+At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). At equal quality our JPEG files are 6% smaller than those of Skia (libjpeg-turbo), on the same photos. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
 
 It is not first everywhere: Skia, which is native code, reads most formats faster on ARM. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
 

@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.1.0-preview.4 (unreleased)
+## 0.1.0-preview.4 (2026-12-31)
 
-Photographed documents, a crop that finds the subject, and a look at a file without decoding it.
+Photographed documents, a crop that finds the subject, a logo, smaller JPEG files, and a look at a file without decoding it.
 
 - `PhotoRequest.Document`: finds the sheet in a photo of an invoice, a receipt or a letter, lays it flat, makes its paper white and its letters crisp. When no sheet is seen clearly, the whole photo stays.
 - `PhotoDocument.Page` takes the corners from the application, `Photo.FindPage` gives them to it, and `PhotoResult.Done.Page` tells what was straightened.
@@ -11,7 +11,8 @@ Photographed documents, a crop that finds the subject, and a look at a file with
 - `PhotoOverlay`: a logo or another picture laid over the result, sized by its shorter side, in any place and as strong as you like. JPEG photos still go through row by row.
 - `Photo.Inspect`: format, size after EXIF orientation, whether there is transparency or animation, when and where the photo was taken, without decoding it.
 - HEIC, AVIF, JPEG XL and TIFF files are refused by name with the new `PhotoRejection.NotSupported`, so that a program can tell its users what to do. They were `UnknownFormat` before.
-- JPEG files are 4 to 6% smaller at the same quality, measured by SSIM and by PSNR. Saving one takes about twice as long, a 12-megapixel JPEG to 1920 px 112 ms instead of 99 on the M2.
+- Reading a lossy WebP takes a fifth less time on the M2 and a tenth less on the others, reading a JPEG 7 to 10% less.
+- JPEG files are 4 to 6% smaller at the same quality, measured by SSIM and by PSNR. Saving one takes about twice as long, a 12-megapixel JPEG to 1920 px about a tenth longer.
 
 ## 0.1.0-preview.3 (2026-12-31)
 

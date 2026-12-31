@@ -11,7 +11,7 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 | GIF (first frame) and BMP, read | ours |
 | Colours: ICC with primaries and curves, `cICP`, `gAMA`, `cHRM` | ours |
 | Colours: ICC with tables, mostly print profiles (`mft1`, `mft2`, `mAB`; three channels and four inks) | ours |
-| JPEG, write (4:2:0, from quality 90 up and for documents 4:4:4, fitted Huffman tables) | ours |
+| JPEG, write (4:2:0, from quality 90 up and for documents 4:4:4, fitted Huffman tables, coefficients chosen by their cost) | ours |
 | WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
 | WebP, write (lossy, lossless, transparency) | ours |
 | Photos of documents: finding the sheet, laying it flat, even light | ours |
@@ -35,7 +35,7 @@ The small results differ a little from those made alone. Against resizing the wh
 
 ## A limit on the size of the result
 
-`MaxOutputBytes` saves the picture again until it fits, and foresees each size from those before. On 27 pictures with every quality from 1 to 100 written out beforehand, 60,000 random limits took 3 to 5 files on average, and the quality found was 0.1 to 0.2 lower than the best that fits (at most 3). No limit that could be met was refused. On the Kodak photos at quality 85 with a limit of 80% of the file, a WebP takes 105 ms instead of 35 on the M2, a JPEG 12 instead of 8. When the first file fits, there is no second one.
+`MaxOutputBytes` saves the picture again until it fits, and foresees each size from those before. On 27 pictures with every quality from 1 to 100 written out beforehand, 60,000 random limits took 3 to 5 files on average, and the quality found was 0.1 to 0.2 lower than the best that fits (at most 3). No limit that could be met was refused. On the Kodak photos at quality 85 with a limit of 80% of the file, a WebP takes 94 ms instead of 31 on the M2, a JPEG 21 instead of 10. When the first file fits, there is no second one.
 
 ## Photos of documents
 
@@ -122,24 +122,24 @@ Milliseconds on one thread, best of at least twelve runs, so after .NET has comp
 
 | Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux | Apple M2, macOS |
 |---|---|---|---|
-| JPEG 12 Mpx, read | 58 / 65 / 78 | 194 / 387 / 265 | 52 / 93 / 37 |
-| Progressive JPEG, 8 photos of 0.4 Mpx, read | 27 / 35 / 34 | 109 / 158 / 109 | 24 / 37 / 20 |
-| PNG 12 Mpx, read | 150 / 249 / 149 | 508 / 694 / 368 | 182 / 236 / 159 |
-| PNG, 8 photos of 0.4 Mpx, read | 39 / 49 / 37 | 99 / 151 / 85 | 43 / 49 / 35 |
-| WebP 12 Mpx, read | 195 / 304 / 164 | 566 / 879 / 487 | 190 / 313 / 121 |
-| Lossless WebP, 4 photos of 0.4 Mpx, read | 25 / 43 / 24 | 82 / 153 / 52 | 34 / 48 / 29 |
-| PNG 0.4 Mpx, write | 26 / 112 / 40 | 152 / 213 / 89 | 19 / 78 / 34 |
-| JPEG 0.4 Mpx, write | 2 / 3 / 6 | 6 / 7 / 12 | 2 / 6 / 2 |
-| JPEG 12 Mpx to WebP 480 px | 54 / 134 / – | 169 / 557 / – | 45 / 274 / – |
-| JPEG 12 Mpx to WebP 1920 px | 305 / 899 / – | 693 / 2262 / – | 257 / 1714 / – |
-| JPEG 12 Mpx to JPEG 1920 px | 98 / 118 / – | 336 / 648 / – | 99 / 228 / – |
+| JPEG 12 Mpx, read | 67 / 78 / 97 | 144 / 261 / 195 | 49 / 95 / 39 |
+| Progressive JPEG, 8 photos of 0.4 Mpx, read | 34 / 38 / 34 | 72 / 121 / 113 | 25 / 38 / 20 |
+| PNG 12 Mpx, read | 148 / 248 / 164 | 335 / 538 / 276 | 187 / 243 / 163 |
+| PNG, 8 photos of 0.4 Mpx, read | 41 / 51 / 37 | 86 / 116 / 74 | 44 / 51 / 36 |
+| WebP 12 Mpx, read | 177 / 276 / 174 | 375 / 628 / 421 | 157 / 323 / 125 |
+| Lossless WebP, 4 photos of 0.4 Mpx, read | 29 / 46 / 25 | 58 / 130 / 48 | 36 / 51 / 31 |
+| PNG 0.4 Mpx, write | 25 / 108 / 47 | 170 / 194 / 82 | 20 / 81 / 35 |
+| JPEG 0.4 Mpx, write | 5 / 3 / 6 | 11 / 11 / 12 | 4 / 6 / 3 |
+| JPEG 12 Mpx to WebP 480 px | 54 / 153 / – | 163 / 491 / – | 43 / 276 / – |
+| JPEG 12 Mpx to WebP 1920 px | 313 / 879 / – | 647 / 2470 / – | 255 / 1759 / – |
+| JPEG 12 Mpx to JPEG 1920 px | 112 / 141 / – | 289 / 523 / – | 106 / 235 / – |
 | CMYK JPEG 12 Mpx with a print profile, read to sRGB | | 2189 / – / 2574 | 521 / – / 766 |
 
 The PNG written by all three: 738 / 768 / 762 KB on Windows. For CMYK our time includes writing a PNG, which Skia did not do. ImageSharp ignores the profile there.
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
-Where there is work left: on ARM Skia reads everything faster, on an old processor it reads and writes PNG and reads lossless WebP faster, and it reads lossy WebP a little faster everywhere.
+Where there is work left: on ARM Skia reads everything in an eighth to a fifth less time, and on an old processor it reads and writes PNG and reads lossless WebP faster.
 
 The start is a weak side of plain C#: .NET compiles the code while the first photos are made. The hot loops are therefore marked to be compiled for good at once. Processor time for the first 18 photos of 0.4 Mpx turned into JPEG thumbnails, on the old Xeon: 2.3 s in 0.1.0-preview.1, 0.64 s now, and 0.19 s for each further 18. A NativeAOT program has no such start.
 
@@ -252,7 +252,7 @@ How much smaller our files are at the same result, where the size of the other f
 
 SSIM is that of the luminance, in a Gaussian window with a sigma of 1.5; PSNR is over red, green and blue. Our file was the smaller one in all 192 cases. The gain is there as well when both pictures are halved before SSIM is measured (4.3% on average), so it does not come from the finest detail alone. The other photos were reduced to about 320×240, to be rid of the traces of their own compression.
 
-Saving takes 1.6 to 2.1 times as long as in 0.1.0-preview.3, and the whole way from a JPEG of 12 megapixels to one of 1920 px 112 ms instead of 99 on the M2. Memory stays as it was.
+Saving takes 1.6 to 2.1 times as long as in 0.1.0-preview.3, and the whole way from a JPEG of 12 megapixels to one of 1920 px 13% longer. Memory stays as it was.
 
 Tried and left out:
 

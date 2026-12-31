@@ -278,6 +278,7 @@ public sealed class WholeWayTests
             Samples.WithExif(Samples.File(PhotoFormat.Jpeg), 6), With(Samples.File(PhotoFormat.Png), Chunk("cICP", [12, 13, 0, 1])), With(Samples.File(PhotoFormat.Png), Chunk("gAMA", [0, 0, 0x80, 0])),
             .. ColourTableTests.Photos()];
         var outputs = Enum.GetValues<PhotoOutput>();
+        var logo = Samples.WebP(16, 12, 0, null);
         var limits = new PhotoLimits { MaxPixels = 200_000 };
         var (round, done) = (0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
@@ -306,9 +307,16 @@ public sealed class WholeWayTests
             Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
-            Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Page = random.Next(2) == 0 ? new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)) : null } : null,
+            Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Page = random.Next(3) switch { 0 => new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)), 1 => Steep(), _ => null } } : null,
+            Overlay = random.Next(4) == 0 ? new(logo) { Size = 1 - random.NextDouble(), Place = new(random.NextDouble(), random.NextDouble()), Margin = random.NextDouble() / 2, Opacity = 1 - random.NextDouble() } : null,
         };
         PhotoPoint Near(int x, int y) => new(x + random.NextDouble() * 0.4 - 0.2, y + random.NextDouble() * 0.4 - 0.2);
+        // A sheet seen nearly from its edge: one side is much shorter than the other.
+        PhotoPage Steep()
+        {
+            var (middle, half) = (0.3 + random.NextDouble() * 0.4, 0.002 + random.NextDouble() * 0.05);
+            return random.Next(2) == 0 ? new(new(0.1, middle - half), new(0.9, 0), new(0.9, 1), new(0.1, middle + half)) : new(new(0, 0.1), new(1, 0.1), new(middle + half, 0.9), new(middle - half, 0.9));
+        }
     }
 
     private static byte[] Done(PhotoResult result) => Assert.IsType<PhotoResult.Done>(result).Bytes;
