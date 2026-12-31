@@ -157,6 +157,19 @@ public sealed class ZlibTests
         Assert.True(worst < fair * 5, $"{worst:F1} ms, and {fair:F1} ms for a photo of the same size");
     }
 
+    [Theory, InlineData(65_535), InlineData(65_536), InlineData(65_537)]
+    public void The_checksum_is_checked_through_the_last_allowed_byte(int extra)
+    {
+        const int Requested = 1;
+        var data = new byte[Requested + extra];
+        foreach (var packed in new[] { Zlib(data, 0), Zlib(data, 6), Ours(data, 1024) })
+        {
+            Assert.True(Unpack(packed, 3476, Requested).Sound);
+            packed[^1] ^= 1;
+            Assert.Equal(extra > 65_536, Unpack(packed, 3476, Requested).Sound);
+        }
+    }
+
     [Fact]
     public void Damaged_data_are_refused_in_the_same_place()
     {

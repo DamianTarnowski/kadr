@@ -237,13 +237,19 @@ internal static class Engine
             var times = Subject.Times(targetWidth, targetHeight, crop.Width, crop.Height);
             (targetWidth, targetHeight) = (targetWidth * times, targetHeight * times);
         }
+        if (CheckOutput(request, savedWidth, savedHeight, limits) is { } no) return no;
+        var (across, down) = orientation >= 5 ? (targetHeight, targetWidth) : (targetWidth, targetHeight);
+        order = new(index, request, Turn.Back(part, orientation, header.Width, header.Height), across, down, savedWidth, savedHeight);
+        return null;
+    }
+
+    internal static PhotoResult.Rejected? CheckOutput(PhotoRequest request, int savedWidth, int savedHeight, PhotoLimits limits)
+    {
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
         if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
         var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(savedWidth, savedHeight) > maxSide)
             return new(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
-        var (across, down) = orientation >= 5 ? (targetHeight, targetWidth) : (targetWidth, targetHeight);
-        order = new(index, request, Turn.Back(part, orientation, header.Width, header.Height), across, down, savedWidth, savedHeight);
         return null;
     }
 

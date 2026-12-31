@@ -37,6 +37,12 @@ internal static class Paper
                 results[i] = new PhotoResult.Rejected(PhotoRejection.CropOutside, $"The crop reaches outside the {source.Width}×{source.Height} photo.");
                 continue;
             }
+            // The frame size is fixed before we find or rotate the sheet.
+            if (requests[i] is { Fit: PhotoFit.Pad, Width: int w, Height: int h } frame && Engine.CheckOutput(frame, w, h, limits) is { } tooLarge)
+            {
+                results[i] = tooLarge;
+                continue;
+            }
             Quad? sheet = null;
             var doubt = false;
             if (document.Sheet is { } given) sheet = new(Corner(given.TopLeft), Corner(given.TopRight), Corner(given.BottomRight), Corner(given.BottomLeft));
