@@ -146,6 +146,7 @@ internal sealed partial class Av1Writer
                 ct.ThrowIfCancellationRequested();
                 _coder.Reprice();
                 StartDecoded(row, column);
+                Judge(row, column);
                 _start.Keep(this, row, column, Side, Side);
                 Divide(_root, row, column, float.PositiveInfinity);
                 _start.Return(this, row, column, Side, Side);

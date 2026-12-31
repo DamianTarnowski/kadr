@@ -94,14 +94,45 @@ internal sealed partial class Av1Writer
 
     // Limits of the search, found by trying: each gives up much time for little length.
 
-    /// <summary>How many ways are worked out in full, at most.</summary>
-    private const int LightTries = 3, ColourTries = 2, Splits = 2;
+    /// <summary>Beyond this many pixels a photo is worked out in a quarter of the time. It grows by some percent.</summary>
+    private const int Large = 2_000_000;
 
     /// <summary>How much worse than the best a way may look and still be tried.</summary>
     private const float FilterGate = 0.1f, TurnGate = 0.1f, HalfGate = 0.05f, SplitGate = 0.05f;
 
+    /// <summary>How many of the pixels of a superblock are equal to a neighbour when a computer has drawn it.</summary>
+    private const float Same = 0.5f;
+
+    /// <summary>
+    /// Whether the superblock looks drawn, and whether there is no time for all ways. Blocks of 4 pixels serve sharp lines on an even ground. In photos they cost more
+    /// than they give.
+    /// </summary>
+    private bool _drawn, _quick;
+
+    /// <summary>How many ways are worked out in full, at most.</summary>
+    private int LightTries => _quick ? 1 : 3;
+    private int ColourTries => _quick ? 1 : 2;
+    private int Splits => _quick ? 0 : 2;
+
     /// <summary>How many bits a block without numbers, and one with them, may cost for every 4×4 pixels to be left whole.</summary>
-    private const float EmptyBits = 1f, WholeBits = 6f;
+    private float EmptyBits => _quick ? 2 : 1;
+    private float WholeBits => _quick ? 12 : 6;
+
+    [MethodImpl(Lanes.Hot)]
+    private void Judge(int row, int column)
+    {
+        var (stride, same) = (_frame.Strides[0], 0);
+        var (left, top) = (column * 4, row * 4);
+        var (wide, high) = (Math.Min(Side * 4, _header.Width - left), Math.Min(Side * 4, _header.Height - top));
+        for (var y = 1; y < high; y++)
+        {
+            var line = _source[0].AsSpan((top + y) * stride + left, wide);
+            var over = _source[0].AsSpan((top + y - 1) * stride + left, wide);
+            for (var x = 1; x < line.Length; x++) if (line[x] == line[x - 1] || line[x] == over[x]) same++;
+        }
+        _drawn = same >= Same * (wide - 1) * (high - 1);
+        _quick = !_drawn && (long)_header.Width * _header.Height > Large;
+    }
 
     // ---- Division. Errors are counted here in what a bit is worth where they are, as the steps differ from block to block. ----
 
@@ -114,6 +145,7 @@ internal sealed partial class Av1Writer
         var (down, across) = (row + half < _rows, column + half < _columns);
         Span<float> prices = stackalloc float[4];
         WayPrices(row, column, log, down, across, prices);
+        if (log == 1 && !_drawn) prices[1..].Fill(float.PositiveInfinity);
         node.Around.Keep(this, row, column, 2 * half, 2 * half);
         var (best, last, clean) = (limit, -1, true);
         node.Way = -1;
@@ -148,7 +180,7 @@ internal sealed partial class Av1Writer
         }
         for (var way = 1; way < 3; way++)
         {
-            if (!(prices[way] < best) || divided < whole * (1 - SplitGate)) continue;
+            if (!(prices[way] < best) || divided < whole * (1 - SplitGate) || _quick && divided < float.PositiveInfinity) continue;
             Begin(way);
             var (size, first) = (T.Parts[way * 5 + log - 1], way * 2 - 1);
             _hints = looked ? node.Looks : null;
@@ -190,7 +222,7 @@ internal sealed partial class Av1Writer
         int bottom = Math.Min(row + size, _rows) >> 1, right = Math.Min(column + size, _columns) >> 1;
         for (var y = row >> 1; y < bottom; y++)
             for (var x = column >> 1; x < right; x++, count++) sum += _calm[y * wide + x];
-        return sum / count > 2 * MathF.Log2(T.Ac[_header.Quantizer] / 8f);
+        return sum / count > (_quick ? 1.5f : 2) * MathF.Log2(T.Ac[_header.Quantizer] / 8f);
     }
 
     private void WayPrices(int row, int column, int log, bool down, bool across, Span<float> to)
@@ -428,7 +460,7 @@ internal sealed partial class Av1Writer
                 Look(source, found, at, middle - 1, -1);
                 Look(source, found, at, middle + 1, -1);
             }
-        if (mayFilter && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, found, 0, 0, filter);
+        if (mayFilter && !_quick && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, found, 0, 0, filter);
 
         var result = limit;
         for (var i = 0; i < LightTries; i++)
@@ -444,7 +476,7 @@ internal sealed partial class Av1Writer
         if (result >= limit) return float.PositiveInfinity;
         {
             var price = _steps.Worth * ModePrice(block.Mode, block.Angle, block.Filter);
-            if (Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5 && block.Ends[0] > 0)
+            if (!_quick && Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5 && block.Ends[0] > 0)
             {
                 var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, AllKinds & ~(1 | 1 << T.ModeTx[block.Mode]));
                 if (cost < result) result = Take(block, cost);
