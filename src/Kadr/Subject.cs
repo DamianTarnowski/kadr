@@ -19,6 +19,10 @@ internal static class Subject
 
     private static readonly Lazy<Network> Loaded = new(Network.Load);
 
+    /// <summary>How many times larger a small picture should be made before one looks for the subject, as far as the photo allows.</summary>
+    public static int Times(int width, int height, int mostWidth, int mostHeight) =>
+        Math.Max(1, Math.Min((int)Math.Ceiling(Math.Sqrt(Looked / (double)width / height)), Math.Min(mostWidth / width, mostHeight / height)));
+
     /// <summary>Where a window of this size lies best.</summary>
     [MethodImpl(Lanes.Hot)]
     public static (int Left, int Top) Place(Pixels picture, int width, int height, CancellationToken ct)

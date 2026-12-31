@@ -58,6 +58,19 @@ public class SmartTests
         Assert.InRange((900 * at * 0.75 + 60) / 900, top, top + 160 / 450d);
     }
 
+    [Fact]
+    public void A_tiny_result_shows_the_same_place()
+    {
+        // The red of the shirt is nowhere else in the picture.
+        foreach (var at in new[] { 0.15f, 0.8f })
+            foreach (var (width, height) in new[] { (16, 16), (24, 40), (48, 48) })
+            {
+                var small = Pixels(Meadow(900, 500, 900 * at, 210, 42), Smart with { Width = width, Height = height });
+                Assert.Equal((width, height), (small.Width, small.Height));
+                Assert.Contains(small.Rgba.Chunk(4), pixel => pixel[0] > 140 && pixel[1] < 80);
+            }
+    }
+
     /// <summary>Where the result begins in the whole photo of the size that covers it. Its pixels are found there unchanged.</summary>
     private static int Left(byte[] file, int width, int height, bool across)
     {

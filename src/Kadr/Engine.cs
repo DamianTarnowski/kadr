@@ -145,6 +145,11 @@ internal static class Engine
             PhotoFit.Smart when Measure(crop, request with { Fit = PhotoFit.Cover }, width, height) is var cover => (Math.Min(cover.Width, targetWidth), Math.Min(cover.Height, targetHeight)),
             _ => (targetWidth, targetHeight),
         };
+        if (request.Fit == PhotoFit.Smart && (targetWidth > savedWidth || targetHeight > savedHeight))
+        {
+            var times = Subject.Times(targetWidth, targetHeight, crop.Width, crop.Height);
+            (targetWidth, targetHeight) = (targetWidth * times, targetHeight * times);
+        }
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
         if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
         var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
@@ -265,11 +270,12 @@ internal static class Engine
         return new(width, height, rgba);
     }
 
-    /// <summary>The part of the picture where the subject is.</summary>
+    /// <summary>The part of the picture where the subject is. The picture may have been left some times larger for this.</summary>
     private static Pixels Cut(Pixels picture, int width, int height, CancellationToken ct)
     {
-        var (left, top) = Subject.Place(picture, width, height, ct);
-        return Resizer.Resize(picture, new(left, top, width, height), picture.Width, picture.Height, width, height, ct);
+        var times = Math.Min(picture.Width / width, picture.Height / height);
+        var (left, top) = Subject.Place(picture, width * times, height * times, ct);
+        return Resizer.Resize(picture, new(left, top, width * times, height * times), picture.Width, picture.Height, width, height, ct);
     }
 
     /// <summary>
