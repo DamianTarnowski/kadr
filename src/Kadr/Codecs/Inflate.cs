@@ -81,7 +81,8 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
         {
             seen += _filled - _read;
             _read = _filled;
-            if (seen >= Extra || _state is State.Short) return true;
+            // The final byte can fill the allowance exactly, with the end code and checksum still to read.
+            if (seen > Extra || _state is State.Short) return true;
             if (_state == State.Broken) return false;
             if (_state == State.Ended)
             {
