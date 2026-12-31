@@ -62,6 +62,7 @@ internal static class Sheet
     }
 
     private const double Usual = 0.75; // focal length of a phone, in longer sides of the photo
+    private const double Flat = 0.0001; // the share by which distances along a side differ when it tells nothing about the lens; from ten times as much it is trusted
 
     private static double Length(Spot a, Spot b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
 
@@ -75,10 +76,13 @@ internal static class Sheet
         // The directions of the two sides in space, but for the focal length that x and y have to be divided by.
         var (ax, ay, az) = (k2 * two.X - one.X, k2 * two.Y - one.Y, k2 - 1);
         var (bx, by, bz) = (k3 * three.X - one.X, k3 * three.Y - one.Y, k3 - 1);
-        // They are at right angles, which gives the focal length, though badly when the photo was taken straight from above. What no camera
+        // They are at right angles, which gives the focal length, unless one pair of sides is parallel in the photo: near that the last digit of a corner decides, so the usual
+        // lens takes over. The corners are as far away as 1, k2, k2 + k3 - 1 and k3, and measured by the farthest it does not matter which one comes first. What no camera
         // people use would have is an error of measurement.
-        var focal = -(ax * bx + ay * by) / (az * bz);
-        focal = double.IsFinite(focal) && focal is > 0.3 and < 4 ? Math.Clamp(focal, 0.45, 1.6) : Usual * Usual;
+        var focal = Usual * Usual;
+        var slant = Math.Min(Math.Abs(az), Math.Abs(bz)) / Math.Max(Math.Max(1, k2), Math.Max(k3, k2 + k3 - 1));
+        if (slant > Flat && -(ax * bx + ay * by) / (az * bz) is > 0.3 and < 4 and var measured)
+            focal += Math.Min(1, (slant - Flat) / (9 * Flat)) * (Math.Clamp(measured, 0.45, 1.6) - focal);
         var ratio = Math.Sqrt(((ax * ax + ay * ay) / focal + az * az) / ((bx * bx + by * by) / focal + bz * bz));
         var seen = (Length(quad.A, quad.B) + Length(quad.D, quad.C)) / (Length(quad.A, quad.D) + Length(quad.B, quad.C));
         return double.IsFinite(ratio) && ratio / seen is > 0.4 and < 2.5 ? ratio : null;

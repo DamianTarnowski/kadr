@@ -63,11 +63,12 @@ public readonly ref struct PhotoPixels
 
     /// <summary>The same in the order used here.</summary>
     [MethodImpl(Codecs.Lanes.Hot)]
-    internal byte[] ToRgba()
+    internal byte[] ToRgba(CancellationToken ct)
     {
         var rgba = GC.AllocateUninitializedArray<byte>(Width * Height * 4);
         for (var y = 0; y < Height; y++)
         {
+            if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
             var from = _bytes.Slice((int)((long)y * _stride), Width * Size(_format));
             var row = rgba.AsSpan(y * Width * 4, Width * 4);
             switch (_format)

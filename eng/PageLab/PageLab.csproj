@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Not part of the solution. What train_page.py asks of the library. The name is one that Kadr shows its internals to. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net11.0</TargetFrameworks>
+    <AssemblyName>Kadr.Bench</AssemblyName>
+    <IsPackable>false</IsPackable>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Kadr/Kadr.csproj" />
+  </ItemGroup>
+</Project>

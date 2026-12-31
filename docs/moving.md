@@ -33,6 +33,8 @@ if (result is PhotoResult.Done photo) await output.WriteAsync(photo.Bytes);
 | `Clone` for every size | `Photo.ProcessMany` |
 | `Image.LoadPixelData<Bgra32>` | `new PhotoPixels(bytes, width, height, PhotoPixelFormat.Bgra)` |
 | `UnknownImageFormatException`, `InvalidImageContentException` | `PhotoResult.Rejected` and its `Reason` |
+| An animated GIF or WebP that stays animated | `PhotoRequest.KeepAnimation`, saved as WebP |
+| `Frames` of a TIFF | `PhotoRequest.PageIndex`, once `PhotoLimits` accepts TIFF |
 | Text, filters, GIF or TIFF as output | – |
 
 ## From SkiaSharp
@@ -65,6 +67,7 @@ The native packages (`SkiaSharp.NativeAssets.*`) can go when nothing else needs 
 - **Nothing is enlarged.** `ResizeMode.Max` enlarges a small photo to the requested size, and `SKBitmap.Resize` does so too. Here it keeps its size, except that `PhotoFit.Pad` puts it in a frame of the requested one. A page that relied on exact dimensions needs CSS for them.
 - **A bad file is not an exception.** A `catch` around the old call has to become a look at the result. The compiler does not remind you.
 - **Fewer files get in.** 30 MB, 64 million pixels and the formats in the table of the README. Set `PhotoLimits` when that is too little, or too much. `Rejected.Source` tells how large a photo that was refused is.
+- **An animation becomes its first frame**, unless `KeepAnimation` is set. ImageSharp keeps all frames by itself, SkiaSharp the first one.
 - **The files are not the same byte for byte.** Colours of a photo with a profile of its own (every iPhone writes Display P3) become right for every program, and may look different from before when the old code dropped the profile.
 - **A small photo is saved anew**, unless `KeepEncoded` is set. Use that where the code skipped photos that were small enough: the picture stays as it is and only the metadata goes, also the place where it was taken.
 

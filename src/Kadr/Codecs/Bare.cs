@@ -6,8 +6,9 @@ namespace Kadr.Codecs;
 /// <summary>
 /// The compressed picture of a file, untouched, in a new file that holds nothing else: no EXIF, no place where the photo was taken, no thumbnail of what has been cut off, nothing
 /// behind the end. Only for a picture that is upright and in sRGB already, because what says otherwise goes too.
+/// <c>Deep</c> is one with 16 bits a sample, more than are looked at here.
 /// </summary>
-internal sealed record Bare(byte[] File, PhotoOutput Output)
+internal sealed record Bare(byte[] File, PhotoOutput Output, bool Deep = false)
 {
     /// <summary>Null for a format that is not written here, and for a file in which anything is unusual. Then the picture has to be saved anew.</summary>
     [MethodImpl(Lanes.Hot)]
@@ -53,6 +54,7 @@ internal sealed record Bare(byte[] File, PhotoOutput Output)
             switch (marker)
             {
                 case 0xC0 or 0xC1 or 0xC2 when body.Length > 5 && body[5] == 4: return null; // inks, which not every program shows
+                case 0xDD when body.Length != 2: return null;
                 case 0xC0 or 0xC1 or 0xC2 or 0xC4 or 0xDA or 0xDB or 0xDD:
                     result.Write(file[segment..at]);
                     break;
@@ -74,16 +76,29 @@ internal sealed record Bare(byte[] File, PhotoOutput Output)
     {
         var result = new MemoryStream(file.Length);
         result.Write(file[..8]);
+        if (file.Length < 33) return null;
+        var (deep, kind, heads, colours, clears) = (file[24] == 16, file[25], 0, 0u, 0);
         for (var at = 8; file.Length - at >= 12;)
         {
             var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
             if (length > file.Length - at - 12) return null;
             var type = file.Slice(at + 4, 4);
-            if (type.SequenceEqual("IHDR"u8) || type.SequenceEqual("PLTE"u8) || type.SequenceEqual("tRNS"u8) || type.SequenceEqual("IDAT"u8)) result.Write(file.Slice(at, (int)length + 12));
+            var clear = type.SequenceEqual("tRNS"u8);
+            // Of two only the last would count, and the first could say anything.
+            if (type.SequenceEqual("IHDR"u8) && ++heads > 1 || type.SequenceEqual("PLTE"u8) && colours > 0 || clear && ++clears > 1) return null;
+            // One colour, or the opacity of those in the palette. In what is longer something else could be hidden.
+            if (clear && !(kind switch { 0 => length == 2, 2 => length == 6, 3 => length <= colours, _ => false })) return null;
+            if (clear || type.SequenceEqual("IHDR"u8) || type.SequenceEqual("IDAT"u8)) result.Write(file.Slice(at, (int)length + 12));
+            else if (type.SequenceEqual("PLTE"u8))
+            {
+                colours = length / 3;
+                if (kind == 3) result.Write(file.Slice(at, (int)length + 12)); // otherwise it is only advice for old screens
+            }
             else if (type.SequenceEqual("IEND"u8))
             {
-                result.Write(file.Slice(at, (int)length + 12));
-                return new(result.ToArray(), PhotoOutput.Png);
+                if (length > 0) return null;
+                result.Write(file.Slice(at, 12));
+                return new(result.ToArray(), PhotoOutput.Png, deep);
             }
             else if ((type[0] & 0x20) == 0) return null; // nothing may be left out that is needed to show the picture
             at += 12 + (int)length;
