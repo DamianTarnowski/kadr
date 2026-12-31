@@ -236,7 +236,7 @@ internal static class Samples
         var (length, taken) = (random.Next(Math.Min(300, file.Length - at) + 1), random.Next(Math.Min(300, other.Length - from) + 1));
         return random.Next(4) switch
         {
-            0 => [.. file.AsSpan(0, at), .. file.AsSpan(at + length)],
+            0 => [.. file.AsSpan(0, at), .. file.AsSpan(Math.Min(file.Length - 1, at + length))], // something always remains
             1 => [.. file.AsSpan(0, at + length), .. file.AsSpan(at)],
             2 => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(at)],
             _ => [.. file.AsSpan(0, at), .. other.AsSpan(from, taken), .. file.AsSpan(Math.Min(file.Length, at + taken))],
