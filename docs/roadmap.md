@@ -220,7 +220,7 @@ The table is from before the following changes, which have so far been measured 
 - Photos are packed by our own code as well. It looks at two earlier places for a repeat and leaves out those that would take more room than their bytes. The 24 Kodak photos come out 0.3% larger than before, single ones from 1.7% smaller to 3.5% larger. Looking at up to sixteen places made them 0.5% smaller, but took longer.
 - Flat pictures and palettes stay with the zlib of .NET: for a screenshot ours took three times as long, and the file was 7% larger.
 - A level of zlib below 6 was measured and left out: level 2 is 1.8 times as fast, but the photos come out 3% larger and a screenshot by half.
-- Millions of empty blocks in a PNG of 30 MB take 0.5 to 2.7 s, about what the zlib of .NET takes for them.
+- Millions of empty blocks in a PNG of 30 MB take 0.1 to 2.7 s, about what the zlib of .NET takes for them.
 
 Where there is work left: on ARM Skia reads everything in an eighth to a fifth less time, and on an old processor it reads and writes PNG and reads lossless WebP faster.
 
