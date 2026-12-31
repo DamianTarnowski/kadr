@@ -6,6 +6,7 @@ namespace Kadr;
 /// <summary>
 /// A short sign by which a photo is known again when it comes a second time in another size or format, or worn by a messenger that compressed it. It says how light
 /// and dark lie in the picture, not what is in it. Two photos of the same thing have different signs, and so has a photo that was turned or cropped by more than a little.
+/// It is of no use for documents: two invoices on the same form have almost the same one, whatever is written on them.
 /// </summary>
 /// <param name="Bits">All of it, to store in a database.</param>
 public readonly record struct PhotoFingerprint(ulong Bits)

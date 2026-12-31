@@ -111,7 +111,7 @@ An 8000×8000 JPEG of 30 MB takes a third of the time that saving it anew does.
 
 So it finds the same photo after resizing and compression, not after cropping, framing or turning.
 
-Documents look alike: white paper with grey lines. Among 98 receipts no two were closer than 9, but one or two pairs were at 9 or 10. For documents a small distance is a reason to look, not proof.
+It is of no use for documents. Three different applications written on the same form were 2 to 10 apart, because the sign says where it is dark, not what is written there. Whoever looks for an invoice that came twice should compare its number.
 
 ## Finding the subject
 
