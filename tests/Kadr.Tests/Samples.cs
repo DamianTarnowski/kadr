@@ -14,7 +14,7 @@ internal static class Samples
         var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
         for (var y = 0; y < height; y++)
             for (var x = 0; x < width; x++)
-                bitmap.SetPixel(x, y, (y < height / 2 ? x < width / 2 ? TopLeft : TopRight : x < width / 2 ? BottomLeft : BottomRight).WithAlpha(alpha));
+                bitmap.Put(x, y, (y < height / 2 ? x < width / 2 ? TopLeft : TopRight : x < width / 2 ? BottomLeft : BottomRight).WithAlpha(alpha));
         return bitmap;
     }
 
@@ -25,7 +25,7 @@ internal static class Samples
         var random = new Random(5);
         for (var y = 0; y < height; y++)
             for (var x = 0; x < width; x++)
-                bitmap.SetPixel(x, y, new(Wave(x / 9d), Wave(y / 7d + 1), Wave((x + y) / 13d + 2)));
+                bitmap.Put(x, y, new(Wave(x / 9d), Wave(y / 7d + 1), Wave((x + y) / 13d + 2)));
         return bitmap;
 
         byte Wave(double at) => (byte)(128 + 100 * Math.Sin(at) + random.Next(-20, 21));
@@ -38,10 +38,17 @@ internal static class Samples
         using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Unpremul));
         for (var y = 0; y < height; y++)
             for (var x = 0; x < width; x++)
-                bitmap.SetPixel(x, y, rough.GetPixel(x, y).WithAlpha((byte)(255 - (255 - alpha) * x / width)));
+                bitmap.Put(x, y, rough.GetPixel(x, y).WithAlpha((byte)(255 - (255 - alpha) * x / width)));
         using var pixels = bitmap.PeekPixels();
         using var file = pixels.Encode(quality is { } lossy ? new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossy, lossy) : new SKWebpEncoderOptions(SKWebpEncoderCompression.Lossless, 60));
         return file!.ToArray();
+    }
+
+    /// <summary>The same as SetPixel, which draws a point on a new canvas every time and takes some twenty microseconds for that.</summary>
+    public static void Put(this SKBitmap bitmap, int x, int y, SKColor colour)
+    {
+        if (bitmap.ColorType != SKColorType.Rgba8888 || (colour.Alpha < 255 && bitmap.AlphaType != SKAlphaType.Unpremul)) throw new NotSupportedException($"{bitmap.ColorType}, {bitmap.AlphaType}");
+        BinaryPrimitives.WriteUInt32BigEndian(bitmap.GetPixelSpan()[(y * bitmap.RowBytes + x * 4)..], (uint)(colour.Red << 24 | colour.Green << 16 | colour.Blue << 8 | colour.Alpha));
     }
 
     public static byte[] Encode(SKBitmap bitmap, SKEncodedImageFormat format, int quality = 95)

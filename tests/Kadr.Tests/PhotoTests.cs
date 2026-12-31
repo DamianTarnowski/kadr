@@ -347,7 +347,7 @@ public sealed class PhotoTests
         {
             using var bitmap = new SKBitmap(new SKImageInfo(tall ? 64 : 128, tall ? 128 : 64, SKColorType.Rgba8888, SKAlphaType.Opaque));
             for (var y = 0; y < bitmap.Height; y++)
-                for (var x = 0; x < bitmap.Width; x++) bitmap.SetPixel(x, y, (tall ? y : x) is >= 32 and < 96 ? SKColors.White : colour);
+                for (var x = 0; x < bitmap.Width; x++) bitmap.Put(x, y, (tall ? y : x) is >= 32 and < 96 ? SKColors.White : colour);
             var file = Samples.Encode(bitmap, SKEncodedImageFormat.Png);
             foreach (var side in new[] { 64, 63, 32, 17, 5, 1 })
                 foreach (var crop in new PhotoCrop?[] { null, tall ? new(0, 8, 64, 112) : new(8, 0, 112, 64) })
@@ -389,9 +389,11 @@ public sealed class PhotoTests
     [InlineData(PhotoOutput.Jpeg, 80, false)]
     public void A_result_fits_in_the_bytes_allowed_at_the_best_quality_they_give(PhotoOutput output, int quality, bool clear)
     {
-        using var picture = Samples.Rough(200, 150);
-        for (var x = 0; clear && x < 200; x++) for (var y = 0; y < 150; y++) picture.SetPixel(x, y, picture.GetPixel(x, y).WithAlpha((byte)Math.Min(255, x * 2)));
+        using var rough = Samples.Rough(200, 150);
+        using var picture = new SKBitmap(new SKImageInfo(200, 150, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+        for (var x = 0; x < 200; x++) for (var y = 0; y < 150; y++) picture.Put(x, y, rough.GetPixel(x, y).WithAlpha((byte)(clear ? Math.Min(255, x * 2) : 255)));
         var file = Samples.Encode(picture, SKEncodedImageFormat.Png);
+        using (var stored = SKBitmap.Decode(file)) Assert.Equal(clear ? 100 : 255, stored.GetPixel(50, 9).Alpha);
         var request = new PhotoRequest { Output = output, Quality = quality };
         var free = Done(Photo.Process(file, request));
         Assert.Equal(quality, free.Quality);

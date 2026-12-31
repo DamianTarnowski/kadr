@@ -215,7 +215,7 @@ public sealed class DocumentTests
     {
         using var photo = Draw(400, 500, Straight);
         using var clear = new SKBitmap(new SKImageInfo(400, 500, SKColorType.Rgba8888, SKAlphaType.Unpremul));
-        for (var y = 0; y < 500; y++) for (var x = 0; x < 400; x++) clear.SetPixel(x, y, photo.GetPixel(x, y).WithAlpha((byte)(y > 350 && y < 380 && x > 120 && x < 200 ? 0 : 255)));
+        for (var y = 0; y < 500; y++) for (var x = 0; x < 400; x++) clear.Put(x, y, photo.GetPixel(x, y).WithAlpha((byte)(y > 350 && y < 380 && x > 120 && x < 200 ? 0 : 255)));
         var done = Done(Samples.Encode(clear, SKEncodedImageFormat.Png), new() { Output = PhotoOutput.Png, Document = new() });
         using var flat = SKBitmap.Decode(done.Bytes);
         Assert.NotNull(done.Page);
@@ -315,7 +315,7 @@ public sealed class DocumentTests
     private static SKBitmap Plain(int width, int height, bool slope)
     {
         var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Rgba8888, SKAlphaType.Opaque));
-        for (var y = 0; y < height; y++) for (var x = 0; x < width; x++) bitmap.SetPixel(x, y, slope ? new((byte)(x / 2), (byte)(y / 2), 90) : new(60, 90, 30));
+        for (var y = 0; y < height; y++) for (var x = 0; x < width; x++) bitmap.Put(x, y, slope ? new((byte)(x / 2), (byte)(y / 2), 90) : new(60, 90, 30));
         return bitmap;
     }
 
@@ -343,7 +343,7 @@ public sealed class DocumentTests
                 var shine = light?.Invoke((x + 0.5) / width) ?? 0.9;
                 var tint = lamp ?? SKColors.White;
                 var grain = random.Next(-2, 3);
-                bitmap.SetPixel(x, y, new(Level(red * shine * tint.Red / 255), Level(green * shine * tint.Green / 255), Level(blue * shine * tint.Blue / 255)));
+                bitmap.Put(x, y, new(Level(red * shine * tint.Red / 255), Level(green * shine * tint.Green / 255), Level(blue * shine * tint.Blue / 255)));
 
                 byte Level(double value) => (byte)Math.Clamp(value + grain + 0.5, 0, 255);
             }
@@ -369,7 +369,7 @@ public sealed class DocumentTests
             for (var x = 0; x < upright.Width; x++)
             {
                 var place = Turn.Back(new(x, y, 1, 1), orientation, width, height);
-                stored.SetPixel((int)place.Left, (int)place.Top, upright.GetPixel(x, y));
+                stored.Put((int)place.Left, (int)place.Top, upright.GetPixel(x, y));
             }
         return stored;
     }

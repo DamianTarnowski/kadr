@@ -75,7 +75,7 @@ public sealed class DecoderTests
         using var bitmap = new SKBitmap(new SKImageInfo(203, 151, SKColorType.Rgba8888, SKAlphaType.Opaque));
         for (var y = 0; y < 151; y++)
             for (var x = 0; x < 203; x++)
-                bitmap.SetPixel(x, y, new((byte)(128 + 100 * Math.Sin(x / 40d)), (byte)(128 + 100 * Math.Cos(y / 35d)), (byte)(x + y >> 1)));
+                bitmap.Put(x, y, new((byte)(128 + 100 * Math.Sin(x / 40d)), (byte)(128 + 100 * Math.Cos(y / 35d)), (byte)(x + y >> 1)));
         foreach (var subsampling in Enum.GetValues<SKJpegEncoderDownsample>())
         {
             using var pixels = bitmap.PeekPixels();
