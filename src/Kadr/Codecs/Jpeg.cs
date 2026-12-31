@@ -505,9 +505,25 @@ internal sealed class Jpeg : Rows
         for (var x = 0; x < pixels.Length && x < line.Length; x++) pixels[x] = line[x] * 0x010101u | 0xFF000000;
     }
 
+    [MethodImpl(Lanes.Hot)]
     private static void Interleave(ReadOnlySpan<byte> red, ReadOnlySpan<byte> green, ReadOnlySpan<byte> blue, Span<byte> row)
     {
-        for (int x = 0, to = 0; to + 3 < row.Length; x++, to += 4) (row[to], row[to + 1], row[to + 2], row[to + 3]) = (red[x], green[x], blue[x], 255);
+        var x = 0;
+        if (Vector128.IsHardwareAccelerated)
+        {
+            var opaque = Vector128.Create((byte)255);
+            for (; x * 4 + 64 <= row.Length; x += 16)
+            {
+                var (r, g, b) = (Vector128.Create(red.Slice(x, 16)), Vector128.Create(green.Slice(x, 16)), Vector128.Create(blue.Slice(x, 16)));
+                var (low, high) = (Lanes.Low(r, g).AsInt16(), Lanes.High(r, g).AsInt16());
+                var (lowRest, highRest) = (Lanes.Low(b, opaque).AsInt16(), Lanes.High(b, opaque).AsInt16());
+                Lanes.Low(low, lowRest).AsByte().CopyTo(row[(x * 4)..]);
+                Lanes.High(low, lowRest).AsByte().CopyTo(row[(x * 4 + 16)..]);
+                Lanes.Low(high, highRest).AsByte().CopyTo(row[(x * 4 + 32)..]);
+                Lanes.High(high, highRest).AsByte().CopyTo(row[(x * 4 + 48)..]);
+            }
+        }
+        for (var to = x * 4; to + 3 < row.Length; x++, to += 4) (row[to], row[to + 1], row[to + 2], row[to + 3]) = (red[x], green[x], blue[x], 255);
     }
 
     // Colour equations of JFIF in 16-bit fixed point.

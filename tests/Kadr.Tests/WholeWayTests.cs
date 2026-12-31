@@ -295,7 +295,7 @@ public sealed class WholeWayTests
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
             var broken = random.Next(6) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
-            for (var i = random.Next(1, 6); i > 0; i--) broken[random.Next(random.Next(3) > 0 ? Math.Min(400, broken.Length) : broken.Length)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
+            for (var i = random.Next(1, 6); i > 0; i--) broken[Place(broken)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
             if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
             var requests = new PhotoRequest[random.Next(3) == 0 ? random.Next(2, 5) : 1];
             for (var i = 0; i < requests.Length; i++) requests[i] = Any();
@@ -311,6 +311,15 @@ public sealed class WholeWayTests
         }
         Assert.InRange(done, round / 10, round);
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
+
+        // Mostly where the photo is described: at the beginning, and in our TIFF files at the end.
+        int Place(byte[] file)
+        {
+            if (random.Next(3) == 0) return random.Next(file.Length);
+            var tables = file.AsSpan().StartsWith("II*\0"u8) || file.AsSpan().StartsWith("MM\0*"u8);
+            var place = random.Next(Math.Min(tables ? 260 : 400, file.Length));
+            return tables ? file.Length - 1 - place : place;
+        }
 
         PhotoRequest Any() => new()
         {

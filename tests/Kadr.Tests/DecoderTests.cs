@@ -288,7 +288,7 @@ public sealed class DecoderTests
         for (; (seconds > 0 || round < 12_000) && DateTime.UtcNow < until; round++)
         {
             var broken = format == PhotoFormat.Avif && round % 3 == 0 ? AvifTests.Mixed(random) : random.Next(5) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
-            for (var i = random.Next(format == PhotoFormat.Avif && round % 3 == 0 ? 0 : 1, 7); i > 0; i--) broken[random.Next(random.Next(2) == 0 ? broken.Length : Math.Min(800, broken.Length))] = (byte)random.Next(256);
+            for (var i = random.Next(format == PhotoFormat.Avif && round % 3 == 0 ? 0 : 1, 7); i > 0; i--) broken[Place()] = (byte)random.Next(256);
             var part = broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length);
             var picture = format switch
             {
@@ -303,6 +303,14 @@ public sealed class DecoderTests
             if (picture is not null) read++;
             Colour.Of(part, format)?.Apply(new(1, 1, new byte[4]));
             if (format is PhotoFormat.Avif or PhotoFormat.Tiff) Photo.Inspect(part);
+
+            // Half of the damage goes where the file describes itself: at its beginning, and in our TIFF files at the end.
+            int Place()
+            {
+                if (random.Next(2) == 0) return random.Next(broken.Length);
+                var place = random.Next(Math.Min(format == PhotoFormat.Tiff ? 260 : 800, broken.Length));
+                return format == PhotoFormat.Tiff ? broken.Length - 1 - place : place;
+            }
         }
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{format}: {round} files, {read} still readable, seed {seed}");
     }

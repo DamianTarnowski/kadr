@@ -91,7 +91,7 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
                 [256] = (4, [page.Width]), [257] = (4, [page.Height]), [258] = (3, [.. Enumerable.Repeat((long)page.Bits, page.Samples)]), [259] = (3, [page.Packing]), [262] = (3, [page.Meaning]),
                 [277] = (3, [page.Samples]), [page.Tiled ? 324 : 273] = (4, [.. places]), [page.Tiled ? 325 : 279] = (4, [.. pieces.Select(p => (long)p.Length)]),
             };
-            if (page.Tiled) (fields[322], fields[323]) = ((3, [page.Tile.Width]), (3, [page.Tile.Height]));
+            if (page.Tiled) (fields[322], fields[323]) = ((4, [page.Tile.Width]), (4, [page.Tile.Height]));
             else if (page.Rows > 0) fields[278] = (3, [page.Rows]);
             if (page.Apart) fields[284] = (3, [2]);
             if (page.Differences) fields[317] = (3, [2]);
