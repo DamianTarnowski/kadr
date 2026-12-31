@@ -53,7 +53,10 @@ var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.B
 // Something to show in its place until it loads.
 var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
 
-// What the file says, without decoding it: format, size as people see it, pages, transparency, when and where the photo was taken.
+// An animated GIF as a small animated WebP. Without KeepAnimation the result is its first frame.
+new PhotoRequest { Width = 480, KeepAnimation = true }
+
+// What the file says, without decoding it: format, size as people see it, pages, transparency, frames, when and where the photo was taken.
 PhotoInfo? info = Photo.Inspect(bytes);
 
 // Scans and faxes in TIFF, every page. Browsers do not show TIFF, so it is let in only when asked for.
@@ -69,7 +72,7 @@ var pages = Photo.ProcessMany(bytes, Enumerable.Range(0, info.Pages).Select(i =>
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
-An animated GIF or WebP gives its first frame, an animated PNG or AVIF the still picture it carries for programs that do not animate. Drawing, text and filters are out of scope.
+An animated GIF or WebP gives its first frame, or with `KeepAnimation` an animated WebP: smaller, cropped, padded or with a logo, as a photo would be. `PhotoLimits` has limits for the number of frames and for the pixels in all of them. An animated PNG or AVIF gives the still picture it carries for programs that do not animate. Drawing, text and filters are out of scope.
 
 Coming from ImageSharp or SkiaSharp? [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md) shows what becomes what, and what will be different.
 
@@ -98,9 +101,9 @@ All of it is in this repository, written from the specifications.
 |---|---|---|
 | JPEG (baseline and progressive, grey, colour and CMYK) | yes | baseline, in colour |
 | PNG | yes | yes |
-| WebP, lossy and lossless | yes | yes |
+| WebP, lossy and lossless, animated as well | yes | yes |
 | AVIF, in 8, 10 and 12 bits, also as a grid | yes | – |
-| GIF, BMP | yes | – |
+| GIF, animated as well, and BMP | yes | – |
 | TIFF, when asked for: 1 to 16 bits, grey, palette, RGB, CMYK, strips and tiles, several pages; unpacked, PackBits, LZW, Deflate, fax (group 3 and 4), JPEG | yes | – |
 | Colour profiles: ICC with curves or with tables (print), `cICP`, `gAMA` | yes | everything is saved as sRGB |
 

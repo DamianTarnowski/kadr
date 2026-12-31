@@ -1,77 +1,93 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Kadr.Codecs;
 
-/// <summary>The first frame of a GIF, placed on its canvas. What the frame leaves uncovered is transparent.</summary>
+/// <summary>GIF89a: the frames as the file describes them, one after another, and the pixels of each. What no frame covers is transparent.</summary>
 internal static class Gif
 {
+    /// <summary>The first frame on its canvas.</summary>
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
-        if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Gif || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4) || file.Length < 13) return null;
-        var (width, height) = (header.Width, header.Height);
+        if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Gif || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
+        var (at, plays) = (Start(file), 0);
+        if (!Next(file, ref at, ref plays, out var step) || Numbers(file, step, header.Pixels, null, ct) is not { } numbers) return null;
+        var canvas = new Pixels(header.Width, header.Height, new byte[header.Pixels * 4]);
+        Place(file, step, numbers, canvas);
+        return canvas;
+    }
+
+    /// <summary>Where the first block lies. It is the end of the file when that is cut short.</summary>
+    [MethodImpl(Lanes.Hot)]
+    public static int Start(ReadOnlySpan<byte> file)
+    {
         var at = 13;
-        if (!ReadPalette(file, file[10], ref at, out var shared)) return null;
-        var clear = -1;
+        return file.Length >= 13 && ReadPalette(file, file[10], ref at, out _) ? at : file.Length;
+    }
+
+    /// <summary>
+    /// Goes on to the next frame. False at the end, which is also where something follows that does not belong in a GIF: browsers show what came before. A frame that is
+    /// cut short is there, but cannot be read. How often all of them are played is said between the frames.
+    /// </summary>
+    [MethodImpl(Lanes.Hot)]
+    public static bool Next(ReadOnlySpan<byte> file, ref int at, ref int plays, out Step step)
+    {
+        step = default;
+        var (clear, after, duration) = (-1, Leaves.Everything, 0);
         while (at < file.Length)
         {
             switch (file[at++])
             {
                 case 0x21:
-                    if (at >= file.Length) return null;
-                    if (file[at++] == 0xF9 && file.Length - at >= 6 && file[at] == 4) clear = (file[at + 1] & 1) != 0 ? file[at + 4] : -1;
-                    if (!SkipBlocks(file, ref at)) return null;
+                    if (at >= file.Length) return false;
+                    var kind = file[at++];
+                    if (kind == 0xF9 && file.Length - at >= 6 && file[at] == 4)
+                    {
+                        var flags = file[at + 1];
+                        clear = (flags & 1) != 0 ? file[at + 4] : -1;
+                        duration = BinaryPrimitives.ReadUInt16LittleEndian(file[(at + 2)..]) * 10;
+                        after = (flags >> 2 & 7) switch { 2 => Leaves.Nothing, 3 or 4 => Leaves.WhatWasBefore, _ => Leaves.Everything }; // some programs write 4 for 3
+                    }
+                    // The file says how often to begin again, or nothing when it is played once.
+                    if (kind == 0xFF && file.Length - at >= 16 && file[at] == 11 && (file.Slice(at + 1, 11).SequenceEqual("NETSCAPE2.0"u8) || file.Slice(at + 1, 11).SequenceEqual("ANIMEXTS1.0"u8)) && file[at + 12] >= 3 && file[at + 13] == 1)
+                        plays = BinaryPrimitives.ReadUInt16LittleEndian(file[(at + 14)..]) is > 0 and var again ? Math.Min(again + 1, ushort.MaxValue) : 0;
+                    if (!SkipBlocks(file, ref at)) return false;
                     break;
                 case 0x2C:
-                    if (file.Length - at < 10) return null;
-                    var frame = file.Slice(at, 9);
-                    at += 9;
-                    if (!ReadPalette(file, frame[8], ref at, out var own) || (own.IsEmpty && shared.IsEmpty) || at >= file.Length) return null;
-                    var (left, top) = (BinaryPrimitives.ReadUInt16LittleEndian(frame), BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]));
-                    var (wide, high) = (BinaryPrimitives.ReadUInt16LittleEndian(frame[4..]), BinaryPrimitives.ReadUInt16LittleEndian(frame[6..]));
-                    // A frame may reach outside the canvas and is then cut, but one many times larger is no picture.
-                    if (wide == 0 || high == 0 || (long)wide * high > Math.Min(header.Pixels * 4, Array.MaxLength / 4)) return null;
-                    // The longest text a 12-bit code can stand for has just under 4096 pixels. A file too short for its frame takes no memory.
-                    if ((long)wide * high > (file.Length - at) * 2731L) return null;
-                    var numbers = new byte[wide * high];
-                    if (!Unpack(file, ref at, numbers, ct)) return null;
-                    var rgba = new byte[width * height * 4];
-                    Place(numbers, wide, high, left, top, (frame[8] & 0x40) != 0, own.IsEmpty ? shared : own, clear, rgba, width, height);
-                    return new(width, height, rgba);
-                default: return null; // the end of the file, or not a GIF any more
+                    if (file.Length - at >= 10)
+                    {
+                        step = new(BinaryPrimitives.ReadUInt16LittleEndian(file[at..]), BinaryPrimitives.ReadUInt16LittleEndian(file[(at + 2)..]), BinaryPrimitives.ReadUInt16LittleEndian(file[(at + 4)..]),
+                            BinaryPrimitives.ReadUInt16LittleEndian(file[(at + 6)..]), Step.Shown(duration), after, true, clear >= 0, at, clear);
+                        at += 9;
+                        if (ReadPalette(file, file[at - 1], ref at, out _))
+                        {
+                            at++; // the size of the codes
+                            SkipBlocks(file, ref at);
+                            return true;
+                        }
+                    }
+                    at = file.Length;
+                    return true;
+                default: return false; // the end of the file, or not a GIF any more
             }
         }
-        return null;
+        return false;
     }
 
-    /// <summary>Whether there is more than one frame, and whether the first may leave something transparent.</summary>
+    /// <summary>The number of the colour of every pixel, in the order of the file, perhaps in an array used before. Null when the frame is damaged.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static (bool Animated, bool Clear) Kind(ReadOnlySpan<byte> file)
+    public static byte[]? Numbers(ReadOnlySpan<byte> file, in Step step, long canvas, byte[]? used, CancellationToken ct)
     {
-        var (frames, clear, at) = (0, false, 13);
-        if (file.Length < 13 || !ReadPalette(file, file[10], ref at, out _)) return default;
-        while (at < file.Length - 1)
-        {
-            switch (file[at++])
-            {
-                case 0x21:
-                    if (file[at++] == 0xF9 && file.Length - at >= 6 && file[at] == 4 && frames == 0) clear = (file[at + 1] & 1) != 0;
-                    break;
-                case 0x2C:
-                    if (++frames > 1) return (true, clear);
-                    if (file.Length - at < 10) return (false, clear);
-                    // What the frame does not cover stays transparent.
-                    clear |= !file.Slice(at, 4).SequenceEqual((ReadOnlySpan<byte>)[0, 0, 0, 0]) || !file.Slice(at + 4, 4).SequenceEqual(file.Slice(6, 4));
-                    at += 9;
-                    if (!ReadPalette(file, file[at - 1], ref at, out _)) return (false, clear);
-                    at++; // the size of the codes
-                    break;
-                default: return (false, clear);
-            }
-            if (!SkipBlocks(file, ref at)) break;
-        }
-        return (false, clear);
+        var (size, at) = ((long)step.Width * step.Height, step.At + 9);
+        // A frame may reach outside the canvas and is then cut, but one many times larger is no picture.
+        if (size == 0 || size > Math.Min(canvas * 4, Array.MaxLength / 4)) return null;
+        if (!ReadPalette(file, file[at - 1], ref at, out var own) || own.IsEmpty && (file[10] & 0x80) == 0 || at >= file.Length) return null;
+        // The longest text a 12-bit code can stand for has just under 4096 pixels. A file too short for its frame takes no memory.
+        if (size > (file.Length - at) * 2731L) return null;
+        var numbers = used?.Length >= size ? used : new byte[size];
+        return Unpack(file, ref at, numbers.AsSpan(0, (int)size), ct) ? numbers : null;
     }
 
     [MethodImpl(Lanes.Hot)]
@@ -98,20 +114,27 @@ internal static class Gif
         return false;
     }
 
+    /// <summary>Lays the frame over what is on the canvas already.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static void Place(ReadOnlySpan<byte> numbers, int wide, int high, int left, int top, bool interlaced, ReadOnlySpan<byte> palette, int clear, Span<byte> rgba, int width, int height)
+    public static void Place(ReadOnlySpan<byte> file, in Step step, ReadOnlySpan<byte> numbers, Pixels canvas)
     {
+        var (width, height, rgba) = canvas;
+        var (left, top, wide, high, flags, at, shared) = (step.Left, step.Top, step.Width, step.Height, file[step.At + 8], step.At + 9, 13);
+        ReadPalette(file, flags, ref at, out var palette);
+        if (palette.IsEmpty) ReadPalette(file, file[10], ref shared, out palette);
         Span<uint> colours = stackalloc uint[256];
-        colours.Fill(0);
+        colours.Clear(); // a number without a colour is transparent as well
         for (var i = 0; i < palette.Length / 3; i++) colours[i] = (uint)(palette[i * 3] | palette[i * 3 + 1] << 8 | palette[i * 3 + 2] << 16) | 0xFF000000;
-        if (clear >= 0) colours[clear] = 0;
-        var from = 0;
-        foreach (var (first, step) in interlaced ? [(0, 8), (4, 8), (2, 4), (1, 2)] : (ReadOnlySpan<(int, int)>)[(0, 1)])
-            for (var y = first; y < high; y += step, from += wide)
+        if (step.Clear >= 0) colours[step.Clear] = 0;
+        var pixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
+        var (from, visible) = (0, Math.Min(wide, width - left));
+        foreach (var (first, apart) in (flags & 0x40) != 0 ? [(0, 8), (4, 8), (2, 4), (1, 2)] : (ReadOnlySpan<(int, int)>)[(0, 1)])
+            for (var y = first; y < high; y += apart, from += wide)
             {
-                if (top + y >= height) continue;
-                var visible = Math.Min(wide, width - left);
-                for (var x = 0; x < visible; x++) BinaryPrimitives.WriteUInt32LittleEndian(rgba[(((top + y) * width + left + x) * 4)..], colours[numbers[from + x]]);
+                if (top + y >= height || visible <= 0) continue;
+                var row = pixels.Slice((top + y) * width + left, visible);
+                var line = numbers.Slice(from, visible);
+                for (var x = 0; x < row.Length; x++) if (colours[line[x]] is > 0 and var colour) row[x] = colour;
             }
     }
 

@@ -65,6 +65,7 @@ internal static class Engine
     [MethodImpl(Lanes.Hot)]
     public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null)
     {
+        if (Motion.Wanted(data, header, requests, out var reel)) return Motion.Process(data, header, reel, requests, limits, ct);
         if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, page, requests, limits, ct);
         var results = new PhotoResult[requests.Length];
         var orientation = new Exif(data, header.Format, page).Orientation;
@@ -232,12 +233,8 @@ internal static class Engine
         var request = order.Request;
         // Colours under full transparency must not get out, and here they would.
         if (order.Kept is { } kept && MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan()).IndexOfAnyInRange(1u, 0xFFFFFFu) < 0) return Result(kept, Mean.Of(picture), order, header);
-        if (request.Fit == PhotoFit.Pad) picture = Pad(picture, order.Width, order.Height);
         if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
-        if (request.Background is { } background) Flatten(picture, background);
-        else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
-        else Erase(picture);
-        request.Overlay?.For(picture.Width, picture.Height, ct).Cover(picture);
+        picture = Dress(picture, order, request.Overlay?.For(order.Width, order.Height, ct));
         ct.ThrowIfCancellationRequested();
         var average = Mean.Of(picture);
         if (request.Output == PhotoOutput.Auto)
@@ -259,13 +256,25 @@ internal static class Engine
 
     private static PhotoResult.Done Result(Bare kept, PhotoColor average, Order order, PhotoHeader header) => new(kept.File, kept.Output, null, order.Width, order.Height, average, header);
 
-    private static PhotoResult Result(byte[]? file, int? quality, PhotoColor average, Order order, PhotoHeader header, PhotoPage? page = null)
+    /// <summary>What is around the small upright picture, under it and over it. All but the frame around it is done in place.</summary>
+    internal static Pixels Dress(Pixels picture, Order order, PhotoOverlay.Fitted? overlay)
+    {
+        var request = order.Request;
+        if (request.Fit == PhotoFit.Pad) picture = Pad(picture, order.Width, order.Height);
+        if (request.Background is { } background) Flatten(picture, background);
+        else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
+        else Erase(picture);
+        overlay?.Cover(picture);
+        return picture;
+    }
+
+    internal static PhotoResult Result(byte[]? file, int? quality, PhotoColor average, Order order, PhotoHeader header, PhotoPage? page = null, int frames = 1)
     {
         var (request, width, height) = (order.Request, order.Width, order.Height);
         if (file is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
         if (file.Length > request.MaxOutputBytes)
             return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} as {request.Output} takes {file.Length} bytes{(quality is null ? "" : $" at quality {quality}")}, over the limit of {request.MaxOutputBytes}.");
-        return new PhotoResult.Done(file, request.Output, quality, width, height, average, header, page);
+        return new PhotoResult.Done(file, request.Output, quality, width, height, average, header, page, frames);
     }
 
     /// <summary>Whether a JPEG keeps colour at full resolution. On a document red and blue letters would blur without it.</summary>
@@ -288,11 +297,17 @@ internal static class Engine
     /// that file comes back, over the limit. Every try means saving the picture again, so the size is foreseen from those before: it falls evenly with the
     /// step between the values that are kept, both on a scale of ratios.
     /// </summary>
-    internal static (byte[]? File, int Quality) Fitting(Func<int, byte[]?> save, Func<int, int> steps, PhotoRequest request)
+    internal static (byte[]? File, int Quality) Fitting(Func<int, byte[]?> save, Func<int, int> steps, PhotoRequest request) => Fitting(default, (_, quality) => save(quality), steps, request);
+
+    /// <summary>Saves something made of this file at a quality.</summary>
+    internal delegate byte[]? Saver(ReadOnlySpan<byte> source, int quality);
+
+    /// <inheritdoc cref="Fitting(Func{int, byte[]}, Func{int, int}, PhotoRequest)"/>
+    internal static (byte[]? File, int Quality) Fitting(ReadOnlySpan<byte> source, Saver save, Func<int, int> steps, PhotoRequest request)
     {
         const double Near = 0.98; // one step of quality changes the size by 1 to 4%, so what is this close to the limit stays
         const int Foreseen = 5; // tries; then the rest is halved, for a picture that behaves unlike others
-        (byte[]? File, int Quality) best = (save(request.Quality), request.Quality);
+        (byte[]? File, int Quality) best = (save(source, request.Quality), request.Quality);
         if (request.MaxOutputBytes is not { } most || best.File?.Length <= most) return best;
         var (fits, over) = (Math.Max(1, request.MinQuality ?? request.Quality / 2) - 1, request.Quality);
         var (step, size, slope) = (Step(over), Math.Log(best.File?.Length ?? 0), -0.6);
@@ -302,7 +317,7 @@ internal static class Engine
             // A quality at which the format could not hold the picture says nothing about sizes. A lower one may do.
             if (tries > Foreseen || !double.IsFinite(size)) quality = (fits + over) / 2;
             else for (var wanted = step + (Math.Log(most * (1 + Near) / 2) - size) / slope; quality > fits + 1 && Step(quality) < wanted;) quality--;
-            var file = save(quality);
+            var file = save(source, quality);
             var (lastStep, lastSize) = (step, size);
             (step, size) = (Step(quality), Math.Log(file?.Length ?? 0));
             if (step != lastStep && (size - lastSize) / (step - lastStep) is < -0.1 and > -3 and var measured) slope = measured;
@@ -322,7 +337,7 @@ internal static class Engine
 
     /// <summary>Whether most pixels are the same as the one to the left or the one above, as in what a computer has drawn.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static bool Flat(Pixels picture)
+    internal static bool Flat(Pixels picture)
     {
         const double Most = 0.6; // photos stay below a third, screenshots that were made smaller above it
         var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
@@ -438,7 +453,7 @@ internal static class Turn
 {
     /// <summary>Where a part of the upright photo lies in the stored one.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static Area Back(Area part, int orientation, int storedWidth, int storedHeight)
+    public static Area Back(Area part, int orientation, double storedWidth, double storedHeight)
     {
         var (x, y, w, h) = part;
         var left = orientation switch { 1 or 4 => x, 2 or 3 => storedWidth - x - w, 5 or 6 => y, _ => storedWidth - y - h };

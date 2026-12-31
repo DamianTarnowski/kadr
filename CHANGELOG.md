@@ -9,6 +9,9 @@
 - `PhotoInfo.IsTurned`: whether the picture is stored another way up.
 - `Photo.ProcessMany` decodes a photo only once for a thumbnail and a `Document` together, unless it is a JPEG.
 - HDR pictures in PQ or HLG (AVIF, PNG with `cICP`, ICC profiles with `cicp`) become ordinary sRGB pictures instead of coming out flat and grey. The light level in the file is used when it is there. Other photos are unchanged.
+- `PhotoRequest.KeepAnimation`: an animated GIF or WebP stays animated and is saved as an animated WebP, resized, cropped, padded or with a logo as a photo would be. Without it the result is the first frame, as before. `PhotoLimits.MaxFrames` (1000) and `MaxAnimationPixels` (250 million) limit the work, `PhotoResult.Done.Frames` tells how many frames there are, `PhotoInfo.Frames` and `Duration` what the file has.
+- TIFF files are read, page by page: 1 to 16 bits, grey, palette, RGB and CMYK, strips and tiles, unpacked or packed with PackBits, LZW, Deflate, fax (group 3 and 4) or JPEG. They are for scans and faxes, so they are let in only by `PhotoLimits.Default.Accepting(PhotoFormat.Tiff)`. `PhotoRequest.PageIndex` chooses the page, `PhotoInfo.Pages` counts them.
+- New reasons of a refusal, for whoever has a `switch` over them: `PhotoRejection.NoSuchPage`, for a `PageIndex` that the file does not have. A TIFF is now `FormatNotAllowed` by default; it was `NotSupported`.
 - [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md): from ImageSharp and SkiaSharp to Kadr.
 
 ## 0.1.0-preview.5 (2026-12-31)

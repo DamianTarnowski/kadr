@@ -21,7 +21,7 @@ public enum PhotoRejection
     /// <summary>A format that Kadr reads but <see cref="PhotoLimits.Formats"/> leaves out, by default TIFF.</summary>
     FormatNotAllowed,
 
-    /// <summary>Too many pixels or too long a side.</summary>
+    /// <summary>Too many pixels, too long a side or, when <see cref="PhotoRequest.KeepAnimation"/> is asked for, too many frames.</summary>
     TooLarge,
 
     /// <summary>The right signature, but the contents cannot be read in full.</summary>
@@ -48,8 +48,8 @@ public abstract class PhotoResult
     /// <summary>The finished photo.</summary>
     public sealed class Done : PhotoResult
     {
-        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoColor average, PhotoHeader source, PhotoPage? page = null) =>
-            (Bytes, Output, Quality, Width, Height, AverageColor, Source, Page) = (bytes, output, quality, width, height, average, source, page);
+        internal Done(byte[] bytes, PhotoOutput output, int? quality, int width, int height, PhotoColor average, PhotoHeader source, PhotoPage? page = null, int frames = 1) =>
+            (Bytes, Output, Quality, Width, Height, AverageColor, Source, Page, Frames) = (bytes, output, quality, width, height, average, source, page, frames);
 
         /// <summary>The encoded file, without metadata.</summary>
         public byte[] Bytes { get; }
@@ -71,6 +71,12 @@ public abstract class PhotoResult
         /// </summary>
         public PhotoColor AverageColor { get; }
 
+        /// <summary>
+        /// How many frames the file has: 1 for a picture, more for the animation that <see cref="PhotoRequest.KeepAnimation"/> asks for. There may be fewer than in the original, because
+        /// one that repeats the frame before it only makes that last longer.
+        /// </summary>
+        public int Frames { get; }
+
         /// <summary>What came in. Of a file with several pages it is the one that was asked for.</summary>
         public PhotoHeader Source { get; }
 
@@ -86,7 +92,7 @@ public abstract class PhotoResult
         };
 
         /// <summary>Format and size, for the log.</summary>
-        public override string ToString() => $"{Output} {Width}×{Height}, {Bytes.Length} bytes";
+        public override string ToString() => $"{Output} {Width}×{Height}, {(Frames > 1 ? $"{Frames} frames, " : "")}{Bytes.Length} bytes";
     }
 
     /// <summary>The file was turned away.</summary>

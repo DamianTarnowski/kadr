@@ -283,6 +283,9 @@ public sealed class DecoderTests
         };
         if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Path.Combine(corpus, format.ToString().ToLowerInvariant()) is var folder && Directory.Exists(folder))
             files = [.. Directory.GetFiles(folder).Select(File.ReadAllBytes).OrderBy(f => f.Length).Take(format == PhotoFormat.WebP ? 90 : 24)];
+        // One in five of the others moves.
+        if (format is PhotoFormat.Gif or PhotoFormat.WebP)
+            for (var i = files.Count / 5 + 3; i > 0; i--) files.Add(format == PhotoFormat.Gif ? MotionTests.Gif(i, 40, 30, 5) : MotionTests.WebPOf(i, 40, 30, 4));
         var until = DateTime.UtcNow.AddSeconds(Math.Max(seconds, 4));
         var (round, read) = (0, 0);
         for (; (seconds > 0 || round < 12_000) && DateTime.UtcNow < until; round++)
@@ -294,6 +297,7 @@ public sealed class DecoderTests
             {
                 PhotoFormat.Jpeg when round % 3 == 0 => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000, default, false, new(random.Next(-5, 700), random.Next(-5, 700), random.Next(1, 700), random.Next(1, 700)), out _),
                 PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
+                PhotoFormat.Gif or PhotoFormat.WebP when round % files.Count >= files.Count * 4 / 5 && round % 4 > 0 => Moving(part),
                 PhotoFormat.WebP => WebP.Decode(part, 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),
                 PhotoFormat.Avif => Avif.Decode(part, 400_000, out _, default, Colour.Of(part, format) as HighRange),
@@ -305,5 +309,14 @@ public sealed class DecoderTests
             if (format is PhotoFormat.Avif or PhotoFormat.Tiff) Photo.Inspect(part);
         }
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{format}: {round} files, {read} still readable, seed {seed}");
+
+        // All frames up to the first damaged one.
+        static Pixels? Moving(ReadOnlySpan<byte> file)
+        {
+            if (!PhotoHeader.TryRead(file, out var header) || header.Pixels > 100_000 || Reel.Of(file, header) is not { Frames: > 0 and var frames } || frames != Photo.Inspect(file)!.Frames) return null;
+            var animation = new Animation(header);
+            for (var i = 0; i < Math.Min(frames, 8); i++) if (!animation.Next(file, default)) return null;
+            return animation.Canvas;
+        }
     }
 }
