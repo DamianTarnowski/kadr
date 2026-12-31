@@ -63,8 +63,8 @@ public sealed class WholeWayTests
     [InlineData("clear, WebP", "EEF0373BEFAF1802")]
     [InlineData("clear and small, lossless", "20D12DB518F10260")]
     [InlineData("small beside the whole JPEG, lossless", "FF250EDCA6B4176B")]
-    [InlineData("document, WebP", "C103B5DD0EDE9AB6")]
-    [InlineData("document, JPEG 80", "AF76A2D1610E556E")]
+    [InlineData("document, WebP", "B21454510E4E305B")]
+    [InlineData("document, JPEG 80", "2201CCDF8D7434D2")]
     public void Files_are_the_same_everywhere(string what, string expected)
     {
         const int Width = 333, Height = 250;

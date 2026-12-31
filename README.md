@@ -50,7 +50,7 @@ PhotoInfo? info = Photo.Inspect(bytes);
 
 ![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
 
-*`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's. Where a shadow ends sharply, a grey line stays.*
+*`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's.*
 
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.

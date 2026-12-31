@@ -127,6 +127,30 @@ public sealed class DocumentTests
         Assert.False(White(At(asSeen, 0.1, 0.75)));
     }
 
+    [Theory]
+    [InlineData(0.002)]
+    [InlineData(0.012)]
+    [InlineData(0.03)]
+    public void A_sharp_shadow_leaves_no_line_and_print_on_its_edge_stays_as_dark_as_without_it(double soft)
+    {
+        using var shaded = Draw(900, 1200, Slanted, light: x => 0.95 - 0.4 * Math.Clamp((x - 0.52) / soft + 0.5, 0, 1));
+        using var plain = Draw(900, 1200, Slanted, light: _ => 0.95);
+        var request = new PhotoRequest { Output = PhotoOutput.Png, Document = new() { Page = new(Slanted[0], Slanted[1], Slanted[2], Slanted[3]) } };
+        using var flat = SKBitmap.Decode(Done(Samples.Encode(shaded, SKEncodedImageFormat.Png, 100), request).Bytes);
+        using var truth = SKBitmap.Decode(Done(Samples.Encode(plain, SKEncodedImageFormat.Png, 100), request).Bytes);
+        var (paper, grey, ink, pale) = (0, 0, 0, 0);
+        for (var y = flat.Height / 50; y < flat.Height * 49 / 50; y++)
+            for (var x = flat.Width / 4; x < flat.Width * 3 / 4; x++)
+            {
+                var (seen, wanted) = (flat.GetPixel(x, y).Green, truth.GetPixel(x, y).Green);
+                if (wanted >= 250) (paper, grey) = (paper + 1, grey + (seen < 235 ? 1 : 0));
+                else if (wanted < 60) (ink, pale) = (ink + 1, pale + (seen > wanted + 60 ? 1 : 0));
+            }
+        Assert.True(paper > 100_000 && ink > 20_000, $"{paper}, {ink}");
+        Assert.True(grey * 200 < paper, $"{grey} of {paper} are grey, {pale} of {ink} pale");
+        Assert.True(pale * 200 < ink, $"{pale} of {ink} are pale");
+    }
+
     [Fact]
     public void Corners_set_by_hand_are_used_as_they_are()
     {

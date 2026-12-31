@@ -37,13 +37,15 @@ internal sealed class Light
         if (paper is null || !found && !Written(paper, printed, across, down)) return null;
         ct.ThrowIfCancellationRequested();
         Fill(levels, paper, across, down);
+        var (sharp, step) = (levels, scale * Cell);
         levels = Smooth(levels, across, down);
-        var black = Black(page, levels, across, down, scale * Cell);
+        var black = Black(page, levels, across, down, step);
+        if (Edges(small, sharp, levels, across, down) is { } fine) (levels, across, down, step) = (fine, width, height, scale);
         // What lies between black and white is spread over all of the scale.
         var gains = new int[across * down * 4];
         for (var i = 0; i < across * down; i++)
             for (var c = 0; c < 3; c++) gains[i * 4 + c] = (int)Math.Min(255 / (Math.Max(levels[i * 3 + c], 1) * (White - black)) * (1 << Fraction), 12 << Fraction);
-        return new(across, down, scale * Cell, gains, (int)(255 * black / (White - black) * (1 << Fraction)));
+        return new(across, down, step, gains, (int)(255 * black / (White - black) * (1 << Fraction)));
     }
 
     /// <summary>The mean colour of the brightest quarter of each cell. Between letters there is always that much paper. Cells with something much darker in them are "printed".</summary>
@@ -223,6 +225,113 @@ internal sealed class Light
                 }
         return result;
     }
+
+    /// <summary>
+    /// Cells are too coarse for the edge of a sharp shadow: a grey line would stay along it. There the light is taken for every pixel of the small picture, from the
+    /// paper seen at that place, which can only lie between the brightest and the darkest paper around. Null when the light changes slowly everywhere.
+    /// </summary>
+    [MethodImpl(Lanes.Hot)]
+    private static float[]? Edges(Pixels small, float[] levels, float[] smooth, int across, int down)
+    {
+        const int Numbers = 10; // of a cell: smooth light, brightest and darkest light around, how sharp the edge is
+        var cells = new float[across * down * Numbers];
+        var any = false;
+        for (var y = 0; y < down; y++)
+            for (var x = 0; x < across; x++)
+            {
+                var (most, least) = (y * across + x, y * across + x);
+                for (var j = Math.Max(0, y - 1); j <= Math.Min(down - 1, y + 1); j++)
+                    for (var i = Math.Max(0, x - 1); i <= Math.Min(across - 1, x + 1); i++)
+                    {
+                        var other = j * across + i;
+                        if (Sum(other) > Sum(most)) most = other;
+                        if (Sum(other) < Sum(least)) least = other;
+                    }
+                var cell = cells.AsSpan((y * across + x) * Numbers, Numbers);
+                smooth.AsSpan((y * across + x) * 3, 3).CopyTo(cell);
+                levels.AsSpan(most * 3, 3).CopyTo(cell[3..]);
+                levels.AsSpan(least * 3, 3).CopyTo(cell[6..]);
+                cell[9] = Math.Clamp((Sum(most) / Math.Max(1, Sum(least)) - 1.12f) * 8, 0, 1);
+                any |= cell[9] > 0;
+            }
+        if (!any) return null;
+
+        var paper = Closed(small);
+        var fine = new float[small.Width * small.Height * 3];
+        Span<float> here = stackalloc float[Numbers];
+        for (var y = 0; y < small.Height; y++)
+        {
+            var row = Math.Clamp((y + 0.5f) / Cell - 0.5f, 0, down - 1);
+            var upper = (int)row;
+            var lower = Math.Min(upper + 1, down - 1);
+            for (var x = 0; x < small.Width; x++)
+            {
+                var column = Math.Clamp((x + 0.5f) / Cell - 0.5f, 0, across - 1);
+                var left = (int)column;
+                var right = Math.Min(left + 1, across - 1);
+                var a = cells.AsSpan((upper * across + left) * Numbers, Numbers);
+                var b = cells.AsSpan((upper * across + right) * Numbers, Numbers);
+                var c = cells.AsSpan((lower * across + left) * Numbers, Numbers);
+                var d = cells.AsSpan((lower * across + right) * Numbers, Numbers);
+                var (down1, across1) = (row - upper, column - left);
+                for (var i = 0; i < Numbers; i++) here[i] = (a[i] * (1 - across1) + b[i] * across1) * (1 - down1) + (c[i] * (1 - across1) + d[i] * across1) * down1;
+                var into = fine.AsSpan((y * small.Width + x) * 3, 3);
+                here[..3].CopyTo(into);
+                if (here[9] == 0) continue;
+                var (bright, dark) = (here[3] + 2 * here[4] + here[5], here[6] + 2 * here[7] + here[8]);
+                var seen = paper[y * small.Width + x] * 4f;
+                // Much darker than the darkest paper: print, which says nothing about the light.
+                var weight = here[9] * Math.Clamp((seen / Math.Max(1, dark) - 0.7f) * 5, 0, 1);
+                var part = Math.Clamp((seen - dark) / Math.Max(1, bright - dark), 0, 1);
+                for (var i = 0; i < 3; i++) into[i] += (here[6 + i] + (here[3 + i] - here[6 + i]) * part - into[i]) * weight;
+            }
+        }
+        return fine;
+
+        float Sum(int cell) => levels[cell * 3] + levels[cell * 3 + 1] + levels[cell * 3 + 2];
+    }
+
+    /// <summary>
+    /// How bright the paper is at every pixel. Print is filled from both ends of a short line through it, in each of eight directions, and the brightest answer counts:
+    /// a line along the edge of a shadow meets paper in the same light, one across it only darker paper. The edges themselves stay where they are.
+    /// </summary>
+    [MethodImpl(Lanes.Hot)]
+    private static byte[] Closed(Pixels small)
+    {
+        var (width, height) = (small.Width, small.Height);
+        var seen = new byte[width * height];
+        for (var i = 0; i < seen.Length; i++) seen[i] = (byte)((small.Rgba[i * 4] + 2 * small.Rgba[i * 4 + 1] + small.Rgba[i * 4 + 2] + 2) >> 2);
+        var (best, most, least) = ((byte[])seen.Clone(), new byte[seen.Length], new byte[seen.Length]);
+        foreach (var (across, down, reach) in Lines)
+        {
+            seen.CopyTo(most, 0);
+            for (var k = -reach; k <= reach; k++) if (k != 0) Slide(seen, most, across * k, down * k, true);
+            most.CopyTo(least, 0);
+            for (var k = -reach; k <= reach; k++) if (k != 0) Slide(most, least, across * k, down * k, false);
+            Slide(least, best, 0, 0, true);
+        }
+        return best;
+
+        void Slide(byte[] from, byte[] into, int x, int y, bool brighter)
+        {
+            var (left, count) = (Math.Max(0, -x), width - Math.Abs(x));
+            if (count <= 0) return;
+            for (var row = Math.Max(0, -y); row < Math.Min(height, height - y); row++)
+            {
+                var line = into.AsSpan(row * width + left, count);
+                var other = from.AsSpan((row + y) * width + left + x, count);
+                var i = 0;
+                for (; i <= count - 16; i += 16)
+                {
+                    var (a, b) = (Vector128.Create<byte>(line[i..]), Vector128.Create<byte>(other[i..]));
+                    (brighter ? Vector128.Max(a, b) : Vector128.Min(a, b)).CopyTo(line[i..]);
+                }
+                for (; i < count; i++) line[i] = brighter ? Math.Max(line[i], other[i]) : Math.Min(line[i], other[i]);
+            }
+        }
+    }
+
+    private static readonly (int Across, int Down, int Reach)[] Lines = [(1, 0, 7), (0, 1, 7), (1, 1, 5), (1, -1, 5), (2, 1, 3), (1, 2, 3), (2, -1, 3), (1, -2, 3)];
 
     /// <summary>How dark the darkest ink is, as a share of the light, so that it can become black. Never more than a quarter: pale print stays pale.</summary>
     [MethodImpl(Lanes.Hot)]

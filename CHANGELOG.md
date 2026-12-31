@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-preview.5 (unreleased)
+
+- `Document`: a shadow that ends sharply no longer leaves a grey line on the paper. Print that lies on its edge stays as dark as elsewhere.
+
 ## 0.1.0-preview.4 (2026-12-31)
 
 Photographed documents, a crop that finds the subject, a logo, smaller JPEG files, and a look at a file without decoding it.
