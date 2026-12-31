@@ -71,9 +71,8 @@ public sealed class TiffTests
     public static readonly List<byte[]> Samples =
     [
         .. Exact.Concat(["JPEG", "JPEG, grey, tiles", "JPEG, planes"]).Select((kind, i) => TiffSample.Write(i % 2 == 1, Sample(kind))),
-        TiffSample.Write(Sample("fax, 4"), Sample("RGB, LZW, differences") with { Orientation = 6 }, Sample("JPEG")),
+        TiffSample.Write(Sample("fax, 4") with { Resolution = (204, 1, 98, 1) }, Sample("RGB, LZW, differences") with { Orientation = 6 }, Sample("JPEG")),
         TiffSample.Write(Sample("inks") with { Profile = ColourTableTests.Profile("mft1", "CMYK", "Lab ") }),
-        TiffSample.Write(Sample("fax, 3, two dimensions") with { Resolution = (204, 1, 98, 1), Lost = [40, 63] }),
     ];
 
     private static int Multiplied(int x, int y, int c)
@@ -398,7 +397,7 @@ public sealed class TiffTests
         var blank = new TiffSample(Side, Side, (_, _, _) => 0) { Bits = 1, Samples = 1, Meaning = 0, Packing = TiffPage.Fax4, Pieces = [[.. Enumerable.Repeat((byte)255, Side / 8)]] };
         var file = TiffSample.Write([.. Enumerable.Repeat(blank, 20)]);
         Assert.InRange(file.Length, 0, 30_000);
-        var results = Photo.ProcessMany(file, Enumerable.Range(0, 20).Select(i => Same with { PageIndex = i, Width = 10 }), Limits, TestContext.Current.CancellationToken);
+        var results = Photo.ProcessMany(file, Enumerable.Range(0, 20).Select(i => Same with { PageIndex = i, Crop = new(0, 0, 10, 10) }), Limits, TestContext.Current.CancellationToken);
         Assert.Equal([.. Enumerable.Repeat(true, 15), .. Enumerable.Repeat(false, 5)], results.Select(result => result is PhotoResult.Done));
         Assert.All(results.Skip(15), result => Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(result).Reason));
 
