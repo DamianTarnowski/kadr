@@ -62,7 +62,7 @@ internal static class Vp8LWriter
     public static byte[] Encode(uint[] pixels, int width, int height, bool colour, CancellationToken ct, int room = 0)
     {
         var palette = Colours256.Of(pixels, ct);
-        var (plain, predicted) = Worth(pixels, width, palette?.InOrder.Length ?? int.MaxValue);
+        var (plain, predicted) = Worth(pixels, width, colour, palette?.InOrder.Length ?? int.MaxValue);
         var kept = plain && predicted ? pixels.AsSpan().ToArray() : pixels;
         var best = !plain ? Predicted(pixels, width, height, colour, ct) : palette is null ? Plain(pixels, width, colour, ct) : Numbered(pixels, width, height, palette, ct);
         if (plain && predicted && Predicted(kept, width, height, colour, ct) is var other && Size(other) < Size(best)) best = other;
@@ -123,15 +123,17 @@ internal static class Vp8LWriter
     /// unlike the one to the left and the one above count, as the others cost next to nothing either way.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private static (bool Plain, bool Predicted) Worth(ReadOnlySpan<uint> pixels, int width, int colours)
+    private static (bool Plain, bool Predicted) Worth(ReadOnlySpan<uint> pixels, int width, bool colour, int colours)
     {
-        const int Rows = 8, SlotBits = 10, SeenBits = 14, AFewBits = 4;
+        const int Rows = 8, SlotBits = 10, SeenBits = 14, CopyBits = 18;
         var small = pixels.Length < Small;
         if (colours <= 16 && !small) return (true, false);
         var apart = Math.Max(Rows, (int)Math.Min((long)pixels.Length * Rows >> 17, 128)); // the first eight of so many rows are looked at
-        var (recent, seen) = (new uint[1 << SlotBits], new uint[1 << SeenBits]);
+        var (recent, seen) = (new uint[1 << SlotBits], new int[1 << SeenBits]); // where a pixel with such neighbours was last, plus one
         var (named, whole, less, rests) = (new int[1 << SlotBits], new int[1024], new int[1024], new int[1024]);
-        var (looked, fresh, repeated) = (0, 0, 0);
+        var (looked, fresh, written) = (0, 0, 0);
+        var copies = new int[CopyBits]; // how many copies hold so many of these pixels, the last one stands for more as well
+        var (back, held) = (0, 0); // of the copy at hand
         for (var row = width; row < pixels.Length; row += row / width % apart == Rows - 1 ? width * (apart - Rows + 1) : width)
         {
             var line = pixels.Slice(row, width);
@@ -142,21 +144,31 @@ internal static class Vp8LWriter
                 var (pixel, left, above) = (line[x], line[x - 1], over[x]);
                 if (pixel == left || pixel == above) continue;
                 fresh++;
-                Count(rests, NoGreen(Subtract(pixel, (left & above) + ((left ^ above) >> 1 & 0x7F7F7F7F))));
+                var rest = Subtract(pixel, (left & above) + ((left ^ above) >> 1 & 0x7F7F7F7F));
+                Count(rests, colour ? NoGreen(rest) : rest);
                 var slot = Symbols.Slot(pixel, SlotBits);
                 if (x + 2 < line.Length)
                 {
-                    // Seen before with the same neighbours, it will be a part of a copy.
-                    var hash = (pixel * 0x9E3779B1 ^ left * 0xC2B2AE35 ^ line[x + 1] * 0x85EBCA77) * 0x27D4EB2F ^ line[x + 2] * 0x9E3779B1;
-                    ref var last = ref seen[hash >> 32 - SeenBits];
-                    if (last == hash)
+                    // Seen before with the same neighbours, it will be a part of a copy, of the last one if that goes on.
+                    var at = row + x;
+                    ref var place = ref seen[((pixel * 0x9E3779B1 ^ left * 0xC2B2AE35 ^ line[x + 1] * 0x85EBCA77) * 0x27D4EB2F ^ line[x + 2] * 0x9E3779B1) >> 32 - SeenBits];
+                    var four = pixels.Slice(at - 1, 4);
+                    var goesOn = back > 0 && four.SequenceEqual(pixels.Slice(at - 1 - back, 4));
+                    if (goesOn || place > 0 && four.SequenceEqual(pixels.Slice(place - 2, 4)))
                     {
-                        repeated++;
+                        if (!goesOn)
+                        {
+                            if (held > 0) copies[Math.Min(held, copies.Length) - 1]++;
+                            (back, held) = (at + 1 - place, 0);
+                        }
+                        held++;
+                        place = at + 1;
                         recent[slot] = pixel;
                         continue;
                     }
-                    last = hash;
+                    place = at + 1;
                 }
+                written++;
                 if (recent[slot] == pixel) named[slot]++;
                 else
                 {
@@ -166,10 +178,15 @@ internal static class Vp8LWriter
                 }
             }
         }
-        var plain = AFewBits * repeated + Counts.Price(named, []) + Math.Min(Size(whole), Size(less));
+        if (held > 0) copies[Math.Min(held, copies.Length) - 1]++;
+        var plain = Counts.Price(named, []) + Math.Min(Size(whole), Size(less));
+        // A short copy costs more than its pixels.
+        var each = plain / Math.Max(written, 1);
+        for (var i = 0; i < copies.Length; i++) plain += copies[i] * Math.Min(CopyBits, (i + 1) * each);
         var predicted = Size(rests);
-        // Where most pixels are like their neighbours, what the others take tells less.
-        return fresh * 4L > looked ? (predicted > plain * (small ? 0.8 : 0.97), small || predicted < plain * 1.3) : (small || predicted > plain * 0.8, small || predicted < plain);
+        // Where most pixels are like their neighbours, what the others take tells less. Where nearly all are, it tells little, but then trying both ways is quick.
+        if (fresh * 4L > looked) return (predicted > plain * (small ? 0.8 : 0.97), small || predicted < plain * 1.3);
+        return (small || predicted > plain * (fresh * 20L > looked ? 0.8 : 0.4), small || predicted < plain);
 
         static uint NoGreen(uint pixel) => Subtract(pixel, (pixel >> 8 & 0xFF) * 0x10001);
 
