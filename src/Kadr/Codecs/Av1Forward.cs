@@ -259,42 +259,53 @@ internal static class Av1Forward
     }
 
     /// <summary>
-    /// How much a block of differences would cost, roughly: the sum of its numbers after the simplest of transforms, on 8×8 or 4×4 pixels at a time, in the
-    /// length of the pixels.
+    /// How much the difference between a block and a guess would cost, roughly: the sum of its numbers after the simplest of transforms, on 8×8 or 4×4 pixels at
+    /// a time, in the length of the pixels.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static int Rough(ReadOnlySpan<short> block, int wide, int high)
+    public static int Rough(ReadOnlySpan<ushort> picture, int stride, ReadOnlySpan<ushort> guess, int wide, int high)
     {
         var sum = 0;
         if (Math.Min(wide, high) >= 8)
         {
             for (var y = 0; y < high; y += 8)
-                for (var x = 0; x < wide; x += 8) sum += Rough8(block[(y * wide + x)..], wide);
+                for (var x = 0; x < wide; x += 8) sum += Rough8(picture[(y * stride + x)..], stride, guess[(y * wide + x)..], wide);
             return sum >> 3;
         }
         for (var y = 0; y < high; y += 4)
-            for (var x = 0; x < wide; x += 4) sum += Rough4(block[(y * wide + x)..], wide);
+            for (var x = 0; x < wide; x += 4) sum += Rough4(picture[(y * stride + x)..], stride, guess[(y * wide + x)..], wide);
         return sum >> 2;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int Rough8(ReadOnlySpan<short> block, int stride)
+    private static int Rough8(ReadOnlySpan<ushort> picture, int stride, ReadOnlySpan<ushort> guess, int wide)
     {
-        var a = Vector128.Create(block.Slice(0, 8));
-        var b = Vector128.Create(block.Slice(stride, 8));
-        var c = Vector128.Create(block.Slice(2 * stride, 8));
-        var d = Vector128.Create(block.Slice(3 * stride, 8));
-        var e = Vector128.Create(block.Slice(4 * stride, 8));
-        var f = Vector128.Create(block.Slice(5 * stride, 8));
-        var g = Vector128.Create(block.Slice(6 * stride, 8));
-        var h = Vector128.Create(block.Slice(7 * stride, 8));
+        picture = picture[..(7 * stride + 8)];
+        guess = guess[..(7 * wide + 8)];
+        var a = Line(picture, 0, guess, 0);
+        var b = Line(picture, stride, guess, wide);
+        var c = Line(picture, 2 * stride, guess, 2 * wide);
+        var d = Line(picture, 3 * stride, guess, 3 * wide);
+        var e = Line(picture, 4 * stride, guess, 4 * wide);
+        var f = Line(picture, 5 * stride, guess, 5 * wide);
+        var g = Line(picture, 6 * stride, guess, 6 * wide);
+        var h = Line(picture, 7 * stride, guess, 7 * wide);
         Sums(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h);
         Turn(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h);
         Sums(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h);
-        var one = Vector128<short>.One;
-        var sum = Lanes.SumPairs(Vector128.Abs(a), one) + Lanes.SumPairs(Vector128.Abs(b), one) + Lanes.SumPairs(Vector128.Abs(c), one) + Lanes.SumPairs(Vector128.Abs(d), one)
-            + Lanes.SumPairs(Vector128.Abs(e), one) + Lanes.SumPairs(Vector128.Abs(f), one) + Lanes.SumPairs(Vector128.Abs(g), one) + Lanes.SumPairs(Vector128.Abs(h), one);
-        return Vector128.Sum(sum);
+        // No sum of two reaches 65 536: each is at most 64 × 255.
+        var one = (Vector128.Abs(a) + Vector128.Abs(b)).AsUInt16();
+        var two = (Vector128.Abs(c) + Vector128.Abs(d)).AsUInt16();
+        var three = (Vector128.Abs(e) + Vector128.Abs(f)).AsUInt16();
+        var four = (Vector128.Abs(g) + Vector128.Abs(h)).AsUInt16();
+        return (int)Vector128.Sum(Wide(one) + Wide(two) + Wide(three) + Wide(four));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector128<short> Line(ReadOnlySpan<ushort> picture, int at, ReadOnlySpan<ushort> guess, int place) =>
+            (Vector128.Create(picture.Slice(at, 8)) - Vector128.Create(guess.Slice(place, 8))).AsInt16();
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector128<uint> Wide(Vector128<ushort> values) => (values.AsUInt32() & Vector128.Create(0xFFFFu)) + (values.AsUInt32() >> 16);
     }
 
     /// <summary>Eight rows of eight numbers become columns.</summary>
@@ -322,12 +333,12 @@ internal static class Av1Forward
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int Rough4(ReadOnlySpan<short> block, int stride)
+    private static int Rough4(ReadOnlySpan<ushort> picture, int stride, ReadOnlySpan<ushort> guess, int wide)
     {
-        var a = Line(block);
-        var b = Line(block[stride..]);
-        var c = Line(block[(2 * stride)..]);
-        var d = Line(block[(3 * stride)..]);
+        var a = Line(picture, 0, guess, 0);
+        var b = Line(picture, stride, guess, wide);
+        var c = Line(picture, 2 * stride, guess, 2 * wide);
+        var d = Line(picture, 3 * stride, guess, 3 * wide);
         (a, b, c, d) = (a + c, b + d, a - c, b - d);
         (a, b, c, d) = (a + b, a - b, c + d, c - d);
         Av1Transform.Turn(ref a, ref b, ref c, ref d);
@@ -335,7 +346,11 @@ internal static class Av1Forward
         (a, b, c, d) = (a + b, a - b, c + d, c - d);
         return Vector128.Sum(Vector128.Abs(a) + Vector128.Abs(b) + Vector128.Abs(c) + Vector128.Abs(d));
 
-        static Vector128<int> Line(ReadOnlySpan<short> from) => Vector128.WidenLower(Vector128.CreateScalar(MemoryMarshal.Read<long>(MemoryMarshal.AsBytes(from[..4]))).AsInt16());
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector128<int> Line(ReadOnlySpan<ushort> picture, int at, ReadOnlySpan<ushort> guess, int place) => Four(picture.Slice(at, 4)) - Four(guess.Slice(place, 4));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector128<int> Four(ReadOnlySpan<ushort> from) => Vector128.WidenLower(Vector128.CreateScalar(MemoryMarshal.Read<long>(MemoryMarshal.AsBytes(from))).AsUInt16()).AsInt32();
     }
 
     /// <summary>The squares of all differences together.</summary>

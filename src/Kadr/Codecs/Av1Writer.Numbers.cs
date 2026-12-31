@@ -14,7 +14,8 @@ internal sealed partial class Av1Writer
     private readonly float[][] _halfway = [new float[32 * 64], new float[32 * 64], new float[32 * 64]];
     private static readonly ushort[]?[] s_lasts = new ushort[3 * 19][];
     private readonly int[] _rounded = new int[32 * 32];
-    private readonly byte[] _small = new byte[36 * 36 + 80];
+    // The numbers around the one that is priced, with room beyond the right and lower edge: up to 15, and up to 3.
+    private readonly byte[] _small = new byte[36 * 36 + 80], _least = new byte[36 * 36 + 80];
 
     /// <summary>Where the probabilities for one kind of transform are.</summary>
     private readonly ref struct Places
@@ -57,10 +58,10 @@ internal sealed partial class Av1Writer
         public int EndContext(int end) => end == 1 ? 0 : end - 1 <= 1 << LogWide + LogHigh - 3 ? 1 : end - 1 <= 1 << LogWide + LogHigh - 2 ? 2 : 3;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public int BaseContext(int place, ReadOnlySpan<byte> near)
+        public int BaseContext(int place, ReadOnlySpan<byte> least)
         {
             if (place == 0 && Flat == 0) return 0;
-            var sum = Math.Min((int)near[1], 3) + Math.Min((int)near[Stride], 3) + Math.Min((int)near[Far1], 3) + Math.Min((int)near[Far2], 3) + Math.Min((int)near[Far3], 3);
+            var sum = least[Far3] + least[1] + least[Stride] + least[Far1] + least[Far2];
             return (Contexts[place] & 63) + Math.Min(sum + 1 >> 1, 4);
         }
 
@@ -91,21 +92,22 @@ internal sealed partial class Av1Writer
 
     /// <summary>What the numbers would roughly cost, error and price together: the square of those that stay out, and for the others a little more the larger they are.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static float Estimate(ReadOnlySpan<float> numbers, Scale scale)
+    private float Estimate(ReadOnlySpan<float> numbers, Scale scale)
     {
-        var steps = scale.Step.AsSpan(0, numbers.Length);
         ReadOnlySpan<float> bys = scale.By.AsSpan(0, numbers.Length);
+        var bit = _steps.Worth * Av1Coder.Bit;
         // Always eight sums, so that every processor rounds them in the same way.
         var sums = Vector256<float>.Zero;
         for (var i = 0; i < numbers.Length; i += 8)
         {
-            var ratio = Vector256.Abs(Vector256.Create(numbers.Slice(i, 8))) * Vector256.Create(bys.Slice(i, 8));
+            var size = Vector256.Create(numbers.Slice(i, 8));
+            var ratio = Vector256.Max(Vector256.Abs(size) * Vector256.Create(bys.Slice(i, 8)), Vector256.Create(0.5f));
             // The exponent of a number with its fraction behind it is close to its logarithm.
-            var log = Vector256.ConvertToSingle(Vector256.Max(ratio, Vector256.Create(0.5f)).AsInt32() - Vector256.Create(127 << 23)) * (1f / (1 << 23));
-            sums += Vector256.Min(ratio * ratio, log * 0.26f + Vector256.Create(0.6f));
+            var log = Vector256.ConvertToSingle(ratio.AsInt32() - Vector256.Create(127 << 23)) * (1f / (1 << 23));
+            sums += Vector256.Min(size * size, (log * 2 + Vector256.Create(4.6f)) * bit);
         }
         var four = sums.GetLower() + sums.GetUpper();
-        return (four[0] + four[1] + (four[2] + four[3])) * steps[^1] * steps[^1];
+        return four[0] + four[1] + (four[2] + four[3]);
     }
 
     /// <summary>
@@ -143,23 +145,25 @@ internal sealed partial class Av1Writer
         var order = p.Order;
         while (rounded[order[last]] == 0) last--;
         var small = _small.AsSpan(0, p.Stride * ((1 << p.LogHigh) + 4));
+        var least = _least.AsSpan(0, small.Length);
         small.Clear();
-        var total = 0f;
+        least.Clear();
+        var (total, enough) = (0f, -12f * Av1Coder.Bit * worth);
         for (var i = last; i >= 0; i--)
         {
-            int place = order[i], level = rounded[place];
-            var near = small[(place + (place >> p.LogWide) * 4)..];
+            int place = order[i], level = rounded[place], at = place + (place >> p.LogWide) * 4;
+            var set = end > 0 ? prices.Slice(p.Base + p.BaseContext(place, least[at..]) * 4, 4) : default;
+            if (level == 0)
+            {
+                if (end > 0) total += worth * set[0];
+                continue;
+            }
+            var near = small[at..];
             var (step, size, weight) = ((float)steps[place], MathF.Abs(numbers[place]), scale.Weight[place]);
             var (go, goLevel) = (float.PositiveInfinity, 0);
             var sign = i > 0 ? Av1Coder.Bit : prices[p.Sign + (numbers[0] < 0 ? 1 : 0)];
             if (end > 0)
             {
-                var set = prices.Slice(p.Base + p.BaseContext(place, near) * 4, 4);
-                if (level == 0)
-                {
-                    total += worth * set[0];
-                    continue;
-                }
                 var more = level > 2 ? p.MoreSet(place, near) : 0;
                 go = Cost(level, set, more);
                 goLevel = level;
@@ -174,18 +178,22 @@ internal sealed partial class Av1Writer
                 float Cost(int value, ReadOnlySpan<int> set, int more) =>
                     weight * value * step * (value * step - 2 * size) + worth * (sign + (value < 3 ? set[value] : set[3] + MorePrice(_coder.Prices, more, value)));
             }
-            else if (level == 0) continue;
 
-            // Or all numbers after this one are left out.
+            // Or all numbers after this one are left out. Not when they win so much that a shorter way to say the others could not make up for it.
+            if (total > enough)
             {
-                var set = prices.Slice(p.BaseEnd + p.EndContext(i + 1) * 4, 4);
+                set = prices.Slice(p.BaseEnd + p.EndContext(i + 1) * 4, 4);
                 var more = p.More + (p.Contexts[place] >> 6) * 7 * 4;
                 var (fresh, freshLevel) = (First(level, set, more), level);
                 if (level > 1 && size * scale.By[place] < level + DownLimit && First(level - 1, set, more) is var less && less < fresh) (fresh, freshLevel) = (less, level - 1);
                 fresh += worth * EndPrice(prices, p, i + 1);
                 if (fresh < go)
                 {
-                    for (var j = i + 1; j < end; j++) small[order[j] + (order[j] >> p.LogWide) * 4] = 0;
+                    for (var j = i + 1; j < end; j++)
+                    {
+                        var other = order[j] + (order[j] >> p.LogWide) * 4;
+                        small[other] = least[other] = 0;
+                    }
                     (go, goLevel, end) = (fresh, freshLevel, i + 1);
                 }
 
@@ -194,6 +202,7 @@ internal sealed partial class Av1Writer
             }
             total = go;
             near[0] = (byte)Math.Min(goLevel, 15);
+            least[at] = (byte)Math.Min(goLevel, 3);
             rounded[place] = goLevel;
         }
         total += worth * (prices[p.None] + kindPrice);
@@ -310,13 +319,16 @@ internal sealed partial class Av1Writer
             _coder.WriteBits(end - 1 & (1 << log - 1) - 1, log - 1);
         }
         var small = _small.AsSpan(0, p.Stride * ((1 << p.LogHigh) + 4));
+        var least = _least.AsSpan(0, small.Length);
         small.Clear();
+        least.Clear();
         for (var i = end - 1; i >= 0; i--)
         {
             int place = p.Order[i], level = Math.Min(Math.Abs((int)levels[place]), 15);
-            var near = small[(place + (place >> p.LogWide) * 4)..];
+            var at = place + (place >> p.LogWide) * 4;
+            var near = small[at..];
             if (i == end - 1) _coder.Write(p.BaseEnd + p.EndContext(end) * 4, Math.Min(level, 3) - 1, 3);
-            else _coder.Write(p.Base + p.BaseContext(place, near) * 4, Math.Min(level, 3), 4);
+            else _coder.Write(p.Base + p.BaseContext(place, least[at..]) * 4, Math.Min(level, 3), 4);
             if (level > 2)
             {
                 var set = p.MoreSet(place, near);
@@ -327,6 +339,7 @@ internal sealed partial class Av1Writer
                 }
             }
             near[0] = (byte)level;
+            least[at] = (byte)Math.Min(level, 3);
         }
         for (var i = 0; i < end; i++)
         {

@@ -380,14 +380,13 @@ internal sealed partial class Av1Writer
         var mayFilter = _wide <= 8 && _high <= 8;
         var filterSet = T.Filter + _size * 2;
         var source = AreaOf(_source, 0, out var stride, out _, out _);
-        var differences = _differences.AsSpan(0, wide * high);
         TakeEdges(0, _column, _row, wide, high);
 
         // A rough look at every way, and a full one at the best.
         const int Most = 13 + 5 + 8;
         Span<(float Cost, int Mode, int Angle, int Filter)> found = stackalloc (float, int, int, int)[Most];
         var count = 0;
-        for (var mode = 0; mode <= Paeth; mode++) Look(source, differences, found, mode, 0, -1);
+        for (var mode = 0; mode <= Paeth; mode++) Look(source, found, mode, 0, -1);
         var lead = float.PositiveInfinity;
         foreach (var one in found[..count]) lead = Math.Min(lead, one.Cost);
         if (mayTurn)
@@ -397,14 +396,14 @@ internal sealed partial class Av1Writer
                 for (var j = Vertical; j <= Steep; j++) if (found[j].Cost < best && (i == 0 || j != _turned)) (best, at) = (found[j].Cost, j);
                 if (best > lead * (1 + TurnGate)) break;
                 _turned = at;
-                Look(source, differences, found, at, -2, -1);
-                Look(source, differences, found, at, 2, -1);
+                Look(source, found, at, -2, -1);
+                Look(source, found, at, 2, -1);
                 var (low, high2) = (found[count - 2].Cost, found[count - 1].Cost);
                 var middle = low < best && low <= high2 ? -2 : high2 < best ? 2 : 0;
-                Look(source, differences, found, at, middle - 1, -1);
-                Look(source, differences, found, at, middle + 1, -1);
+                Look(source, found, at, middle - 1, -1);
+                Look(source, found, at, middle + 1, -1);
             }
-        if (mayFilter && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, differences, found, 0, 0, filter);
+        if (mayFilter && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, found, 0, 0, filter);
 
         var (result, least) = (limit, float.PositiveInfinity);
         var tries = _wide == _high ? LightTries : RectTries;
@@ -450,11 +449,10 @@ internal sealed partial class Av1Writer
             return price;
         }
 
-        void Look(ReadOnlySpan<ushort> source, Span<short> differences, Span<(float, int, int, int)> found, int mode, int angle, int filter)
+        void Look(ReadOnlySpan<ushort> source, Span<(float, int, int, int)> found, int mode, int angle, int filter)
         {
             Predict(0, mode, angle, filter, wide, high, _guess, wide);
-            Av1Forward.Differences(source, stride, _guess, wide, wide, high, differences);
-            found[count++] = (Av1Forward.Rough(differences, wide, high) + _steps.WorthRough * ModePrice(mode, angle, filter), mode, angle, filter);
+            found[count++] = (Av1Forward.Rough(source, stride, _guess, wide, high) + _steps.WorthRough * ModePrice(mode, angle, filter), mode, angle, filter);
         }
 
         float Take(Block to, float cost)
@@ -639,8 +637,7 @@ internal sealed partial class Av1Writer
                     else lightV = much;
                     AddLight(much, wide, high, _guess, wide);
                 }
-                Av1Forward.Differences(source, stride, _guess, wide, wide, high, _differences);
-                rough[i] += Av1Forward.Rough(_differences.AsSpan(0, area), wide, high);
+                rough[i] += Av1Forward.Rough(source, stride, _guess, wide, high);
             }
         }
         for (var i = 0; i < 15; i++)

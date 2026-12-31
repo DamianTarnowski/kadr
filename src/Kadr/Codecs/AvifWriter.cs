@@ -19,8 +19,16 @@ internal static class AvifWriter
         return File(picture.Width, picture.Height, writer.SequenceUnit(), data);
     }
 
-    /// <summary>Quality to the step between the values that are kept, in the numbers of AV1.</summary>
-    public static int Quantizer(int quality) => Math.Clamp((int)Math.Round(255 - quality * 2.4), 1, 255);
+    /// <summary>
+    /// Quality to the number AV1 has for a step. A quality looks like the same one of our WebP: over photos that is so where the step, which is eight times as
+    /// large here, is not quite half of that of WebP.
+    /// </summary>
+    public static int Quantizer(int quality)
+    {
+        var (step, number) = (Vp8Writer.Step(quality) * 3.8, 1);
+        while (Av1Tables.Ac[number] < step) number++;
+        return number;
+    }
 
     /// <summary>The step between the values kept at a quality.</summary>
     public static int Step(int quality) => Av1Tables.Ac[Quantizer(quality)];
