@@ -22,7 +22,7 @@ internal static class Vp8LWriter
     private const int RunBits = 5, CopyBits = 18, NamedBits = 7;
 
     // A block is predicted when that takes less than this part of what it takes as it is, and so many bits less again. Blocks like their neighbours are preferred.
-    private const float Bias = 0.65f, Always = 30, Alike = 30;
+    private const float Bias = 0.65f, Always = 30, Alike = 30, Cheap = 600;
 
     /// <summary>A stretch copied from some distance back, or, with no distance, pixels written out one by one. Both in one number, as a large picture has many of them.</summary>
     private readonly struct Token(int length, int distance)
@@ -150,7 +150,7 @@ internal static class Vp8LWriter
             var over = pixels.Slice(row - width, width);
             looked += width;
             var here = parts.AsSpan(row / width / apart * ((width >> PartBits) + 1), (width >> PartBits) + 1);
-            var run = 0;
+            var run = 3; // a row goes on like the one before
             for (var x = 1; x < line.Length; x++)
             {
                 var (pixel, left, above) = (line[x], line[x - 1], over[x]);
@@ -222,7 +222,8 @@ internal static class Vp8LWriter
             var (asIs, left) = (part.News * each + part.Kept, part.Foretold * Bias);
             (kept, foretold, mixed) = (kept + asIs, foretold + left, mixed + (asIs <= left + Always ? asIs : left));
         }
-        if (mixed < kept * 0.88f && mixed < foretold * 0.98f) return (false, false, each);
+        // Repeats escape a look at a few rows, so letters may seem to be better predicted. But then there is much between them that is like its neighbours.
+        if (mixed < kept * 0.88f && (mixed < foretold * 0.98f || !small && fresh * 2L < looked)) return (false, false, each);
         // Where most pixels are like their neighbours, what the others take tells less. Where nearly all are, it tells little, but then trying both ways is quick.
         if (fresh * 4L > looked) return (predicted > plain * (small ? 0.8 : 0.97), small || predicted < plain * 1.3, 0);
         return (small || predicted > plain * (fresh * 20L > looked ? 0.8 : 0.4), small || predicted < plain, 0);
@@ -266,8 +267,9 @@ internal static class Vp8LWriter
             if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
             var line = pixels.Slice(y * width, width);
             var over = pixels.Slice((y - 1) * width, width);
+            if (line.SequenceEqual(over)) continue; // the run from above goes on
             var blocks = costs.AsSpan((y >> Block) * across, across);
-            var run = 0; // 1 for pixels like the one to the left, 2 for those like the one above
+            var run = 3; // 1 for pixels like the one to the left, 2 for those like the one above, and a row goes on like the one before
             for (var x = 1; x < line.Length; x++)
             {
                 var (pixel, left) = (line[x], line[x - 1]);
@@ -448,11 +450,18 @@ internal static class Vp8LWriter
                 var (left, right) = (Math.Max(column * Side, 1), Math.Min((column + 1) * Side, width));
                 if (right <= left || bottom <= top) { modes[row * across + column] = Black | 1 << 8; continue; }
                 var (first, count) = ((top - row * Side + 1) * width + left, right - left);
-                // Blocks next to each other had better be alike.
-                var ahead = kept is null ? 0 : Always - kept[row * across + column];
-                if (kept is not null && column > 0) ahead += modes[row * across + column - 1] == Black ? Alike : -Alike;
-                if (kept is not null && row > 0) ahead += modes[(row - 1) * across + column] == Black ? Alike : -Alike;
-                if (kept is not null && ahead >= 0) { Keep(pixels.AsSpan(top * width + left), count, bottom - top, width, out modes[row * across + column]); continue; }
+                var ahead = 0f;
+                if (kept is not null)
+                {
+                    // Blocks next to each other had better be alike. Among kept ones a cheap one is kept without another look.
+                    var alike = (column == 0 ? 0 : modes[row * across + column - 1] == Black ? 1 : -1) + (row == 0 ? 0 : modes[(row - 1) * across + column] == Black ? 1 : -1);
+                    ahead = Always + alike * Alike - kept[row * across + column];
+                    if (ahead >= (alike == 2 ? -Cheap : 0))
+                    {
+                        Keep(pixels.AsSpan(top * width + left), count, bottom - top, width, out modes[row * across + column]);
+                        continue;
+                    }
+                }
                 Sizes(before, first, count, bottom - top, width, sizes, rests);
                 // Of those that leave the least, the one whose remains are the cheapest to write.
                 var (best, least) = (0, float.MaxValue);
