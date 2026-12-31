@@ -261,7 +261,7 @@ internal sealed partial class Av1Writer
     private void Enter(int row, int column, int size)
     {
         (_row, _column, _size, _wide, _high) = (row, column, size, 1 << T.BlockWide[size], 1 << T.BlockHigh[size]);
-        _hasUv = !(_high == 1 && (row & 1) == 0) && !(_wide == 1 && (column & 1) == 0);
+        _hasUv = Planes > 1 && !(_high == 1 && (row & 1) == 0) && !(_wide == 1 && (column & 1) == 0);
         (_hasAbove, _hasLeft) = (row > _firstRow, column > _firstColumn);
         _hasAboveUv = _hasUv && (_high == 1 ? row - 2 >= _firstRow : _hasAbove);
         _hasLeftUv = _hasUv && (_wide == 1 ? column - 2 >= _firstColumn : _hasLeft);
@@ -358,7 +358,7 @@ internal sealed partial class Av1Writer
         limit *= _steps.Worth;
         var worth = _steps.Worth;
         var skipSet = T.Skip + ((_above.Skipped[column] ? 1 : 0) + (_left.Skipped[row & 31] ? 1 : 0)) * 2;
-        var segmentPrice = _coder.Prices[_segmentSet + SegmentNumber(_segment)];
+        var segmentPrice = _header.Segments ? _coder.Prices[_segmentSet + SegmentNumber(_segment)] : 0;
         var said = worth * (_coder.Prices[skipSet] + segmentPrice);
         var cost = said + TryLight(block, limit - said);
         if (cost >= limit) return float.PositiveInfinity;
@@ -785,7 +785,7 @@ internal sealed partial class Av1Writer
         Enter(row, column, block.Size);
         var side = row & 31;
         _coder.Write(T.Skip + ((_above.Skipped[column] ? 1 : 0) + (_left.Skipped[side] ? 1 : 0)) * 2, block.Skip);
-        if (!block.Skip)
+        if (!block.Skip && _header.Segments)
         {
             ExpectSegment();
             _coder.Write(_segmentSet, SegmentNumber(block.Segment), 8);

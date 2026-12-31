@@ -87,7 +87,7 @@ public enum PhotoOutput
 
     /// <summary>
     /// AVIF: at the same <see cref="PhotoRequest.Quality"/> it looks like the lossy <see cref="WebP"/> and is about a fifth smaller, but takes some fifteen times as
-    /// long to write. For thumbnails that are read often. Transparent places become white, or <see cref="PhotoRequest.Background"/>.
+    /// long to write. For thumbnails that are read often.
     /// </summary>
     Avif,
 }
@@ -240,19 +240,19 @@ public sealed record PhotoRequest
     /// <summary>Output format.</summary>
     public PhotoOutput Output { get; init; } = PhotoOutput.WebP;
 
-    /// <summary>Quality from 1 to 100 for WebP and JPEG, which keeps colour at full resolution from 90 up. Any value in that range gives the same lossless file.</summary>
+    /// <summary>Quality from 1 to 100 for WebP, AVIF and JPEG, which alone keeps colour at full resolution, from 90 up. Any value in that range gives the same lossless file.</summary>
     public int Quality { get; init; } = 80;
 
     /// <summary>
     /// Leaves the picture as it is compressed in the file, so that it loses nothing, when nothing about it has to change: it is no larger than asked for, in the format of
     /// <see cref="Output"/>, upright, in sRGB, and within <see cref="MaxOutputBytes"/>. All else in the file is left out, such as the place where the photo was taken. It is still read
     /// in full first, and any other photo is saved anew at <see cref="Quality"/>. <see cref="PhotoResult.Done.Quality"/> is null when the picture was kept.
-    /// The palette and the tables that its compression needs stay whole, also what the picture does not use of them. Frames of an animation are always compressed anew.
+    /// An AVIF is always saved anew. The palette and the tables that its compression needs stay whole, also what the picture does not use of them. Frames of an animation are always compressed anew.
     /// </summary>
     public bool KeepEncoded { get; init; }
 
     /// <summary>
-    /// Most bytes the result may take; null for no limit. A WebP or JPEG that is larger is saved again at a lower quality, but no lower than
+    /// Most bytes the result may take; null for no limit. A WebP, JPEG or AVIF that is larger is saved again at a lower quality, but no lower than
     /// <see cref="MinQuality"/>, until it fits, usually two to four times.
     /// The size in pixels stays. When it cannot be done, and for a lossless file that is too large, the answer is <see cref="PhotoRejection.OutputTooLarge"/>.
     /// </summary>

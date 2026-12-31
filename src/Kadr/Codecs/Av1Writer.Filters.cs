@@ -12,7 +12,7 @@ internal sealed partial class Av1Writer
     {
         _header.LoopLevels.AsSpan().Clear();
         Span<int> levels = stackalloc int[3];
-        for (var plane = 0; plane < 3; plane++)
+        for (var plane = 0; plane < Planes; plane++)
         {
             if (plane > 0 && levels[0] == 0) break; // then the format does not smooth the colours either
             var before = _frame.Planes[plane];

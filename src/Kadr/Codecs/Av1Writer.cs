@@ -4,7 +4,7 @@ using T = Kadr.Codecs.Av1Tables;
 namespace Kadr.Codecs;
 
 /// <summary>
-/// Writes a picture as one AV1 frame that needs no other: 8 bits, colours of half the size. The picture is divided into blocks of 64 to 4 pixels, and for every
+/// Writes a picture as one AV1 frame that needs no other: 8 bits, colours of half the size or none. The picture is divided into blocks of 64 to 4 pixels, and for every
 /// block several ways to guess and transform it are tried; the one with the least error for its price in bits wins. Written from the AV1 specification.
 /// </summary>
 internal sealed partial class Av1Writer
@@ -88,16 +88,19 @@ internal sealed partial class Av1Writer
         _calm = Calmness();
     }
 
+    /// <summary>One for the brightness, and two more when there are colours.</summary>
+    private int Planes => _header.Sequence.Planes;
+
     /// <summary>What a decoder will see. For the tests.</summary>
     internal Av1Frame Frame => _frame;
     internal ushort[][] Source => _source;
 
     /// <summary>
-    /// The sequence header and the frame. The planes have the rows of <see cref="Av1Frame"/>: whole blocks of 64 pixels, filled up beyond the edges of the picture.
+    /// The sequence header and the frame, without colours when there is only one plane. The planes have the rows of <see cref="Av1Frame"/>: whole blocks of 64 pixels, filled up beyond the edges of the picture.
     /// </summary>
     public static byte[] Encode(ushort[][] source, int width, int height, int quantizer, out Av1Writer writer, CancellationToken ct)
     {
-        var header = Header(width, height, quantizer);
+        var header = Header(width, height, quantizer, source.Length == 1);
         writer = new Av1Writer(header, source);
         for (var row = 0; row < header.TileRows.Length - 1; row++)
             for (var column = 0; column < header.TileColumns.Length - 1; column++) writer.Tile(row, column, ct);
@@ -105,22 +108,24 @@ internal sealed partial class Av1Writer
         return writer.File(writer._tiles);
     }
 
-    private static Av1Header Header(int width, int height, int quantizer)
+    private static Av1Header Header(int width, int height, int quantizer, bool mono)
     {
         var sequence = new Av1Sequence
         {
             Reduced = true, Still = true, FilterIntra = true, EdgeFilter = true, Width = width, Height = height, Depth = 8, SubX = 1, SubY = 1,
             Primaries = 1, Transfer = 13, Matrix = 6, FullRange = true,
         };
+        // Without colours it is how opaque another picture is. No eye judges that by itself, so every part of it counts the same.
+        if (mono) (sequence.Mono, sequence.Primaries, sequence.Transfer, sequence.Matrix) = (true, 2, 2, 2);
         var header = new Av1Header
         {
             Sequence = sequence, Shown = true, Adapts = true, SelectTx = true, Width = width, Height = height, CodedWidth = width,
             Columns = 2 * (width + 7 >> 3), Rows = 2 * (height + 7 >> 3), Quantizer = quantizer,
         };
         // The higher a frequency, the larger its step: that costs squared error, but the eye does not see it.
-        header.Matrices = true;
+        header.Matrices = !mono;
         header.MatrixLevels.AsSpan().Fill(Matrix);
-        LaySegments(header);
+        if (!mono) LaySegments(header);
         header.LoopLevels[0] = header.LoopLevels[1] = 1; // makes room for the levels; the true ones come last
         header.LayTiles();
         return header;
@@ -135,10 +140,10 @@ internal sealed partial class Av1Writer
         _above.Clear(_firstColumn, _endColumn);
         for (var row = _firstRow; row < _endRow; row += Side)
         {
-            ct.ThrowIfCancellationRequested();
             _left.Clear(0, 32);
             for (var column = _firstColumn; column < _endColumn; column += Side)
             {
+                ct.ThrowIfCancellationRequested();
                 _coder.Reprice();
                 StartDecoded(row, column);
                 _start.Keep(this, row, column, Side, Side);

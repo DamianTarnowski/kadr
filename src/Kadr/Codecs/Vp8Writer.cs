@@ -157,7 +157,7 @@ internal sealed class Vp8Writer
     /// is visible in its square of 8×8 or in one beside it, and farther away the mean of all that is visible. Without such pixels the picture itself comes back.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private static Pixels Hide(Pixels picture)
+    internal static Pixels Hide(Pixels picture)
     {
         const int Side = 8;
         var (width, height, rgba) = picture;

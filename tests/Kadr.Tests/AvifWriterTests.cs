@@ -118,6 +118,92 @@ public sealed class AvifWriterTests
         Assert.True(less.Quality < done.Quality);
     }
 
+    private enum Mask { Slope, Circle, HardCircle, Shadow, Noise, Even }
+
+    /// <summary>Random pixels with colours everywhere, also where nothing of them is seen.</summary>
+    private static Pixels Masked(Mask mask, int width, int height, bool hide = false)
+    {
+        var picture = Drawn(Kind.Rough, width, height);
+        var random = new Random(9);
+        for (var i = 0; i < width * height; i++)
+        {
+            var (x, y, radius) = (i % width - width / 2d, i / width - height / 2d, Math.Min(width, height) * 0.4);
+            var far = Math.Sqrt(x * x + y * y);
+            var alpha = mask switch
+            {
+                Mask.Slope => i % width * 255d / width,
+                Mask.Circle => (radius - far) * 255 + 127,
+                Mask.HardCircle => far < radius ? 255 : 0,
+                Mask.Shadow => far < radius * 0.8 ? 255 : (1 - (far - radius * 0.8) / (radius * 0.4)) * 160,
+                Mask.Noise => random.Next(256),
+                _ => 100,
+            };
+            picture.Rgba[i * 4 + 3] = (byte)Math.Clamp(alpha, 0, 255);
+            if (hide && picture.Rgba[i * 4 + 3] == 0) picture.Rgba.AsSpan(i * 4, 3).Clear();
+        }
+        return picture;
+    }
+
+    [Fact]
+    public void Transparency_stays_and_what_it_hides_does_not()
+    {
+        foreach (var (width, height) in new[] { (1, 1), (3, 70), (64, 64), (97, 75) })
+            foreach (var mask in Enum.GetValues<Mask>())
+            {
+                var (picture, what) = (Masked(mask, width, height), $"{mask}, {width}×{height}");
+                var file = AvifWriter.Encode(picture, 75, Ct)!;
+                Assert.Equal(file, AvifWriter.Encode(Masked(mask, width, height, hide: true), 75, Ct));
+                var back = Back(file);
+                var most = Enumerable.Range(0, width * height).Max(i => Math.Abs(back.Rgba[i * 4 + 3] - picture.Rgba[i * 4 + 3]));
+                Assert.True(most <= 5, $"{what}: off by {most}");
+            }
+    }
+
+    /// <summary>The two pictures in the file, as dav1d and ffmpeg find them there without us.</summary>
+    [Fact]
+    public void Dav1d_sees_the_same_transparency()
+    {
+        if (Ffmpeg("-version") is not { } version || !version.Contains("libdav1d", StringComparison.Ordinal)) Assert.Skip("ffmpeg with dav1d is not installed.");
+        var random = new Random(23);
+        var path = Path.GetTempFileName();
+        try
+        {
+            for (var i = 0; i < 24; i++)
+            {
+                var (mask, width, height) = ((Mask)(i % 6), random.Next(1, 131), random.Next(1, 131));
+                var file = AvifWriter.Encode(Masked(mask, width, height), random.Next(1, 101), Ct)!;
+                var seen = Back(file);
+                File.WriteAllBytes(path, file);
+                Assert.Equal("", Ffmpeg($"-v error -y -c:v libdav1d -f mov -i \"{path}\" -map 0:1 -f rawvideo -pix_fmt gray \"{path}.gray\""));
+                Assert.True(File.ReadAllBytes(path + ".gray").AsSpan().SequenceEqual([.. Enumerable.Range(0, width * height).Select(at => seen.Rgba[at * 4 + 3])]), $"{mask}, {width}×{height}");
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(path + ".gray");
+        }
+    }
+
+    [Fact]
+    public void A_transparent_picture_stays_so_unless_there_is_a_background()
+    {
+        var picture = Masked(Mask.Circle, 90, 60);
+        var file = Png.Encode(picture);
+        var request = new PhotoRequest { Output = PhotoOutput.Avif };
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request, cancellationToken: Ct));
+        Assert.True(Photo.Inspect(done.Bytes)!.MayBeTransparent);
+        var back = Assert.IsType<PhotoResult.Done>(Photo.Process(done.Bytes, new() { Output = PhotoOutput.Png }, cancellationToken: Ct));
+        Assert.Equal(0, Png.Decode(back.Bytes)!.Rgba[3]);
+        // The second try takes the transparency from the first.
+        var less = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request with { MaxOutputBytes = done.Bytes.Length * 4 / 5 }, cancellationToken: Ct));
+        Assert.Equal(AvifWriter.Encode(Masked(Mask.Circle, 90, 60, hide: true), less.Quality!.Value, Ct), less.Bytes);
+        var flat = Assert.IsType<PhotoResult.Done>(Photo.Process(file, request with { Background = new(10, 200, 30) }, cancellationToken: Ct));
+        Assert.False(Photo.Inspect(flat.Bytes)!.MayBeTransparent);
+        Assert.InRange(Back(flat.Bytes).Rgba[1], 195, 205);
+        Assert.Throws<ArgumentException>(() => Photo.Process(file, request with { KeepAnimation = true }, cancellationToken: Ct));
+    }
+
     [Fact]
     public void Writing_ends_when_it_is_cancelled()
     {
@@ -129,7 +215,8 @@ public sealed class AvifWriterTests
     /// <summary>Checks the pixels, and returns the file with all planes one after another.</summary>
     private static (byte[] File, byte[] Planes) Same(Pixels picture, int quantizer, string what)
     {
-        var file = AvifWriter.Encode(picture, quantizer, out var writer, Ct);
+        byte[]? alpha = null;
+        var file = AvifWriter.Encode(picture, quantizer, ref alpha, out var writer, Ct);
         var read = AvifFile.Read(file);
         Assert.True(read is not null, what);
         var seen = Av1.Decode(read.Bytes(file, read.Main), picture.Width, picture.Height, out var missing, Ct);

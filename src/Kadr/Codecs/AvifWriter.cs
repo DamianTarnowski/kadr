@@ -1,22 +1,55 @@
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Kadr.Codecs;
 
-/// <summary>An AVIF file with one picture in AV1. Written from the AV1 Image File Format of the Alliance for Open Media.</summary>
+/// <summary>An AVIF file with one picture in AV1, and another one for its transparency. Written from the AV1 Image File Format of the Alliance for Open Media.</summary>
 internal static class AvifWriter
 {
     private const int MaxSide = 65_536;
+    private const int Clear = 10; // the quantizer for transparency at any quality: no pixel is off by more than a few of 255
 
     /// <summary>Null when a side is longer than the format can hold.</summary>
-    [MethodImpl(Lanes.Hot)]
-    public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default) =>
-        picture.Width > MaxSide || picture.Height > MaxSide ? null : Encode(picture, Quantizer(quality), out _, ct);
-
-    internal static byte[] Encode(Pixels picture, int quantizer, out Av1Writer writer, CancellationToken ct)
+    public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default)
     {
-        var data = Av1Writer.Encode(Planes(picture, ct), picture.Width, picture.Height, quantizer, out writer, ct);
-        return File(picture.Width, picture.Height, writer.SequenceUnit(), data);
+        byte[]? alpha = null;
+        return Encode(picture, quality, ref alpha, ct);
+    }
+
+    /// <summary>
+    /// The same for a picture that may be saved more than once. Its transparency does not depend on the quality, so the first file leaves it in
+    /// <paramref name="alpha"/> for the next ones: empty when there is none.
+    /// </summary>
+    public static byte[]? Encode(Pixels picture, int quality, ref byte[]? alpha, CancellationToken ct) =>
+        picture.Width > MaxSide || picture.Height > MaxSide ? null : Encode(picture, Quantizer(quality), ref alpha, out _, ct);
+
+    [MethodImpl(Lanes.Hot)]
+    internal static byte[] Encode(Pixels picture, int quantizer, ref byte[]? alpha, out Av1Writer writer, CancellationToken ct)
+    {
+        alpha ??= Alpha(picture, ct);
+        var data = Av1Writer.Encode(Planes(alpha.Length == 0 ? picture : Vp8Writer.Hide(picture), ct), picture.Width, picture.Height, quantizer, out writer, ct);
+        return File(picture.Width, picture.Height, writer.SequenceUnit(), data, alpha);
+    }
+
+    /// <summary>How opaque each pixel is, as a picture of its own, or nothing when all of them are.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static byte[] Alpha(Pixels picture, CancellationToken ct)
+    {
+        var (width, height, _) = picture;
+        var pixels = MemoryMarshal.Cast<byte, uint>(picture.Rgba.AsSpan());
+        if (pixels.IndexOfAnyExceptInRange(0xFF000000, uint.MaxValue) < 0) return [];
+        var (stride, lines) = (width + 63 & ~63, height + 63 & ~63);
+        var plane = new ushort[stride * lines];
+        for (var y = 0; y < height; y++)
+        {
+            var line = plane.AsSpan(y * stride, stride);
+            var from = pixels.Slice(y * width, width);
+            for (var x = 0; x < from.Length; x++) line[x] = (ushort)(from[x] >> 24);
+            line[width..].Fill(line[width - 1]);
+        }
+        for (var y = height; y < lines; y++) plane.AsSpan((height - 1) * stride, stride).CopyTo(plane.AsSpan(y * stride));
+        return Av1Writer.Encode([plane], width, height, Clear, out _, ct);
     }
 
     /// <summary>
@@ -74,10 +107,13 @@ internal static class AvifWriter
         return planes;
     }
 
-    /// <summary>One picture and what a reader has to know of it, in the boxes of the format, each inside another.</summary>
-    private static byte[] File(int width, int height, byte[] sequence, byte[] data)
+    /// <summary>
+    /// One picture and what a reader has to know of it, in the boxes of the format, each inside another. Transparency is a second item that points at the first.
+    /// </summary>
+    private static byte[] File(int width, int height, byte[] sequence, byte[] data, byte[] alpha)
     {
-        var to = new List<byte>(data.Length + 400);
+        var items = alpha.Length > 0 ? 2 : 1;
+        var to = new List<byte>(600);
         var box = Open("ftyp", null);
         Text("avif");
         Number(0, 4);
@@ -94,23 +130,40 @@ internal static class AvifWriter
         Close(box);
         box = Open("iloc", 0);
         Number(0x4400, 2); // the place and the length take four bytes each
-        Number(1, 2);
-        Number(1, 2);
-        Number(0, 2);
-        Number(1, 2);
-        var place = to.Count;
-        Number(0, 4);
-        Number(data.Length, 4);
+        Number(items, 2);
+        Span<int> places = stackalloc int[items];
+        for (var i = 0; i < items; i++)
+        {
+            Number(i + 1, 2);
+            Number(0, 2);
+            Number(1, 2);
+            places[i] = to.Count;
+            Number(0, 4);
+            Number(i == 0 ? data.Length : alpha.Length, 4);
+        }
         Close(box);
         box = Open("iinf", 0);
-        Number(1, 2);
-        var entry = Open("infe", 2 << 24);
-        Number(1, 2);
-        Number(0, 2);
-        Text("av01");
-        Number(0, 1);
-        Close(entry);
+        Number(items, 2);
+        for (var i = 1; i <= items; i++)
+        {
+            var entry = Open("infe", 2 << 24);
+            Number(i, 2);
+            Number(0, 2);
+            Text("av01");
+            Number(0, 1);
+            Close(entry);
+        }
         Close(box);
+        if (items > 1)
+        {
+            box = Open("iref", 0);
+            var link = Open("auxl", null);
+            Number(2, 2);
+            Number(1, 2);
+            Number(1, 2);
+            Close(link);
+            Close(box);
+        }
         var properties = Open("iprp", null);
         var list = Open("ipco", null);
         box = Open("ispe", 0);
@@ -134,21 +187,45 @@ internal static class AvifWriter
         Number(6, 2);
         Number(0x80, 1);
         Close(box);
+        if (items > 1)
+        {
+            box = Open("pixi", 0);
+            Number(0x0108, 2);
+            Close(box);
+            box = Open("av1C", null);
+            Number(0x81, 1);
+            Number(Av1Writer.Level(width, height), 1);
+            Number(0x1C, 1); // 8 bits, without colours
+            Number(0, 1);
+            Close(box);
+            box = Open("auxC", 0);
+            Text("urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0");
+            Close(box);
+        }
         Close(list);
         box = Open("ipma", 0);
-        Number(1, 4);
+        Number(items, 4);
         Number(1, 2);
         Number(4, 1);
         Number(0x01028304, 4); // a reader has to understand the third, the way of coding
+        if (items > 1)
+        {
+            Number(2, 2);
+            Number(4, 1);
+            Number(0x01058607, 4);
+        }
         Close(box);
         Close(properties);
         Close(meta);
-        Number(data.Length + 8, 4);
+        Number(alpha.Length + data.Length + 8, 4);
         Text("mdat");
-        var file = new byte[to.Count + data.Length];
+        var file = new byte[to.Count + alpha.Length + data.Length];
         to.CopyTo(file);
-        data.CopyTo(file, to.Count);
-        BinaryPrimitives.WriteInt32BigEndian(file.AsSpan(place), to.Count);
+        // The small one first, so that a browser can show what it has of the large one.
+        alpha.CopyTo(file, to.Count);
+        data.CopyTo(file, to.Count + alpha.Length);
+        BinaryPrimitives.WriteInt32BigEndian(file.AsSpan(places[0]), to.Count + alpha.Length);
+        if (items > 1) BinaryPrimitives.WriteInt32BigEndian(file.AsSpan(places[1]), to.Count);
         return file;
 
         void Number(int value, int bytes)
