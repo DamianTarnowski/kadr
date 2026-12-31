@@ -2,24 +2,27 @@
 
 ## Speed
 
-Milliseconds on one thread, best of at least twelve runs, so after .NET has compiled the code for good. The Xeon had much other work, so there it is processor time (`--cpu` in `bench/Kadr.Bench`). The i7 was not idle either. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
+Milliseconds on one thread, best of 60 runs, on the machines that GitHub gives to public projects, 1 January 2027, .NET 11. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
 
-| Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux | Apple M2, macOS |
-|---|---|---|---|
-| JPEG 12 Mpx, read | 67 / 78 / 97 | 144 / 261 / 195 | 49 / 95 / 39 |
-| Progressive JPEG, 8 photos of 0.4 Mpx, read | 34 / 38 / 34 | 72 / 121 / 113 | 25 / 38 / 20 |
-| PNG 12 Mpx, read | 236 / 438 / 245 | 238 / 515 / 275 | 112 / 242 / 163 |
-| PNG, 8 photos of 0.4 Mpx, read | 40 / 61 / 55 | 63 / 116 / 76 | 26 / 51 / 36 |
-| WebP 12 Mpx, read | 177 / 276 / 174 | 375 / 628 / 421 | 157 / 323 / 125 |
-| Lossless WebP, 4 photos of 0.4 Mpx, read | 28 / 56 / 29 | 46 / 160 / 48 | 27 / 48 / 30 |
-| PNG 0.4 Mpx, write | 19 / 168 / 64 | 36 / 203 / 85 | 13 / 81 / 35 |
-| JPEG 0.4 Mpx, write | 5 / 3 / 6 | 11 / 11 / 12 | 4 / 6 / 3 |
-| JPEG 12 Mpx to WebP 480 px | 54 / 153 / – | 163 / 491 / – | 43 / 276 / – |
-| JPEG 12 Mpx to WebP 1920 px | 313 / 879 / – | 647 / 2470 / – | 255 / 1759 / – |
-| JPEG 12 Mpx to JPEG 1920 px | 112 / 141 / – | 289 / 523 / – | 106 / 235 / – |
-| CMYK JPEG 12 Mpx with a print profile, read to sRGB | | 2189 / – / 2574 | 521 / – / 766 |
+| Kadr / ImageSharp / Skia | AMD EPYC 9V45, Linux | AMD EPYC 7763, Windows | ARM, Linux | Apple M1, macOS |
+|---|---|---|---|---|
+| JPEG 12 Mpx, read | 35 / 46 / 67 | 57 / 82 / 108 | 73 / 145 / 52 | 54 / 105 / 45 |
+| Progressive JPEG, 8 photos of 0.4 Mpx, read | 22 / 27 / 33 | 36 / 40 / 47 | 32 / 50 / 25 | 27 / 53 / 23 |
+| PNG 12 Mpx, read | 102 / 214 / 148 | 124 / 310 / 172 | 124 / 248 / 158 | 124 / 277 / 182 |
+| PNG, 8 photos of 0.4 Mpx, read | 24 / 44 / 35 | 32 / 62 / 44 | 29 / 50 / 37 | 29 / 59 / 40 |
+| WebP 12 Mpx, read | 137 / 229 / 138 | 204 / 321 / 216 | 183 / 396 / 141 | 169 / 366 / 175 |
+| Lossless WebP, 4 photos of 0.4 Mpx, read | 16 / 35 / 23 | 29 / 56 / 32 | 30 / 53 / 30 | 36 / 64 / 36 |
+| PNG 0.4 Mpx, write | 10 / 96 / 36 | 17 / 132 / 52 | 16 / 95 / 40 | 14 / 87 / 38 |
+| JPEG 0.4 Mpx, write | 4 / 2 / 5 | 6 / 3 / 8 | 6 / 6 / 3 | 5 / 7 / 3 |
+| JPEG 12 Mpx to WebP 480 px | 36 / 76 / – | 56 / 134 / – | 49 / 210 / – | 44 / 191 / – |
+| JPEG 12 Mpx to WebP 1920 px | 221 / 691 / – | 343 / 1219 / – | 353 / 2218 / – | 293 / 2088 / – |
+| JPEG 12 Mpx to JPEG 1920 px | 73 / 90 / – | 123 / 177 / – | 169 / 334 / – | 122 / 267 / – |
 
-The rows for PNG and lossless WebP are newer than the others, all three libraries in one run each. The i7 was busier then, so compare it only within a row. The PNG written by all three: 752 / 768 / 762 KB. For CMYK our time includes writing a PNG, which Skia did not do. ImageSharp ignores the profile there.
+GitHub gives another machine each time. In a run on other ones the times differed by up to a third, the ratios between the three libraries mostly by less than a tenth. The PNG written by all three: 752 / 768 / 762 KB. How the whole way from a photo to a small file compares with four more libraries is in [comparison.md](comparison.md).
+
+Up to 0.1.0-preview.6 this table was kinder to us than it should have been. The slow rows had only twelve runs, and .NET compiles a method for good after thirty calls, so ImageSharp was measured before it was at its best. And for the small pictures it read the photo in full size, although it can read a JPEG small when it is told the size it needs. The table had 43 to 276 for a WebP of 480 px on an Apple M2.
+
+A CMYK JPEG of 12 megapixels with a print profile, read to sRGB, takes 2189 ms of processor time on a Xeon from 2013 and 521 on an Apple M2, Skia 2574 and 766. Our time includes writing a PNG. ImageSharp ignores the profile.
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
@@ -45,7 +48,7 @@ What 0.1.0-preview.6 changed, old and new in turns, on the i7 with AVX2 switched
 
 0.1.0-preview.7 makes small pictures from JPEG photos faster: a photo of 12 megapixels to a JPEG of 480 px takes 0.79 of the time, to a WebP 0.85, on the Xeon. A decoder that shrinks a photo by four needs four of the 64 coefficients of a block; the rest are now skipped several at a time.
 
-Where there is work left: on ARM Skia reads JPEG and lossy WebP in a fifth less time and writes JPEG faster, and a screenshot is written as a PNG a fifth slower there than before.
+Where there is work left: on ARM Skia reads JPEG and lossy WebP in up to a quarter less time and writes JPEG in two thirds of ours, and a screenshot is written as a PNG a fifth slower there than before. On x64 ImageSharp writes JPEG in two thirds of our time, with files that are 4 to 10% larger at the same setting.
 
 The start is a weak side of plain C#: .NET compiles the code while the first photos are made. The hot loops are therefore marked to be compiled for good at once, and what runs once for a photo is not. Processor time on the old Xeon, the best of seven starts, while it had much other work:
 

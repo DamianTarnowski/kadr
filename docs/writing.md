@@ -2,14 +2,14 @@
 
 ## Lossy WebP files we write
 
-24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds on the old Xeon / on the M2.
+24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds on an AMD EPYC 9V45 / on ARM / on an Apple M1, all of them machines of GitHub, one thread.
 
 | Quality | Kadr | ImageSharp | Skia (libwebp) |
 |---|---|---|---|
-| 50 | 775 / 32.95 / 1250 / 393 | 810 / 33.16 / 7595 / 4303 | 830 / 33.23 / 2234 / 531 |
-| 75 | 1076 / 34.83 / 1620 / 466 | 1130 / 35.04 / 7128 / 4640 | 1148 / 35.09 / 2284 / 634 |
-| 85 | 1644 / 37.47 / 1580 / 629 | 1750 / 37.77 / 6556 / 5239 | 1748 / 37.77 / 2889 / 681 |
-| 92 | 2379 / 39.77 / 2064 / 717 | 2664 / 40.41 / 6415 / 5810 | 2637 / 40.35 / 2522 / 809 |
+| 50 | 775 / 32.95 / 393 / 560 / 476 | 810 / 33.16 / 1816 / 5587 / 5833 | 830 / 33.23 / 760 / 823 / 810 |
+| 75 | 1076 / 34.83 / 477 / 638 / 702 | 1130 / 35.04 / 1958 / 5958 / 6371 | 1148 / 35.09 / 811 / 880 / 763 |
+| 85 | 1644 / 37.47 / 624 / 761 / 821 | 1750 / 37.77 / 2109 / 6499 / 6980 | 1748 / 37.77 / 920 / 971 / 864 |
+| 92 | 2379 / 39.77 / 742 / 895 / 935 | 2664 / 40.41 / 2275 / 7060 / 7492 | 2637 / 40.35 / 1015 / 1091 / 1049 |
 
 The encoders do not mean the same by a quality, so sizes compare only at an equal result. There are two ways to measure it, and they disagree on how much smaller our files are than those of libwebp at its default method 4:
 
@@ -32,16 +32,16 @@ What could still be better: the groups are only four and chosen by one measure, 
 
 ## Lossless WebP files we write
 
-Total KB / milliseconds on the old Xeon / on the M2, every file checked to be exact. The screen is a drawn window with text, 1280×800; sizes are those from the Xeon, as fonts differ between systems.
+Total KB / milliseconds on the same three machines, every file checked to be exact. The screen is a drawn window with text, 1280×800; sizes are those from Linux on x64, as fonts differ between systems.
 
 | | 24 Kodak photos | A screen |
 |---|---|---|
-| Kadr | 11,044 / 2,480 / 926 ms | 19.2 / 107 / 39 ms |
-| ImageSharp | 11,080 / 18,342 / 5,962 ms | 19.9 / 204 / 61 ms |
-| Skia, effort 100 | 11,954 / 2,992 / 1,013 ms | 82.9 / 44 / 17 ms |
+| Kadr | 11,044 / 783 / 1,266 / 1,132 ms | 19.9 / 35 / 51 / 46 ms |
+| ImageSharp | 11,080 / 5,638 / 8,222 / 8,083 ms | 20.3 / 48 / 89 / 69 ms |
+| Skia, effort 100 | 11,954 / 1,048 / 1,876 / 1,397 ms | 75.9 / 17 / 25 / 22 ms |
 | libwebp, method 4, quality 75 (its defaults) | 11,071 | 19.9 |
 | libwebp, method 6, quality 100 | 10,941 | 19.0 |
-| Kadr, PNG | 15,457 / 3,137 / 480 ms | 98.6 / 41 / 10 ms |
+| Kadr, PNG | 15,480 / 335 / 481 / 498 ms | 109.7 / 7 / 13 / 12 ms |
 
 Not only screens. Pictures made for the test, of 1 to 2 megapixels unless said otherwise, KB / milliseconds on the M2, 0.1.0-preview.2 / now / ImageSharp:
 
@@ -65,14 +65,14 @@ What could still be better: ImageSharp is faster on pictures that are nothing bu
 
 ## JPEG files we write
 
-24 Kodak photos, 4:2:0, the same quality setting: total KB / distance from the original in dB / milliseconds on the old Xeon / on the M2.
+24 Kodak photos, 4:2:0, the same quality setting: total KB / distance from the original in dB / milliseconds on an AMD EPYC 9V45 / on ARM / on an Apple M1, all of them machines of GitHub, one thread.
 
 | Quality | Kadr | ImageSharp | Skia |
 |---|---|---|---|
-| 60 | 1082 / 32.81 / 200 / 74 | 1190 / 32.92 / 549 / 153 | 1157 / 32.91 / 263 / 43 |
-| 75 | 1445 / 34.46 / 252 / 82 | 1568 / 34.54 / 229 / 136 | 1548 / 34.52 / 288 / 49 |
-| 85 | 1995 / 36.41 / 261 / 98 | 2125 / 36.49 / 179 / 142 | 2114 / 36.46 / 356 / 57 |
-| 92 | 2839 / 38.89 / 340 / 119 | 2965 / 38.91 / 250 / 151 | 2947 / 38.86 / 351 / 67 |
+| 60 | 1082 / 32.81 / 58 / 95 / 88 | 1189 / 32.92 / 53 / 135 / 167 | 1157 / 32.91 / 89 / 62 / 55 |
+| 75 | 1445 / 34.46 / 67 / 103 / 95 | 1568 / 34.54 / 45 / 140 / 172 | 1548 / 34.52 / 97 / 67 / 70 |
+| 85 | 1995 / 36.41 / 83 / 121 / 117 | 2125 / 36.49 / 51 / 146 / 183 | 2114 / 36.46 / 108 / 75 / 73 |
+| 92 | 2839 / 38.89 / 104 / 145 / 138 | 2965 / 38.91 / 60 / 157 / 180 | 2947 / 38.86 / 125 / 85 / 78 |
 
 Coefficients are chosen by what they cost in bits (trellis quantisation). For every block the cheapest way through its coefficients is found, where one may become zero or, if that makes its value a bit shorter, one less. What a bit may cost grows with how busy the block is, up to five times. What an error counts follows the table of steps, but not as steeply as its squares. The lengths of the codes are learned from the rows before. Steps are 5% finer than before, so that a quality still means the same SSIM.
 

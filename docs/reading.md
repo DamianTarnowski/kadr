@@ -85,18 +85,18 @@ For scans and faxes. Browsers do not show TIFF and few applications expect it, s
 
 Of the 1984 pages 1650 are the same, and so is every fax. 216 with colours multiplied by their opacity are one level apart, because Pillow cuts where we round. The other 118 Pillow reads wrongly: 16-bit planes that are not packed, 16-bit grey where zero is white, which it does not turn round, and grey with opacity in planes, whose opacity it leaves out. Two of the sample files differ for the first of these reasons; we read them as we read their twins without planes. Another one is a level apart, again by rounding.
 
-**Time** for a page of A4 at 300 dpi, 2480×3508, in milliseconds on one thread of a busy i7-12700H, best of several; ImageSharp is 3.1.12.
+**Time** for a page of A4 at 300 dpi, 2480×3508, in milliseconds on one thread of a busy i7-12700H, best of several.
 
-| | File | Kadr | ImageSharp | Kadr, to a WebP of 1000 px |
-|---|---|---|---|---|
-| Black and white, fax group 4 | 55 KB | 12 | 36 | 126 |
-| Black and white, fax group 3 | 208 KB | 12 | 52 | 123 |
-| Black and white, LZW | 145 KB | 12 | 20 | 124 |
-| Grey, LZW | 6.7 MB | 78 | 127 | 146 |
-| RGB, not packed | 24.9 MB | 5 | 21 | 65 |
-| RGB, LZW with differences | 11.0 MB | 183 | 262 | 252 |
-| RGB, Deflate with differences | 9.5 MB | 91 | 83 | 150 |
-| RGB, JPEG | 1.2 MB | 54 | 69 | 132 |
+| | File | Read | To a WebP of 1000 px |
+|---|---|---|---|
+| Black and white, fax group 4 | 55 KB | 12 | 126 |
+| Black and white, fax group 3 | 208 KB | 12 | 123 |
+| Black and white, LZW | 145 KB | 12 | 124 |
+| Grey, LZW | 6.7 MB | 78 | 146 |
+| RGB, not packed | 24.9 MB | 5 | 65 |
+| RGB, LZW with differences | 11.0 MB | 183 | 252 |
+| RGB, Deflate with differences | 9.5 MB | 91 | 150 |
+| RGB, JPEG | 1.2 MB | 54 | 132 |
 
 **Memory:** a blank fax of 8000×8000 pixels to 480 px took 295 MB as the highest of the whole process. The page is there whole, with four bytes a pixel; strips and tiles are unpacked row by row.
 
