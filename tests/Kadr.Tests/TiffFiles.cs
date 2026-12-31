@@ -20,6 +20,10 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
     public bool Differences { get; init; }
     public bool LowFirst { get; init; }
     public int FaxOptions { get; init; }
+
+    /// <summary>Rows of a fax with something in their place that no code begins with, and rows with a few bits too many.</summary>
+    public int[] Lost { get; init; } = [];
+    public int[] Longer { get; init; } = [];
     public int Orientation { get; init; }
     public int[] Others { get; init; } = [];
     public ushort[] Palette { get; init; } = [];
@@ -295,8 +299,10 @@ internal sealed record TiffSample(int Width, int Height, Func<int, int, int, int
                 Mark();
                 if ((FaxOptions & 1) != 0) to.Put((flat = y % 4 == 0) ? 1 : 0, 1);
             }
-            if (flat) Alone(row);
+            if (Lost.Contains(top + y)) to.Put(1, 9);
+            else if (flat) Alone(row);
             else ByAbove(row, above);
+            if (Longer.Contains(top + y)) to.Put(1, 3);
             above = row;
         }
         for (var i = 0; i < (Packing == TiffPage.Fax3 ? 6 : Packing == TiffPage.Fax4 ? 2 : 0); i++)

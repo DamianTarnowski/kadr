@@ -134,6 +134,90 @@ public sealed class TiffTests
             }
     }
 
+    /// <summary>As fax machines do it. Rows that are told by the one above are lost with it, up to the next that stands alone, which is every fourth here.</summary>
+    [Theory, InlineData(0), InlineData(4), InlineData(1), InlineData(5)]
+    public void A_damaged_row_of_a_fax_is_replaced_by_the_one_before(int options)
+    {
+        const int Height = 200;
+        var fax = new TiffSample(341, Height, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.Fax3, FaxOptions = options };
+        var flat = (options & 1) == 0;
+        Check(fax, 13);
+        Check(fax, 0);
+        Check(fax, Height - 1);
+        Check(fax, 16, 17, 58, 143);
+        Check(fax with { Rows = 50 }, 13, 50, 99); // above the first row of a strip all is white
+        Check(fax, 16, 17, 18, 19); // four together, and not more
+        Check(fax, flat ? [20, 21, 22, 23, 24] : [19, 20]); // five
+        Assert.Null(Decode(TiffSample.Write(fax with { Lost = [20, 21, 22, 23, 24, 25] })));
+        // One in twenty.
+        int[] some = [.. Enumerable.Range(1, 11).Select(i => i * 16 + 3)];
+        Check(fax, some[..10]);
+        Assert.Null(Decode(TiffSample.Write(fax with { Lost = some })));
+        Assert.Null(Decode(TiffSample.Write(fax with { Height = 19, Lost = [3] })));
+
+        // A row that ends too late. What follows is found by its mark.
+        if (!flat) Same(fax with { Longer = [30] }, [31]);
+        // A few rows less than promised are the same as lost ones, a page cut in half is not.
+        var data = fax.Pack(false)[0];
+        Same(fax with { Height = Height + 4, Pieces = [data] }, [200, 201, 202, 203]);
+        Assert.Null(Decode(TiffSample.Write(fax with { Height = Height + 10, Pieces = [data] })));
+        Assert.Null(Decode(TiffSample.Write(fax with { Pieces = [data[..(data.Length / 2)]] })));
+
+        void Check(TiffSample sample, params int[] lost) => Same(sample with { Lost = lost }, lost);
+
+        void Same(TiffSample sample, int[] lost)
+        {
+            var strip = sample.Rows > 0 ? sample.Rows : sample.Height;
+            var from = new int[sample.Height]; // which row is seen in the place of each, and none is below zero
+            for (var y = 0; y < from.Length; y++)
+            {
+                var spoiled = lost.Contains(y) || !flat && y % strip % 4 != 0 && from[y - 1] != y - 1;
+                from[y] = !spoiled ? y : y % strip == 0 ? -1 : from[y - 1];
+            }
+            var expected = (sample with { Value = (x, y, c) => from[y] < 0 ? 0 : Page(x, from[y], c) }).Expected();
+            Assert.Equal(expected, Decode(TiffSample.Write(sample))?.Rgba);
+            Assert.Equal(expected, Png.Decode(Done(Photo.Process(TiffSample.Write(true, sample with { LowFirst = sample.Pieces is null }), new() { Output = PhotoOutput.Png }, Limits, TestContext.Current.CancellationToken)).Bytes)!.Rgba);
+        }
+    }
+
+    /// <summary>Whatever bit is wrong, nearly every page can still be read, and what is wrong in it stays in its place.</summary>
+    [Theory, InlineData(0), InlineData(1)]
+    public void One_wrong_bit_does_not_spoil_a_fax(int options)
+    {
+        var fax = new TiffSample(341, 100, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.Fax3, FaxOptions = options };
+        var (data, clean) = (fax.Pack(false)[0], fax.Expected());
+        HashSet<string>[] near = [.. Enumerable.Range(0, 100).Select(y => Enumerable.Range(Math.Max(y - 5, 0), Math.Min(y + 2, 100) - Math.Max(y - 5, 0)).Select(at => Row(clean, at)).ToHashSet())];
+        var (read, foreign, all) = (0, 0, 0);
+        for (var bit = 0; bit < data.Length * 8 - 80; bit += 3, all++)
+        {
+            var wrong = (byte[])data.Clone();
+            wrong[bit / 8] ^= (byte)(128 >> bit % 8);
+            if (Decode(TiffSample.Write(fax with { Pieces = [wrong] })) is not { } picture) continue;
+            read++;
+            for (var y = 0; y < 100; y++) if (!near[y].Contains(Row(picture.Rgba, y))) foreign++;
+        }
+        TestContext.Current.TestOutputHelper?.WriteLine($"{read} of {all} read, {foreign / (double)read:0.00} rows a page that were never sent");
+        Assert.InRange(read, all * 0.99, all);
+        Assert.InRange(foreign, 0, read);
+
+        static string Row(byte[] rgba, int y) => Convert.ToHexString(rgba, y * 341 * 4, 341 * 4);
+    }
+
+    /// <summary>Without marks nobody knows where the next row begins.</summary>
+    [Fact]
+    public void A_damaged_fax_without_marks_is_refused()
+    {
+        foreach (var packing in new[] { TiffPage.Fax4, TiffPage.FaxRows })
+            Assert.Equal(PhotoRejection.Damaged, Refused(TiffSample.Write(Sample("fax, 3") with { Packing = packing, Lost = [40] })).Reason);
+        // Forty rows of eight white pixels, five bits each. Some programs leave the marks out.
+        var rows = string.Concat(Enumerable.Repeat("10011", 40));
+        Assert.NotNull(Decode(Of(rows)));
+        Assert.Null(Decode(Of(rows[..100] + "000000001" + rows[105..])));
+
+        static byte[] Of(string bits) => TiffSample.Write(new TiffSample(8, 40, (_, _, _) => 0)
+            { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.Fax3, Pieces = [[.. bits.Chunk(8).Select(some => Convert.ToByte(new string(some).PadRight(8, '0'), 2))]] });
+    }
+
     [Fact]
     public void No_fax_code_begins_another()
     {
@@ -513,6 +597,7 @@ public sealed class TiffTests
         {
             ("PackBits", rgb with { Packing = TiffPage.PackBits }, Repeated([128])), ("LZW", rgb with { Packing = TiffPage.Lzw }, Repeated([0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00])), ("Deflate", rgb with { Packing = TiffPage.Deflate }, stored),
             ("fax", fax with { Packing = TiffPage.FaxRows }, nothing), ("fax, zeros", fax with { Packing = TiffPage.Fax3 }, new byte[much]),
+            ("fax, no marks", fax with { Packing = TiffPage.Fax3 }, nothing), ("fax, marks", fax with { Packing = TiffPage.Fax3 }, Repeated([.. nothing.AsSpan(0, much / 100), 0, 0, 1])),
         })
             foreach (var count in new[] { 1, 40 })
             {

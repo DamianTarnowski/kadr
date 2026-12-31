@@ -43,7 +43,7 @@ internal static class Tiff
         // Nothing is taken for the picture before it is known that the file can hold one of this size.
         if (!Enough(file, data, page)) return null;
 
-        var fax = page.Packing is TiffPage.FaxRows or TiffPage.Fax3 or TiffPage.Fax4 ? new Fax(page.PieceWidth, page.Packing, page.FaxOptions) : null;
+        var fax = page.Packing is TiffPage.FaxRows or TiffPage.Fax3 or TiffPage.Fax4 ? new Fax(page.PieceWidth, (long)page.Height * page.Across, page.Packing, page.FaxOptions) : null;
         using var deflate = page.Packing is TiffPage.Deflate or TiffPage.OldDeflate ? new TiffDeflate() : null;
         TiffPacking packing = fax ?? deflate ?? page.Packing switch
         {
