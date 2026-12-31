@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kadr in your browser</title>
+<meta name="description" content="Try Kadr, a .NET image library in pure C#, on your own photo. It runs as WebAssembly in this page, and the photo stays on your computer.">
+<link rel="icon" href="icon.png">
+<style>
+  :root {
+    color-scheme: light dark;
+    --paper: light-dark(#f4f6f3, #0f2425); --ink: light-dark(#12292b, #eaf1ec); --quiet: light-dark(#4d6466, #9db5b2);
+    --line: light-dark(#c4d0cc, #2f4b4c); --mark: #f0a63c; --deep: #143c3e; --field: light-dark(#fff, #173233); --bad: light-dark(#a4262c, #ffaaa5);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  header { background: var(--deep); color: #f6efdf; padding: 26px 20px; }
+  header > div, main { max-width: 1160px; margin: 0 auto; }
+  h1 { margin: 0 0 6px; font-size: clamp(1.7rem, 4vw, 2.4rem); line-height: 1.1; letter-spacing: -.02em; }
+  header p { margin: 0; max-width: 62ch; color: #cfe0d8; }
+  header a { color: #f7c57c; }
+  main { padding: 24px 20px 60px; }
+  .drop { display: block; padding: 34px 16px; text-align: center; cursor: pointer; background: var(--field); border: 2px dashed var(--line); border-radius: 6px; }
+  .drop:hover, .drop.over, .drop:focus-within { border-color: var(--mark); }
+  .drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .drop u { text-decoration-color: var(--mark); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+  button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; min-height: 40px; padding: 0 14px; cursor: pointer; }
+  button:hover { border-color: var(--mark); }
+  :focus-visible { outline: 3px solid var(--mark); outline-offset: 2px; }
+  .ask { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: end; margin: 20px 0 6px; padding: 0; border: 0; }
+  .ask label { display: grid; gap: 4px; font-size: .875rem; color: var(--quiet); }
+  .ask .tick { display: flex; gap: 8px; align-items: center; min-height: 40px; font-size: 1rem; color: var(--ink); }
+  select, input[type=range] { font: inherit; min-height: 40px; }
+  select { color: var(--ink); background: var(--field); border: 1px solid var(--line); border-radius: 6px; padding: 0 10px; }
+  input { accent-color: var(--mark); }
+  #said { min-height: 1.5em; margin: 14px 0; }
+  #said.bad { color: var(--bad); }
+  .both { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; }
+  figure { margin: 0; }
+  figure h2 { margin: 0 0 8px; font-size: 1rem; }
+  figure img { display: block; max-width: 100%; max-height: 70vh; border-radius: 3px; }
+  .frame { padding: 14px; background: linear-gradient(var(--mark) 0 0) 0 0, linear-gradient(var(--mark) 0 0) 0 0, linear-gradient(var(--mark) 0 0) 100% 0, linear-gradient(var(--mark) 0 0) 100% 0, linear-gradient(var(--mark) 0 0) 0 100%, linear-gradient(var(--mark) 0 0) 0 100%, linear-gradient(var(--mark) 0 0) 100% 100%, linear-gradient(var(--mark) 0 0) 100% 100%; background-repeat: no-repeat; background-size: 26px 5px, 5px 26px; width: fit-content; max-width: 100%; }
+  .plain { padding: 14px; width: fit-content; max-width: 100%; }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 14px; margin: 10px 14px 0; font-variant-numeric: tabular-nums; }
+  dt { color: var(--quiet); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .save { display: inline-block; margin: 12px 14px 0; color: inherit; text-decoration-color: var(--mark); text-underline-offset: 3px; }
+  footer { margin-top: 34px; color: var(--quiet); font-size: .9rem; max-width: 72ch; }
+  footer a { color: inherit; }
+  [hidden] { display: none !important; }
+  @media (max-width: 720px) { .both { grid-template-columns: 1fr; } .ask label:not(.tick) { flex: 1 1 130px; } select, input[type=range] { width: 100%; } }
+</style>
+</head>
+<body>
+<header><div>
+  <h1>Kadr in your browser</h1>
+  <p>Give it a photo and see what the library makes of it. The C# code runs inside this page as WebAssembly, so <b>the photo stays on your computer</b>. The library is on <a href="https://github.com/DamianTarnowski/kadr">GitHub</a> and <a href="https://www.nuget.org/packages/Kadr">NuGet</a>.</p>
+</div></header>
+<main>
+  <label class="drop" id="drop"><input type="file" id="file" accept="image/*,.avif,.webp"><u>Choose a photo</u>, drop it here or paste it</label>
+  <p><button type="button" id="sample">No photo at hand? Take this invoice</button></p>
+  <fieldset class="ask" id="ask">
+    <label>Save as <select id="output"><option value="WebP">WebP</option><option value="Avif">AVIF</option><option value="Jpeg">JPEG</option><option value="Png">PNG</option><option value="WebPLossless">WebP, lossless</option></select></label>
+    <label>Longer side <select id="side"><option>240</option><option>480</option><option selected>960</option><option>1600</option><option>2000</option></select></label>
+    <label id="how"><span>Quality <output id="shown">80</output></span> <input type="range" id="quality" min="20" max="95" step="5" value="80"></label>
+    <label class="tick"><input type="checkbox" id="smart"> A square around the subject</label>
+    <label class="tick"><input type="checkbox" id="document"> A document: find the sheet, lay it flat</label>
+  </fieldset>
+  <p id="said" role="status">Loading .NET…</p>
+  <div class="both" id="both" hidden>
+    <figure><h2>What you gave</h2><div class="plain"><img id="before" alt="Your photo"></div><dl id="known"></dl></figure>
+    <figure><h2>What comes out</h2><div class="frame"><img id="after" alt="The result"></div><dl id="made"></dl><a class="save" id="save">Save the file</a></figure>
+  </div>
+  <footer>
+    <p>On a server Kadr is much faster than here: a browser gives it one thread and narrow vector instructions, and the first photo waits for the code to load. Some browsers do not show every format on the left, although Kadr reads it.</p>
+  </footer>
+</main>
+<script type="module">
+  const at = id => document.getElementById(id);
+  const worker = new Worker('worker.js', { type: 'module' });
+  const waiting = new Map();
+  let count = 0, turn = 0, open = false, ready;
+  const started = new Promise(done => ready = done);
+
+  worker.onmessage = ({ data }) => {
+    if (data.ready) { if (!open) at('said').textContent = 'Ready.'; return ready(); }
+    const [done, failed] = waiting.get(data.id);
+    waiting.delete(data.id);
+    data.error ? failed(new Error(data.error)) : done(data);
+  };
+  worker.onerror = event => say('This browser cannot run it: ' + (event.message ?? 'the worker did not start') + '.', true);
+  const ask = async (message, moved = []) => {
+    await started;
+    return new Promise((done, failed) => { waiting.set(++count, [done, failed]); worker.postMessage({ id: count, ...message }, moved); });
+  };
+
+  const say = (text, bad) => { at('said').textContent = text; at('said').className = bad ? 'bad' : ''; };
+  const size = bytes => bytes < 1e6 ? `${(bytes / 1e3).toFixed(1)} kB` : `${(bytes / 1e6).toFixed(2)} MB`;
+  const list = (box, rows) => box.replaceChildren(...rows.filter(row => row[1]).flatMap(([name, value]) => {
+    const [term, text] = [document.createElement('dt'), document.createElement('dd')];
+    [term.textContent, text.textContent] = [name, value];
+    return [term, text];
+  }));
+  const show = (image, blob) => { if (image.src) URL.revokeObjectURL(image.src); image.src = URL.createObjectURL(blob); };
+
+  async function take(file) {
+    if (!file) return;
+    const mine = ++turn;
+    say('Reading…');
+    const bytes = await file.arrayBuffer();
+    const { answer } = await ask({ file: bytes }, [bytes]);
+    if (mine !== turn) return;
+    open = true;
+    show(at('before'), file);
+    list(at('known'), [
+      ['File', `${answer.format ?? 'unknown'}, ${size(file.size)}`],
+      ['Size', answer.width && `${answer.width} × ${answer.height}`],
+      ['Taken', answer.taken],
+      ['Place', answer.latitude != null && `${answer.latitude.toFixed(4)}, ${answer.longitude.toFixed(4)}. Everybody who gets this file can read that.`]
+    ]);
+    at('known').dataset.place = answer.latitude != null ? 'yes' : '';
+    at('known').dataset.size = file.size;
+    await make();
+  }
+
+  async function make() {
+    if (!open) return;
+    const mine = ++turn;
+    say('Working…');
+    const { answer, bytes } = await ask({ request: { output: at('output').value, side: +at('side').value, quality: +at('quality').value, document: at('document').checked, smart: at('smart').checked } });
+    if (mine !== turn) return;
+    if (answer.refused) { at('both').hidden = true; return say(answer.refused, true); }
+    const blob = new Blob([bytes], { type: answer.type });
+    show(at('after'), blob);
+    const before = +at('known').dataset.size;
+    list(at('made'), [
+      ['File', `${size(answer.bytes)}${answer.bytes < before ? `, ${(100 * (1 - answer.bytes / before)).toFixed(0)}% less` : ''}`],
+      ['Size', `${answer.width} × ${answer.height}`],
+      ['Time', `${answer.milliseconds < 1000 ? answer.milliseconds.toFixed(0) + ' ms' : (answer.milliseconds / 1000).toFixed(1) + ' s'} in this browser`],
+      ['Place', at('known').dataset.place && 'gone'],
+      ['Sheet', at('document').checked && (answer.sheet ? 'found and laid flat' : 'not seen clearly, so the whole photo stays')]
+    ]);
+    Object.assign(at('save'), { href: at('after').src, download: 'kadr' + answer.extension });
+    at('both').hidden = false;
+    say('');
+  }
+
+  const safely = work => (...args) => work(...args).catch(error => say(error.message, true));
+  const [takeSafely, makeSafely] = [safely(take), safely(make)];
+  const options = () => {
+    at('shown').textContent = at('quality').value;
+    at('how').style.visibility = ['Png', 'WebPLossless'].includes(at('output').value) ? 'hidden' : '';
+    at('smart').disabled = at('document').checked;
+  };
+  at('quality').oninput = options;
+  at('ask').onchange = () => { options(); makeSafely(); };
+  at('file').onchange = () => { takeSafely(at('file').files[0]); at('file').value = ''; };
+  at('sample').onclick = safely(async () => {
+    Object.assign(at('document'), { checked: true });
+    at('side').value = '1600';
+    options();
+    await take(await (await fetch('invoice.jpg')).blob());
+  });
+  addEventListener('paste', event => takeSafely(event.clipboardData.files[0]));
+  at('drop').ondragover = event => { event.preventDefault(); at('drop').classList.add('over'); };
+  at('drop').ondragleave = () => at('drop').classList.remove('over');
+  at('drop').ondrop = event => { event.preventDefault(); at('drop').classList.remove('over'); takeSafely(event.dataTransfer.files[0]); };
+</script>
+</body>
+</html>

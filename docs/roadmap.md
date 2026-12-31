@@ -15,6 +15,7 @@ The goal: the best way in .NET to take a photo from a stranger and make a small,
 - HDR: how bright the photo really is could be measured when the file does not say. The light level that is written only inside the AV1 data, and the map in an Ultra HDR JPEG, are not read.
 - AVIF with 10 bits or with colours at full resolution, and lossless.
 - BigTIFF.
+- A build for WebAssembly inside the package. [The page in the samples](../samples/Browser) builds its own, which is twice as fast there.
 
 ## Not planned
 
