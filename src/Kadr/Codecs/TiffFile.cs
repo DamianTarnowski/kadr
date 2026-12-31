@@ -4,53 +4,62 @@ using System.Runtime.CompilerServices;
 namespace Kadr.Codecs;
 
 /// <summary>
+/// Where the table of each page begins, and what the file has that cannot be read here. There are none when something is missing, and when the file is damaged. Every table
+/// leads to the next, so to find one all before it have to be gone through. That is why this is made once and handed on.
+/// </summary>
+internal sealed record TiffPages(List<int> Tables, string? Missing)
+{
+    /// <summary>The table of the first page, or zero.</summary>
+    public int First => Tables.Count > 0 ? Tables[0] : 0;
+
+    public static TiffPages Of(ReadOnlySpan<byte> file) => new(new TiffFile(file).Pages(out var missing), missing);
+}
+
+/// <summary>
 /// The tables of a TIFF 6.0 file: which pages there are and what is said about each. A table may lie anywhere and leads to the next one, so nothing here trusts a
 /// number before it has been compared with the length of the file.
 /// </summary>
-internal readonly ref struct TiffFile
+internal readonly ref struct TiffFile(ReadOnlySpan<byte> file)
 {
     private const int MostPages = 10_000;
 
-    private readonly ReadOnlySpan<byte> _file;
-    private readonly bool _little;
+    private readonly ReadOnlySpan<byte> _file = file;
+    private readonly bool _little = file.StartsWith("II*\0"u8);
 
-    /// <summary>Finds the pages. None when the file is damaged, and when something is <see cref="Missing"/> here to read it.</summary>
+    /// <summary>Goes through the tables from the first to the last.</summary>
     [MethodImpl(Lanes.Hot)]
-    public TiffFile(ReadOnlySpan<byte> file)
+    public List<int> Pages(out string? missing)
     {
-        _file = file;
-        (_little, Pages) = (file.StartsWith("II*\0"u8), []);
-        if (file.Length < 8 || !_little && !file.StartsWith("MM\0*"u8)) return;
+        missing = null;
+        if (_file.Length < 8 || !_little && !_file.StartsWith("MM\0*"u8)) return [];
         List<int> all = [], whole = [];
         var taken = 8L;
         for (var next = Long(4); next != 0;)
         {
-            if (next < 8 || next > file.Length - 6) return;
+            if (next < 8 || next > _file.Length - 6) return [];
             var at = (int)next;
             var size = 2 + Short(at) * 12 + 4;
             // Tables do not lie on each other. When all of them together are longer than the file, the chain leads back into itself.
-            if (size == 6 || size > file.Length - at || (taken += size) > file.Length) return;
+            if (size == 6 || size > _file.Length - at || (taken += size) > _file.Length) return [];
             if (all.Count == MostPages)
             {
-                Missing = $"more than {MostPages} pages";
-                return;
+                missing = $"more than {MostPages} pages";
+                return [];
             }
             all.Add(at);
             // A small copy of a page and a mask for one are not pages. The second tag is the older way to say it.
             if ((Number(at, 254) & 5) == 0 && Number(at, 255) != 2) whole.Add(at);
             next = Long(at + size - 4);
         }
-        if (all.Count == 0) return;
+        if (all.Count == 0) return [];
         // Cameras keep their raw photos in tables like these, with a small picture in place of the first page.
-        if (Find(all[0], 50_706).Count > 0 || whole.Count == 0 && Find(all[0], 330).Count > 0 || file[8..].StartsWith("CR\u0002"u8)) Missing = "a raw photo of a camera";
-        else Pages = whole.Count > 0 ? whole : all;
+        if (Find(all[0], 50_706).Count > 0 || whole.Count == 0 && Find(all[0], 330).Count > 0 || _file[8..].StartsWith("CR\u0002"u8))
+        {
+            missing = "a raw photo of a camera";
+            return [];
+        }
+        return whole.Count > 0 ? whole : all;
     }
-
-    /// <summary>Where the table of each page begins.</summary>
-    public List<int> Pages { get; }
-
-    /// <summary>What the file has that cannot be read here.</summary>
-    public string? Missing { get; }
 
     /// <summary>Whether the lower byte of a number comes first.</summary>
     public bool Little => _little;
@@ -91,6 +100,9 @@ internal readonly ref struct TiffFile
     /// <summary>The first number under a tag, or another one when there is none.</summary>
     public uint Number(int table, int tag, uint otherwise = 0) => Find(table, tag) is { Count: > 0 } field ? Value(field, 0) : otherwise;
 
+    /// <summary>The first fraction under a tag, or not a number.</summary>
+    public double Fraction(int table, int tag) => Find(table, tag) is { Type: 5, Count: > 0 } field ? Long(field.At) / (double)Long(field.At + 4) : double.NaN;
+
     /// <summary>The values of a field as they are, when they are bytes.</summary>
     public ReadOnlySpan<byte> Bytes(Field field) => field.Size == 1 ? _file.Slice(field.At, field.Count) : default;
 
@@ -110,6 +122,15 @@ internal sealed class TiffPage
 
     public int Width { get; private init; }
     public int Height { get; private init; }
+
+    /// <summary>
+    /// How often every row is shown. The usual faxes have 204 columns to the inch and only 98 rows. Shown once, a page would be half as high as it was, and a file made of it
+    /// could not say so. Twice is what the finer faxes have, 196.
+    /// </summary>
+    public int Times { get; private init; } = 1;
+
+    /// <summary>The height with every row shown as often as it has to be.</summary>
+    public int Tall => (int)Math.Min((long)Height * Times, int.MaxValue);
 
     /// <summary>Bits of a sample, samples of a pixel, and how many of those say its colour.</summary>
     public int Bits { get; private set; }
@@ -152,7 +173,10 @@ internal sealed class TiffPage
     public static TiffPage? Size(TiffFile file, int table)
     {
         var (width, height) = (file.Number(table, 256), file.Number(table, 257));
-        return width is 0 or > int.MaxValue || height is 0 or > int.MaxValue ? null : new() { Width = (int)width, Height = (int)height };
+        if (width is 0 or > int.MaxValue || height is 0 or > int.MaxValue) return null;
+        // Only of faxes is it known that their rows are that far apart.
+        var flat = file.Number(table, 259) is FaxRows or Fax3 or Fax4 && file.Fraction(table, 282) / file.Fraction(table, 283) is > 1.8 and < 2.3;
+        return new() { Width = (int)width, Height = (int)height, Times = flat ? 2 : 1 };
     }
 
     /// <summary>Null when the table makes no sense, and when something is <paramref name="missing"/> here to read the page.</summary>

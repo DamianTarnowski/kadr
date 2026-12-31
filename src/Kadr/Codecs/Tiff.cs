@@ -8,36 +8,24 @@ namespace Kadr.Codecs;
 /// <summary>
 /// One page of a TIFF, written from the specification of TIFF 6.0 and its supplements: scans and faxes above all. Samples of 1 to 16 bits, of which the upper eight
 /// are used; grey, palette, RGB, CMYK, opacity; strips and tiles; unpacked, PackBits, LZW, Deflate, fax of group 3 and 4, and JPEG.
+/// The page is known by its table, one of <see cref="TiffPages"/>, or zero when there is none.
 /// </summary>
 internal static class Tiff
 {
-    /// <summary>Size of a page as it is stored, or null when there is none to read.</summary>
-    public static (int Width, int Height)? Size(ReadOnlySpan<byte> data, int page, out string? missing)
-    {
-        var file = new TiffFile(data);
-        missing = file.Missing;
-        return page < file.Pages.Count && TiffPage.Size(file, file.Pages[page]) is { } found ? (found.Width, found.Height) : null;
-    }
+    /// <summary>Size of a page before it is turned, or null when there is none to read.</summary>
+    public static (int Width, int Height)? Size(ReadOnlySpan<byte> data, int table) => table > 0 && TiffPage.Size(new(data), table) is { } found ? (found.Width, found.Tall) : null;
 
-    /// <summary>How many pages there are, and whether the first may leave something transparent.</summary>
-    public static bool Kind(ReadOnlySpan<byte> data, out int pages)
-    {
-        var file = new TiffFile(data);
-        pages = file.Pages.Count;
-        return pages > 0 && TiffPage.Read(file, file.Pages[0], out _) is { Alpha: >= 0 };
-    }
-
-    /// <summary>Where the table of a page begins, which has the same form as EXIF, or zero.</summary>
-    public static int Table(ReadOnlySpan<byte> data, int page) => new TiffFile(data).Pages is var pages && page < pages.Count ? pages[page] : 0;
+    /// <summary>Whether a page may leave something transparent.</summary>
+    public static bool Clear(ReadOnlySpan<byte> data, int table) => table > 0 && TiffPage.Read(new(data), table, out _) is { Alpha: >= 0 };
 
     /// <summary>The colour profile of a page, and whether its colours are four inks.</summary>
-    public static ReadOnlySpan<byte> Profile(ReadOnlySpan<byte> data, int page, out bool inks)
+    public static ReadOnlySpan<byte> Profile(ReadOnlySpan<byte> data, int table, out bool inks)
     {
         inks = false;
         var file = new TiffFile(data);
-        if (page >= file.Pages.Count) return default;
-        inks = file.Number(file.Pages[page], 262) == TiffPage.Inks;
-        return file.Bytes(file.Find(file.Pages[page], 34_675));
+        if (table == 0) return default;
+        inks = file.Number(table, 262) == TiffPage.Inks;
+        return file.Bytes(file.Find(table, 34_675));
     }
 
     /// <summary>
@@ -45,17 +33,17 @@ internal static class Tiff
     /// would store it, 255 meaning none and black in place of opacity, for a colour profile to turn into something visible.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static Pixels? Decode(ReadOnlySpan<byte> data, int number, bool inks, long maxPixels, out string? missing, CancellationToken ct = default)
+    public static Pixels? Decode(ReadOnlySpan<byte> data, int table, bool inks, long maxPixels, out string? missing, CancellationToken ct = default)
     {
         var file = new TiffFile(data);
-        missing = file.Missing;
-        if (number >= file.Pages.Count || TiffPage.Read(file, file.Pages[number], out missing) is not { } page) return null;
+        missing = null;
+        if (table == 0 || TiffPage.Read(file, table, out missing) is not { } page) return null;
         var (width, height) = (page.Width, page.Height);
-        if ((long)width * height > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
+        if ((long)width * page.Tall > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
         // Nothing is taken for the picture before it is known that the file can hold one of this size.
         if (!Enough(file, data, page)) return null;
 
-        var fax = page.Packing is TiffPage.FaxRows or TiffPage.Fax3 or TiffPage.Fax4 ? new Fax(page.PieceWidth, page.Packing, page.FaxOptions) : null;
+        var fax = page.Packing is TiffPage.FaxRows or TiffPage.Fax3 or TiffPage.Fax4 ? new Fax(page.PieceWidth, (long)page.Height * page.Across, page.Packing, page.FaxOptions) : null;
         using var deflate = page.Packing is TiffPage.Deflate or TiffPage.OldDeflate ? new TiffDeflate() : null;
         TiffPacking packing = fax ?? deflate ?? page.Packing switch
         {
@@ -69,7 +57,7 @@ internal static class Tiff
         var upper = file.Little ? 1 : 0; // where the upper byte of a sample lies
         var row = GC.AllocateUninitializedArray<byte>(page.Stride);
         byte[] turned = [];
-        var rgba = GC.AllocateUninitializedArray<byte>(width * height * 4); // every pixel is written, or null returned
+        var rgba = GC.AllocateUninitializedArray<byte>(width * page.Tall * 4); // every pixel is written, or null returned
         var pixels = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
         if (page.Apart) pixels.Fill(0xFF000000); // then the samples come one by one
         for (var plane = 0; plane < (page.Apart ? page.Samples : 1); plane++)
@@ -108,16 +96,17 @@ internal static class Tiff
                         return null;
                     }
                     if (page.Differences) Add(row, page.Bits == 16, page.Apart ? 1 : page.Samples, file.Little);
-                    var to = pixels.Slice(y * width + left, across);
+                    var to = pixels.Slice(y * page.Times * width + left, across);
                     if (shades is not null && plane == 0) Shade(row, page.Bits, page.Apart ? 1 : page.Samples, upper, shades, to);
                     if (page.Channels > 1 || page.Alpha >= 0) Spread(row, page, plane, upper, to);
+                    if (page.Times > 1) to.CopyTo(pixels[((y * page.Times + 1) * width + left)..]);
                 }
                 if (!packing.End(packed)) return null;
             }
         }
         if (page.Meaning == TiffPage.Inks) FromInks(pixels, inks);
         else if (page.Multiplied) Divide(rgba);
-        return new(width, height, rgba);
+        return new(width, page.Tall, rgba);
     }
 
     /// <summary>The data of a strip or tile. What the file does not have is left out, and then there are too few rows.</summary>

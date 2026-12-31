@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Kadr.Codecs;
@@ -6,6 +7,10 @@ namespace Kadr.Codecs;
 /// <summary>
 /// Black and white rows as fax machines send them, from ITU-T T.4 (group 3) and T.6 (group 4). A row is a list of places where the colour changes: first to black,
 /// then to white and so on. In two dimensions these places are told by how far they lie from those in the row above.
+/// <para>
+/// A line of a telephone loses a few bits now and then, and in group 3 a mark before every row tells where to go on. So a row that cannot be read is replaced by the one
+/// before it, as fax machines do. Group 4 has no marks, because it is for lines without errors, and there one wrong bit spoils all that follows.
+/// </para>
 /// </summary>
 internal sealed class Fax : TiffPacking
 {
@@ -39,6 +44,11 @@ internal sealed class Fax : TiffPacking
 
     private const int Longest = 13; // bits of a code
     private const int Pass = 4, Runs = 5, Other = 6;
+    private const int Zeros = 11; // or more, and a one: that is a mark
+
+    // What may be lost before a page counts as damaged: one row in twenty, and no more than five together, less than a millimetre at 196 rows to the inch. No specification
+    // says how much is too much. Fax servers with HylaFAX take a page for a bad one from the same numbers on.
+    private const int OneIn = 20, Together = 5;
 
     // By the next 13 bits: the run and, in the lowest four bits, the length of its code. Zero where no code fits.
     private static readonly ushort[][] Codes = [Build(White), Build(Black)];
@@ -47,16 +57,21 @@ internal sealed class Fax : TiffPacking
     private readonly bool _flat;
     private int[] _above, _now; // where the colour changes, then the width of the row four times
     private long _at; // in bits
+    private readonly long _most; // rows that may be lost
+    private long _lost;
+    private int _together;
+    private bool _marked, _astray; // whether there was a mark, and whether the row above is not the one that was sent
 
-    /// <summary>The kind is the number of the packing in TIFF. Of group 3 the options say whether rows may look at the one above.</summary>
-    public Fax(int width, int kind, int options) => (_width, _kind, _flat, _above, _now) = (width, kind, (options & 1) == 0, new int[width + 5], new int[width + 5]);
+    /// <summary>For so many rows in all pieces. The kind is the number of the packing in TIFF. Of group 3 the options say whether rows may look at the one above.</summary>
+    public Fax(int width, long rows, int kind, int options) =>
+        (_width, _most, _kind, _flat, _above, _now) = (width, rows / OneIn, kind, (options & 1) == 0, new int[width + 5], new int[width + 5]);
 
     /// <summary>Whether the data asked for pixels without any code, which hardly any program ever wrote.</summary>
     public bool Uncompressed { get; private set; }
 
     public override bool Start(ReadOnlySpan<byte> data)
     {
-        _at = 0;
+        (_at, _marked, _astray) = (0, false, false);
         _now.AsSpan(0, 4).Fill(_width); // above the first row all is white
         return true;
     }
@@ -65,25 +80,58 @@ internal sealed class Fax : TiffPacking
     public override bool Next(ReadOnlySpan<byte> data, Span<byte> row)
     {
         (_above, _now) = (_now, _above);
-        var flat = _kind != TiffPage.Fax4;
+        var (flat, known) = (_kind != TiffPage.Fax4, true);
         if (_kind == TiffPage.FaxRows) _at = _at + 7 & ~7L;
         if (_kind == TiffPage.Fax3)
         {
             var marked = SkipMark(data);
             if (!_flat)
             {
+                // What lies between a row and a mark is most often the rest of that row, which a wrong bit has made too short, and not another one.
+                if (!marked && _marked && FindMark(data, _at)) (marked, _astray) = (SkipMark(data), true);
                 // The bit after the mark tells how the row is written. Without the mark nobody knows.
-                if (!marked) return false;
-                flat = Peek(data) >> Longest - 1 == 1;
-                _at++;
+                flat = marked && Peek(data) >> Longest - 1 == 1;
+                known = flat || marked && !_astray;
+                if (marked) _at++;
             }
+            _marked |= marked;
         }
-        var count = flat ? ReadAlone(data) : ReadByAbove(data);
-        if (count < 0 || _at > data.Length * 8L) return false;
-        _now.AsSpan(count, 4).Fill(_width);
+        var from = _at;
+        var count = !known ? -1 : flat ? ReadAlone(data) : ReadByAbove(data);
+        if (count >= 0 && _at <= data.Length * 8L)
+        {
+            _now.AsSpan(count, 4).Fill(_width);
+            (_together, _astray) = (0, false);
+        }
+        else
+        {
+            // Only the marks of group 3 tell where another row begins.
+            if (_kind != TiffPage.Fax3 || Uncompressed || ++_lost > _most || ++_together > Together || !FindMark(data, from) && !_marked) return false;
+            (_above, _now, _astray) = (_now, _above, true);
+        }
         row.Clear();
-        for (var i = 0; i < count; i += 2) Blacken(row, _now[i], _now[i + 1]);
+        for (var i = 0; _now[i] < _width; i += 2) Blacken(row, _now[i], _now[i + 1]);
         return true;
+    }
+
+    /// <summary>Goes to the next mark, or to the end. No code and no two codes one after another have as many zeros as a mark, so reading never passes over one.</summary>
+    private bool FindMark(ReadOnlySpan<byte> data, long from)
+    {
+        var zeros = 0;
+        for (var i = from >> 3; i < data.Length; i++)
+        {
+            int eight = data[(int)i];
+            if (i == from >> 3) eight |= 0xFF00 >> (int)(from & 7) & 255;
+            var first = BitOperations.LeadingZeroCount((uint)eight) - 24;
+            if (eight != 0 && zeros + first >= Zeros)
+            {
+                _at = i * 8 + first - Zeros;
+                return true;
+            }
+            zeros = eight == 0 ? zeros + 8 : BitOperations.TrailingZeroCount(eight);
+        }
+        _at = data.Length * 8L;
+        return false;
     }
 
     [MethodImpl(Lanes.Hot)]
@@ -144,7 +192,7 @@ internal sealed class Fax : TiffPacking
                     }
                     break;
                 case Other:
-                    Uncompressed = length > 0;
+                    Uncompressed = length > 0 && (bits >> 3 & 7) == 7; // the other seven numbers here have no meaning yet
                     return -1;
                 default:
                     var place = above[next] + mode;
@@ -186,8 +234,8 @@ internal sealed class Fax : TiffPacking
     /// <summary>Passes over the mark between two rows: at least eleven zeros and a one. No code begins with as many.</summary>
     private bool SkipMark(ReadOnlySpan<byte> data)
     {
-        if (Peek(data) >> Longest - 11 != 0) return false;
-        for (_at += 11; _at < data.Length * 8L; _at++)
+        if (Peek(data) >> Longest - Zeros != 0) return false;
+        for (_at += Zeros; _at < data.Length * 8L; _at++)
         {
             if ((_at & 7) == 0 && data[(int)(_at >> 3)] == 0) _at += 7;
             else if ((data[(int)(_at >> 3)] << (int)(_at & 7) & 128) != 0)

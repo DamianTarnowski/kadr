@@ -60,7 +60,9 @@ public static class Photo
         ArgumentOutOfRangeException.ThrowIfNegative(pageIndex);
         limits = Checked(limits);
         cancellationToken.ThrowIfCancellationRequested();
-        return Check(data, pageIndex, limits, out var header) is null ? Documents.Paper.Find(data, header, pageIndex, limits, cancellationToken) : null;
+        Codecs.TiffPages? pages = null;
+        var read = 0L;
+        return Check(data, pageIndex, limits, ref pages, ref read, out var header, out var table) is null ? Documents.Paper.Find(data, header, table, limits, cancellationToken) : null;
     }
 
     /// <summary>
@@ -92,14 +94,16 @@ public static class Photo
     {
         ct.ThrowIfCancellationRequested();
         var results = new PhotoResult[requests.Length];
-        // Every page is a picture of its own, with a size and limits of its own.
-        foreach (var page in requests.Select(request => request.PageIndex).Distinct())
+        Codecs.TiffPages? pages = null;
+        var read = 0L;
+        // Every page is a picture of its own, with a size and limits of its own. Only how much is read in all counts for them together.
+        foreach (var page in requests.Index().GroupBy(one => one.Item.PageIndex))
         {
             ct.ThrowIfCancellationRequested();
-            var some = Array.FindAll(requests, request => request.PageIndex == page);
-            var made = Check(data, page, limits, out var header) is { } no ? All(no, some) : Engine.Process(data, header, page, some, limits, ct);
+            PhotoRequest[] some = [.. page.Select(one => one.Item)];
+            var made = Check(data, page.Key, limits, ref pages, ref read, out var header, out var table) is { } no ? All(no, some) : Engine.Process(data, header, table, some, limits, ct);
             From(header, made);
-            for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].PageIndex == page) results[i] = made[next++];
+            foreach (var (one, result) in page.Zip(made)) results[one.Index] = result;
         }
         return results;
     }
@@ -163,9 +167,11 @@ public static class Photo
 
     private static PhotoResult.Rejected NoPage(int page, int pages) => new(PhotoRejection.NoSuchPage, $"There is no page with the index {page}. There {(pages == 1 ? "is one" : $"are {pages}")}, counted from 0.");
 
-    private static PhotoResult.Rejected? Check(ReadOnlySpan<byte> data, int page, PhotoLimits limits, out PhotoHeader header)
+    /// <summary>Why the file is turned away, or null. For all pages of a TIFF it is called with the same <paramref name="pages"/>, which are looked for the first time, and with the
+    /// pixels of those <paramref name="read"/> so far. The table is that of the page.</summary>
+    private static PhotoResult.Rejected? Check(ReadOnlySpan<byte> data, int page, PhotoLimits limits, ref Codecs.TiffPages? pages, ref long read, out PhotoHeader header, out int table)
     {
-        header = default;
+        (header, table) = (default, 0);
         if (data.IsEmpty) return new(PhotoRejection.Empty, "The file is empty.");
         if (data.Length > limits.MaxBytes) return TooManyBytes(limits);
         if (PhotoHeader.DetectFormat(data) is not { } format)
@@ -174,23 +180,27 @@ public static class Photo
             return new(PhotoRejection.FormatNotAllowed, format == PhotoFormat.Tiff
                 ? $"TIFF files are not accepted here. {Readable} are the usual ones; an application that wants TIFF as well passes PhotoLimits.Default.Accepting(PhotoFormat.Tiff)."
                 : $"{format} files are not accepted here.");
-        if (!PhotoHeader.TryRead(data, out header))
+        if (!PhotoHeader.TryRead(data, out header, ref pages))
         {
-            string? missing = null;
+            var missing = pages?.Missing;
             if (format == PhotoFormat.Avif) Codecs.Avif.Size(data, out _, out missing);
-            if (format == PhotoFormat.Tiff) Codecs.Tiff.Size(data, 0, out missing);
             return NotSupported(format, missing) ?? new(PhotoRejection.Damaged, $"The {format} header is damaged.");
         }
-        if (page > 0 && format == PhotoFormat.Tiff)
+        if (pages is not null)
         {
-            header = default; // that was the first page
-            Codecs.Tiff.Kind(data, out var pages);
-            if (page >= pages) return NoPage(page, pages);
-            if (Codecs.Tiff.Size(data, page, out _) is not var (width, height)) return new(PhotoRejection.Damaged, $"The page with the index {page} is damaged.");
+            if (page > 0) header = default; // that was the first page
+            if (page >= pages.Tables.Count) return NoPage(page, pages.Tables.Count);
+            table = pages.Tables[page];
+            if (Codecs.Tiff.Size(data, table) is not var (width, height)) return new(PhotoRejection.Damaged, $"The page with the index {page} is damaged.");
             header = new(format, width, height);
+            if (CheckSize(width, height, limits) is { } large) return large;
+            if (read + header.Pixels > limits.MaxTotalPagePixels)
+                return new(PhotoRejection.TooLarge, $"With the page with the index {page}, one call would read {read + header.Pixels} pixels, over the limit of {limits.MaxTotalPagePixels} for all pages together. Ask for it in another call.");
+            read += header.Pixels;
+            return null;
         }
         if (CheckSize(header.Width, header.Height, limits) is { } no) return no;
-        if (page > 0 && format != PhotoFormat.Tiff) return NoPage(page, 1);
+        if (page > 0) return NoPage(page, 1);
         if (format != PhotoFormat.Avif) return null;
         Codecs.Avif.Size(data, out var stored, out _);
         return CheckSize(stored.Width, stored.Height, limits);
@@ -202,7 +212,9 @@ public static class Photo
         // Where a TIFF describes its pages, and which of them is wanted, does not follow from its start.
         if (PhotoHeader.DetectFormat(start) == PhotoFormat.Tiff && limits.Formats.Contains(PhotoFormat.Tiff)) return null;
         if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header.Width, header.Height, limits)?.From(header);
-        return Check(start, 0, limits, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
+        Codecs.TiffPages? pages = null;
+        var read = 0L;
+        return Check(start, 0, limits, ref pages, ref read, out _, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
     }
 
     /// <summary>For an AVIF or TIFF that holds what cannot be read here. That is not the fault of the file.</summary>

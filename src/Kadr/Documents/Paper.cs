@@ -14,7 +14,7 @@ internal static class Paper
     }
 
     /// <summary>Requests without a document go back to the engine together, the others are made one after another, each as if it were the only one. The sheet is looked for once.</summary>
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Pixels? ready = null)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Pixels? ready = null)
     {
         var results = new PhotoResult[requests.Length];
         var left = new Engine.Leftover { Tried = ready is not null, Picture = ready };
@@ -22,10 +22,10 @@ internal static class Paper
         foreach (var request in requests) if (request.Document is null) plain.Add(request);
         if (plain.Count > 0)
         {
-            var made = Engine.Process(data, header, page, plain.ToArray(), limits, ct, left, ready);
+            var made = Engine.Process(data, header, table, plain.ToArray(), limits, ct, left, ready);
             for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].Document is null) results[i] = made[next++];
         }
-        var source = new Source(data, header, page, limits, ct, left);
+        var source = new Source(data, header, table, limits, ct, left);
         var found = new List<(PhotoCrop Crop, Quad? Page, bool Doubt)>();
         var turned = new Dictionary<(PhotoCrop, Quad?), int>();
         for (var i = 0; i < results.Length; i++)
@@ -68,9 +68,9 @@ internal static class Paper
     }
 
     /// <summary>The sheet as an application sees it, or null.</summary>
-    public static PhotoSheet? Find(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, CancellationToken ct)
+    public static PhotoSheet? Find(ReadOnlySpan<byte> data, PhotoHeader header, int table, PhotoLimits limits, CancellationToken ct)
     {
-        var source = new Source(data, header, page, limits, ct, new());
+        var source = new Source(data, header, table, limits, ct, new());
         return source.Find(data, new(0, 0, source.Width, source.Height), out var sheet, out _) && sheet is { } quad ? source.Public(quad) : null;
     }
 
@@ -160,17 +160,17 @@ internal static class Paper
     /// <summary>The file as something parts can be read from, turned upright. Places are counted in pixels from the upper left corner of the upright photo.</summary>
     private sealed class Source
     {
-        private readonly int _page, _orientation;
+        private readonly int _table, _orientation;
         private readonly Colour? _colour;
         private readonly PhotoLimits _limits;
         private readonly CancellationToken _ct;
         private readonly Engine.Leftover _left;
         private Pixels? _whole; // of a format that is read only at once
 
-        public Source(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, CancellationToken ct, Engine.Leftover left)
+        public Source(ReadOnlySpan<byte> data, PhotoHeader header, int table, PhotoLimits limits, CancellationToken ct, Engine.Leftover left)
         {
-            (Header, _page, _limits, _ct, _left) = (header, page, limits, ct, left);
-            (_orientation, _colour) = (new Exif(data, header.Format, page).Orientation, Colour.Of(data, header.Format, page));
+            (Header, _table, _limits, _ct, _left) = (header, table, limits, ct, left);
+            (_orientation, _colour) = (new Exif(data, header.Format, table).Orientation, Colour.Of(data, header.Format, table));
             (Width, Height) = _orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
         }
 
@@ -265,7 +265,7 @@ internal static class Paper
                 if (!_left.Tried)
                 {
                     var colour = _colour;
-                    (_left.Tried, _left.Picture, _left.Missing) = (true, Engine.Decode(data, Header, _page, _limits, ref colour, out var missing, _ct), missing);
+                    (_left.Tried, _left.Picture, _left.Missing) = (true, Engine.Decode(data, Header, _table, _limits, ref colour, out var missing, _ct), missing);
                     _left.Colour = colour;
                 }
                 if (_left.Picture is not { } whole || whole.Width != Header.Width || whole.Height != Header.Height) return null;

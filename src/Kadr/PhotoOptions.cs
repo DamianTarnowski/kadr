@@ -12,6 +12,7 @@ public sealed record PhotoLimits
 
     /// <summary>
     /// The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, every format but TIFF, and animations of up to 1000 frames with 250 million pixels in all of them.
+    /// Where TIFF is let in, a call reads pages with up to 1000 million pixels in all.
     /// </summary>
     public static PhotoLimits Default { get; } = new();
 
@@ -38,6 +39,14 @@ public sealed record PhotoLimits
     public long MaxAnimationPixels { get; init; } = 250_000_000;
 
     /// <summary>
+    /// Most pixels in all pages of a TIFF that one call reads, each page counted once however many results are made of it. A file of a few kilobytes can have thousands of
+    /// pages as large as <see cref="MaxPixels"/> lets each of them be. Pages are read in the order in which they are first asked for. One that no longer fits is
+    /// <see cref="PhotoRejection.TooLarge"/>, the others are not affected, and it can be asked for in another call. The default is enough for 115 pages of A4 at 300 dpi,
+    /// or 28 at 600.
+    /// </summary>
+    public long MaxTotalPagePixels { get; init; } = 1_000_000_000;
+
+    /// <summary>
     /// Accepted formats: by default those that browsers show. TIFF is read as well, but only where an application asks for it, because few of them expect scans
     /// and faxes: <c>PhotoLimits.Default.Accepting(PhotoFormat.Tiff)</c>.
     /// </summary>
@@ -60,6 +69,7 @@ public sealed record PhotoLimits
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPixels, Array.MaxLength / 4, nameof(MaxPixels)); // one array holds the whole picture
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxFrames);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxAnimationPixels);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxTotalPagePixels);
         ArgumentNullException.ThrowIfNull(Formats);
     }
 }

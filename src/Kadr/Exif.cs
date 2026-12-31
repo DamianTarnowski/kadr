@@ -11,8 +11,8 @@ internal readonly ref struct Exif
     private readonly bool _little;
     private readonly int _turned, _main;
 
-    /// <summary>A TIFF is made of the same tables as EXIF, with the first of them for every <paramref name="page"/>.</summary>
-    public Exif(ReadOnlySpan<byte> file, PhotoFormat format, int page = 0)
+    /// <summary>A TIFF is made of the same tables as EXIF, and the first <paramref name="table"/> is that of the page.</summary>
+    public Exif(ReadOnlySpan<byte> file, PhotoFormat format, int table = 0)
     {
         var block = format switch
         {
@@ -23,7 +23,7 @@ internal readonly ref struct Exif
             PhotoFormat.Tiff => file,
             _ => default,
         };
-        if (format == PhotoFormat.Tiff) _main = Codecs.Tiff.Table(file, page);
+        if (format == PhotoFormat.Tiff) _main = table;
         if (format == PhotoFormat.Avif) _turned = Codecs.Avif.Orientation(file);
         if (block.StartsWith("Exif\0\0"u8)) block = block[6..];
         _little = block.StartsWith("II*\0"u8);

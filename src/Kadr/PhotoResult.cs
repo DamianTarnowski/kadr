@@ -21,7 +21,10 @@ public enum PhotoRejection
     /// <summary>A format that Kadr reads but <see cref="PhotoLimits.Formats"/> leaves out, by default TIFF.</summary>
     FormatNotAllowed,
 
-    /// <summary>Too many pixels, too long a side or, when <see cref="PhotoRequest.KeepAnimation"/> is asked for, too many frames.</summary>
+    /// <summary>
+    /// Too many pixels, too long a side or, when <see cref="PhotoRequest.KeepAnimation"/> is asked for, too many frames. Also a page of a TIFF for which
+    /// <see cref="PhotoLimits.MaxTotalPagePixels"/> leaves no room after those read before it in the same call.
+    /// </summary>
     TooLarge,
 
     /// <summary>The right signature, but the contents cannot be read in full.</summary>

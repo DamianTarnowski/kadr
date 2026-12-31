@@ -353,11 +353,11 @@ public sealed class DecoderTests
                 PhotoFormat.WebP => WebP.Decode(part, 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),
                 PhotoFormat.Avif => Avif.Decode(part, 400_000, out _, default, Colour.Of(part, format) as HighRange),
-                PhotoFormat.Tiff => Tiff.Decode(part, random.Next(random.Next(4) + 1), random.Next(4) == 0, 400_000, out _),
+                PhotoFormat.Tiff => Tiff.Decode(part, TiffPages.Of(part).Tables.ElementAtOrDefault(random.Next(random.Next(4) + 1)), random.Next(4) == 0, 400_000, out _),
                 _ => Bmp.Decode(part, 400_000),
             };
             if (picture is not null) read++;
-            Colour.Of(part, format)?.Apply(new(1, 1, new byte[4]));
+            Colour.Of(part, format, format == PhotoFormat.Tiff ? TiffPages.Of(part).First : 0)?.Apply(new(1, 1, new byte[4]));
             if (format is PhotoFormat.Avif or PhotoFormat.Tiff) Photo.Inspect(part);
 
             // Half of the damage goes where the file describes itself: at its beginning, and in our TIFF files at the end.

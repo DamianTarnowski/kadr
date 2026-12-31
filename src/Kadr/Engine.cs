@@ -41,7 +41,7 @@ internal static class Engine
     /// The colours of an HDR photo with more than 8 bits are converted on the way, and there is none left in <paramref name="colour"/>.
     /// Four inks stay what they are when there is a colour profile for them.
     /// </summary>
-    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, ref Colour? colour, out string? missing, CancellationToken ct)
+    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, int table, PhotoLimits limits, ref Colour? colour, out string? missing, CancellationToken ct)
     {
         missing = null;
         var bright = header.Format is PhotoFormat.Png or PhotoFormat.Avif ? colour as HighRange : null;
@@ -53,7 +53,7 @@ internal static class Engine
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
             PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct, bright),
-            PhotoFormat.Tiff => Tiff.Decode(data, page, colour is { Ink: true }, header.Pixels, out missing, ct),
+            PhotoFormat.Tiff => Tiff.Decode(data, table, colour is { Ink: true }, header.Pixels, out missing, ct),
             _ => throw new UnreachableException($"There is no decoder for {header.Format}."),
         };
     }
@@ -62,16 +62,16 @@ internal static class Engine
         Photo.NotSupported(header.Format, missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
 
     /// <summary>
-    /// One result for every request, all of them for the same page. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
+    /// One result for every request, all of them for the same page, which a TIFF has a <paramref name="table"/> for. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
     /// Those are written over.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null)
     {
         if (Motion.Wanted(data, header, requests, out var reel)) return Motion.Process(data, header, reel, requests, limits, ct);
-        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, page, requests, limits, ct, ready);
+        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, table, requests, limits, ct, ready);
         var results = new PhotoResult[requests.Length];
-        var orientation = new Exif(data, header.Format, page).Orientation;
+        var orientation = new Exif(data, header.Format, table).Orientation;
         var orders = new List<Order>(requests.Length);
         for (var i = 0; i < requests.Length; i++)
             if (Plan(i, requests[i], header, orientation, limits, out var order) is { } no) results[i] = no;
@@ -80,7 +80,7 @@ internal static class Engine
 
         // Twice the target keeps the detail that the final resize needs.
         var scale = orders.Max(order => Math.Max(order.Across / order.Part.Width, order.Down / order.Part.Height)) * 2;
-        var colour = Colour.Of(data, header.Format, page);
+        var colour = Colour.Of(data, header.Format, table);
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
         if (orientation == 1 && (colour is null || colour == Colour.Unknown) && orders.Exists(order => order.Request.KeepEncoded && order.Same(header)) && Bare.Of(data, header) is { } bare)
@@ -96,7 +96,7 @@ internal static class Engine
         }
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
         string? missing = null;
-        var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, page, limits, ref colour, out missing, ct);
+        var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, table, limits, ref colour, out missing, ct);
         if (jpeg is null && picture is null)
         {
             if (left is not null) (left.Tried, left.Missing) = (true, missing);
@@ -161,7 +161,7 @@ internal static class Engine
                 var row = new byte[large.Width * 4];
                 for (var y = 0; y < large.Height; y++) if (!read.Next(data, row)) return Damaged();
                 if (!jpeg.Sound(data)) return Damaged();
-                results[only.Index] = jpeg.Spare(data) ? Process(data, header, page, [only.Request with { KeepEncoded = false }], limits, ct)[0] : Result(kept, read.Look, only, header);
+                results[only.Index] = jpeg.Spare(data) ? Process(data, header, table, [only.Request with { KeepEncoded = false }], limits, ct)[0] : Result(kept, read.Look, only, header);
                 return results;
             }
             var rows = Smaller(large, only);

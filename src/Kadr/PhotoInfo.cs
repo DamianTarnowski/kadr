@@ -25,7 +25,7 @@ public sealed record PhotoInfo
     public bool IsTurned { get; init; }
 
     /// <summary>How many pages the file has: scans and faxes kept as TIFF may have several, everything else has one. The size and the rest are those of the first page.
-    /// A small file can have thousands of large ones, and the limits hold for each page alone, so limit how many you ask for.</summary>
+    /// A small file can have thousands of large ones. One call reads only as many as <see cref="PhotoLimits.MaxTotalPagePixels"/> lets it, but limit how many you ask for in all.</summary>
     public int Pages { get; init; } = 1;
 
     /// <summary>Whether there is more than one frame. Kadr uses only the first, unless <see cref="PhotoRequest.KeepAnimation"/> is set.</summary>
@@ -51,10 +51,11 @@ public sealed record PhotoInfo
 
     internal static PhotoInfo? Of(ReadOnlySpan<byte> file)
     {
-        if (!PhotoHeader.TryRead(file, out var header)) return null;
-        var exif = new Exif(file, header.Format);
+        TiffPages? pages = null;
+        if (!PhotoHeader.TryRead(file, out var header, ref pages)) return null;
+        var table = pages?.First ?? 0;
+        var exif = new Exif(file, header.Format, table);
         var turned = exif.Orientation >= 5;
-        var pages = 1;
         var reel = Reel.Of(file, header);
         var (frames, time, clear) = header.Format switch
         {
@@ -63,13 +64,13 @@ public sealed record PhotoInfo
             PhotoFormat.Gif => (reel.Frames, reel.Milliseconds, reel.Clear),
             PhotoFormat.Bmp => (1, 0, Bmp.Alpha(file) != 0),
             PhotoFormat.Avif when Avif.Kind(file) is var kind => (kind.Animated ? null : 1, 0, kind.Clear),
-            PhotoFormat.Tiff => (1, 0, Tiff.Kind(file, out pages)),
+            PhotoFormat.Tiff => (1, 0, Tiff.Clear(file, table)),
             _ => ((int?)1, 0L, false),
         };
         if (frames == 0) frames = 1; // a WebP without an animation, or something damaged
         return new()
         {
-            Format = header.Format, Width = turned ? header.Height : header.Width, Height = turned ? header.Width : header.Height, Pages = pages, IsTurned = exif.Orientation != 1,
+            Format = header.Format, Width = turned ? header.Height : header.Width, Height = turned ? header.Width : header.Height, Pages = pages?.Tables.Count ?? 1, IsTurned = exif.Orientation != 1,
             IsAnimated = frames != 1, Frames = frames, Duration = frames > 1 ? TimeSpan.FromMilliseconds(time) : null, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
         };
     }
