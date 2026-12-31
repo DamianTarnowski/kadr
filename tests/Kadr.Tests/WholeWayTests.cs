@@ -109,7 +109,7 @@ public sealed class WholeWayTests
         Assert.Equal(expected, Convert.ToHexString(all.GetHashAndReset())[..16]);
     }
 
-    [Theory, InlineData(PhotoOutput.WebPLossless, "?"), InlineData(PhotoOutput.WebP, "?")]
+    [Theory, InlineData(PhotoOutput.WebPLossless, "6DBDB2B533EC353E"), InlineData(PhotoOutput.WebP, "665DB7260362B328")]
     public void Animations_are_the_same_everywhere(PhotoOutput output, string expected)
     {
         using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

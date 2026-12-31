@@ -44,7 +44,10 @@ new PhotoRequest { Width = 1600, Overlay = logo }
 // A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
 new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
 
-// What the file says, without decoding it: format, size as people see it, transparency, when and where the photo was taken.
+// An animated GIF as a small animated WebP. Without KeepAnimation the result is its first frame.
+new PhotoRequest { Width = 480, KeepAnimation = true }
+
+// What the file says, without decoding it: format, size as people see it, transparency, frames, when and where the photo was taken.
 PhotoInfo? info = Photo.Inspect(bytes);
 ```
 
@@ -56,7 +59,7 @@ PhotoInfo? info = Photo.Inspect(bytes);
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
-An animated GIF or WebP gives its first frame, an animated PNG or AVIF the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
+An animated GIF or WebP gives its first frame, or with `KeepAnimation` an animated WebP: smaller, cropped, padded or with a logo, as a photo would be. `PhotoLimits` has limits for the number of frames and for the pixels in all of them. An animated PNG or AVIF gives the still picture it carries for programs that do not animate. Drawing, text, filters and TIFF are out of scope.
 
 ## Measured
 
@@ -83,9 +86,9 @@ All of it is in this repository, written from the specifications.
 |---|---|---|
 | JPEG (baseline and progressive, grey, colour and CMYK) | yes | baseline, in colour |
 | PNG | yes | yes |
-| WebP, lossy and lossless | yes | yes |
+| WebP, lossy and lossless, animated as well | yes | yes |
 | AVIF, in 8, 10 and 12 bits, also as a grid | yes | – |
-| GIF, BMP | yes | – |
+| GIF, animated as well, and BMP | yes | – |
 | Colour profiles: ICC with curves or with tables (print), `cICP`, `gAMA` | yes | everything is saved as sRGB |
 
 **HEIC**, in which iPhones keep photos, is recognised and refused as `NotSupported`, because its codec is covered by patents that are licensed for a fee. Web applications rarely meet it: when an upload field accepts only `image/jpeg,image/png,image/webp`, an iPhone or iPad turns the photo into a JPEG by itself.

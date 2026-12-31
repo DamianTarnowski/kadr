@@ -106,19 +106,16 @@ public sealed class MotionTests
     [InlineData(PhotoFit.Inside, 100, true), InlineData(PhotoFit.Inside, 60, true)]
     public void A_still_background_does_not_tremble(PhotoFit fit, int side, bool blinking)
     {
-        // A square goes along the bottom of a rough picture. Somewhere else a hole may open and close, which makes some of the frames transparent and others not.
+        // A square goes along the bottom of a rough picture. Somewhere else a hole may open and close, which makes some of the frames transparent and others not. A lossy file
+        // has to write everything between the two again then, because nothing laid over a pixel makes it transparent, so that is promised only for a lossless one.
         var file = Scene(100, 100, 12, blinking);
         foreach (var quality in new[] { 30, 80 })
         {
-            var done = Done(file, new() { KeepAnimation = true, Width = side, Height = side, Quality = quality, Fit = fit });
+            var done = Done(file, new() { KeepAnimation = true, Width = side, Height = side, Quality = quality, Fit = fit, Output = blinking ? PhotoOutput.WebPLossless : PhotoOutput.WebP });
             Assert.Equal((12, side), (done.Frames, done.Width));
             var frames = BySkia(done.Bytes).Frames;
-            var rows = side * 6 / 10; // the square stays below these
-            foreach (var (rgba, _) in frames.Skip(1))
-            {
-                if (blinking) for (var i = 0; i < side * rows; i++) if (i % side >= side / 4) Assert.True(rgba.AsSpan(i * 4, 4).SequenceEqual(frames[0].Rgba.AsSpan(i * 4, 4)));
-                if (!blinking) Assert.True(rgba.AsSpan(0, side * rows * 4).SequenceEqual(frames[0].Rgba.AsSpan(0, side * rows * 4)));
-            }
+            for (var i = 0; i < side * (side * 6 / 10); i++) // the square stays below, and the hole on the left
+                if (!blinking || i % side >= side / 4) Assert.All(frames, frame => Assert.True(frame.Rgba.AsSpan(i * 4, 4).SequenceEqual(frames[0].Rgba.AsSpan(i * 4, 4))));
         }
     }
 
