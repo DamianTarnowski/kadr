@@ -293,6 +293,41 @@ Ours are brighter than the graded ones. `hable` is closer to them because it dar
 | 10.5 Mpx, 1.2 MB, full of detail | 399 / 492 / 491 | 442 / 510 / 537 |
 | 12 Mpx, 0.25 MB, blurred | 236 / 332 / 350 | 312 / 403 / 409 |
 
+## TIFF
+
+For scans and faxes. Browsers do not show TIFF and few applications expect it, so it is read only where `PhotoLimits.Formats` has it. Written from TIFF 6.0 with its supplements, and from ITU-T T.4 and T.6. It adds 28 KB to the library.
+
+**What is read.** Both orders of bytes; strips and tiles; 1, 2, 4, 8 and 16 bits, of 16 the upper eight; grey from either end, palette, RGB, CMYK, opacity, all of them also in separate planes; differences between neighbours; bits in either order; the turn, and an ICC profile. Packed as nothing, PackBits, LZW, Deflate, fax of group 3 in one and two dimensions and of group 4, and JPEG. A file may have 10,000 pages; small copies and masks among them are not counted.
+
+**Agreement** with libtiff 4.7.1, through Pillow 12.1:
+
+| | Pages | Different |
+|---|---|---|
+| Written by libtiff, read by both: fax, LZW, Deflate, PackBits, JPEG, 1×1 to 2480×3508 | 970 | none |
+| Written by the tests, read by both | 1984 | see below |
+| The sample files of libtiff that both can read | 30 | see below |
+
+Of the 1984 pages 1650 are the same, and so is every fax. 216 with colours multiplied by their opacity are one level apart, because Pillow cuts where we round. The other 118 Pillow reads wrongly: 16-bit planes that are not packed, 16-bit grey where zero is white, which it does not turn round, and grey with opacity in planes, whose opacity it leaves out. Two of the sample files differ for the first of these reasons; we read them as we read their twins without planes. Another one is a level apart, again by rounding.
+
+**Time** for a page of A4 at 300 dpi, 2480×3508, in milliseconds on one thread of a busy i7-12700H, best of several; ImageSharp is 3.1.12.
+
+| | File | Kadr | ImageSharp | Kadr, to a WebP of 1000 px |
+|---|---|---|---|---|
+| Black and white, fax group 4 | 55 KB | 12 | 36 | 126 |
+| Black and white, fax group 3 | 208 KB | 12 | 52 | 123 |
+| Black and white, LZW | 145 KB | 12 | 20 | 124 |
+| Grey, LZW | 6.7 MB | 78 | 127 | 146 |
+| RGB, not packed | 24.9 MB | 5 | 21 | 65 |
+| RGB, LZW with differences | 11.0 MB | 183 | 262 | 252 |
+| RGB, Deflate with differences | 9.5 MB | 91 | 83 | 150 |
+| RGB, JPEG | 1.2 MB | 54 | 69 | 132 |
+
+**Memory:** a blank fax of 8000×8000 pixels to 480 px took 295 MB as the highest of the whole process. The page is there whole, with four bytes a pixel; strips and tiles are unpacked row by row.
+
+**Broken files:** 2.8 million damaged TIFF files through the decoder on .NET 11, a ninth of them still readable, gave no exception, nor did 105,000 damaged files of every format on the whole way. A file of 1 MB with 97,500 tiles took under a second.
+
+**Not there, and refused as `NotSupported`:** BigTIFF, JPEG in the old way (6), LZW in the old order of bits, YCbCr without JPEG, Lab, 10, 12, 24 and 32 bits, numbers with a sign or a point, inks other than CMYK, more than eight channels, tiles far larger than the page, and the raw photos of cameras. A fax with a damaged row is refused as a whole, where other programs repeat the row before. Faxes with fewer rows than columns to the inch come out as they are stored, too flat. The opacity of a CMYK page is ignored, and the page is opaque.
+
 ## Lossy WebP files we write
 
 24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds on the old Xeon / on the M2.
