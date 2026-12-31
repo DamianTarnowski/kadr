@@ -94,6 +94,14 @@ public abstract class PhotoResult
             _ => "image/webp",
         };
 
+        /// <summary>What to end the name of the file with: .webp, .jpg or .png.</summary>
+        public string FileExtension => Output switch
+        {
+            PhotoOutput.Jpeg => ".jpg",
+            PhotoOutput.Png => ".png",
+            _ => ".webp",
+        };
+
         /// <summary>Format and size, for the log.</summary>
         public override string ToString() => $"{Output} {Width}×{Height}, {(Frames > 1 ? $"{Frames} frames, " : "")}{Bytes.Length} bytes";
     }

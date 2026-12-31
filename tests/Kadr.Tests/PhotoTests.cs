@@ -24,6 +24,7 @@ public sealed class PhotoTests
             var done = Done(Photo.Process(file, new() { Output = output }, All));
             Assert.Equal((header.Width, header.Height), (done.Width, done.Height));
             using var codec = SKCodec.Create(new MemoryStream(done.Bytes));
+            Assert.Equal(codec.EncodedFormat.ToString().ToLowerInvariant().Replace("jpeg", "jpg"), done.FileExtension[1..]);
             Assert.Equal((done.ContentType, done.Width, done.Height), ("image/" + codec.EncodedFormat.ToString().ToLowerInvariant(), codec.Info.Width, codec.Info.Height));
         }
     }
@@ -71,7 +72,7 @@ public sealed class PhotoTests
         PhotoResult.Done As(byte[] file, PhotoRequest wanted) => Done(Photo.Process(file, wanted, cancellationToken: TestContext.Current.CancellationToken));
 
         var exact = As(drawn, request);
-        Assert.Equal((PhotoOutput.WebPLossless, null, "image/webp"), (exact.Output, exact.Quality, exact.ContentType));
+        Assert.Equal((PhotoOutput.WebPLossless, null, "image/webp", ".webp"), (exact.Output, exact.Quality, exact.ContentType, exact.FileExtension));
         Assert.Equal(As(drawn, request with { Output = PhotoOutput.WebPLossless }).Bytes, exact.Bytes);
         var lossy = As(taken, request);
         Assert.Equal((PhotoOutput.WebP, 80), (lossy.Output, lossy.Quality));
