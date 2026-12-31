@@ -85,7 +85,7 @@ public sealed class FingerprintTests
             var pixels = new byte[width * height * 4];
             if (rough) new Random(3126).NextBytes(pixels);
             else for (var i = 0; i < pixels.Length; i++) pixels[i] = (byte)(i % 4 == 3 || i / 4 / width % 2 == 0 ? 255 : 0);
-            Span<long> sums = stackalloc long[4];
+            var sums = new long[4];
             for (var i = 0; i < pixels.Length; i++) sums[i % 4] += i % 4 == 3 ? pixels[i] : pixels[i] * pixels[i | 3];
             byte Channel(long sum, long seen) => (byte)((sum + seen / 2) / seen);
             Assert.Equal(new(Channel(sums[0], sums[3]), Channel(sums[1], sums[3]), Channel(sums[2], sums[3])), Look.At(new(width, height, pixels)).Colour);

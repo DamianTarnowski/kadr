@@ -157,7 +157,7 @@ public sealed class KeepTests
     public void Colours_of_16_bits_are_kept_where_nothing_is_transparent(string png) =>
         Assert.Equal(Convert.FromBase64String(png), Done(Photo.Process(Convert.FromBase64String(png), new() { Output = PhotoOutput.Png, KeepEncoded = true })).Bytes);
 
-    private static byte[] Stripes() => Png.Encode(new(32, 32, [.. Enumerable.Range(0, 32 * 32).SelectMany(i => new[] { (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)255 })]));
+    private static byte[] Stripes() => Codecs.Png.Encode(new(32, 32, [.. Enumerable.Range(0, 32 * 32).SelectMany(i => new[] { (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)(i % 2 * 255), (byte)255 })]));
 
     private static (byte[] File, PhotoOutput Output) Clean(string kind)
     {
