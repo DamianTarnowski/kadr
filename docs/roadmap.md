@@ -118,7 +118,7 @@ Colours of a print profile are shown as measured, as browsers do. Black ink on p
 
 ## Speed
 
-Milliseconds on one thread, best of at least twelve runs, so after .NET has compiled the code for good. The Xeon had much other work, so there it is processor time (`--cpu` in `bench/Kadr.Bench`). ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
+Milliseconds on one thread, best of at least twelve runs, so after .NET has compiled the code for good. The Xeon had much other work, so there it is processor time (`--cpu` in `bench/Kadr.Bench`). The i7 was not idle either. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
 
 | Kadr / ImageSharp / Skia | i7-12700H, Windows | Xeon E5-2660 v2 (2013, no AVX2), Linux | Apple M2, macOS |
 |---|---|---|---|
