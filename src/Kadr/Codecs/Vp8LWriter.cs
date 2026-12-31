@@ -215,15 +215,16 @@ internal static class Vp8LWriter
         for (var i = 0; i < copies.Length; i++) plain += copies[i] * Math.Min(CopyBits, (i + 1) * usual);
         var predicted = Size(rests);
         // Every part the cheaper way, chosen as the blocks will be, against all of them the same way.
-        var each = (float)(Size(colour ? less : whole) / Math.Max(news, 1));
+        var each = (float)(Size(less) / Math.Max(news, 1));
         var (kept, foretold, mixed) = (0f, 0f, 0f);
         foreach (var part in parts)
         {
             var (asIs, left) = (part.News * each + part.Kept, part.Foretold * Bias);
             (kept, foretold, mixed) = (kept + asIs, foretold + left, mixed + (asIs <= left + Always ? asIs : left));
         }
-        // Repeats escape a look at a few rows, so letters may seem to be better predicted. But then there is much between them that is like its neighbours.
-        if (mixed < kept * 0.88f && (mixed < foretold * 0.98f || !small && fresh * 2L < looked)) return (false, false, each);
+        // Up to 256 colours are better numbered. And repeats escape a look at a few rows, so letters may seem to be better predicted, but then there is much
+        // between them that is like its neighbours.
+        if (colours > 256 && mixed < kept * 0.88f && (mixed < foretold * 0.98f || !small && fresh * 2L < looked)) return (false, false, each);
         // Where most pixels are like their neighbours, what the others take tells less. Where nearly all are, it tells little, but then trying both ways is quick.
         if (fresh * 4L > looked) return (predicted > plain * (small ? 0.8 : 0.97), small || predicted < plain * 1.3, 0);
         return (small || predicted > plain * (fresh * 20L > looked ? 0.8 : 0.4), small || predicted < plain, 0);

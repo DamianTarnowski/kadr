@@ -50,7 +50,6 @@ Not only screens. Pictures made for the test, of 1 to 2 megapixels unless said o
 | Code editor, dark | 45.5 / 44.7 / 58.1 | 273 / 46 / 125 |
 | Web page | 37.2 / 35.0 / 36.3 | 296 / 80 / 109 |
 | Screen of 3840×2400 | 67.7 / 68.0 / 68.4 | 1533 / 237 / 468 |
-| Screen with a photo in it | 293.7 / 293.6 / 285.6 | 136 / 60 / 362 |
 | Drawing, 12 colours | 17.0 / 17.6 / 18.1 | 131 / 47 / 60 |
 | Drawing, 200 colours | 61.1 / 60.9 / 60.7 | 185 / 71 / 75 |
 | Drawing with slopes | 65.0 / 47.5 / 45.9 | 156 / 72 / 290 |
@@ -61,7 +60,21 @@ Not only screens. Pictures made for the test, of 1 to 2 megapixels unless said o
 
 How it became faster: a look at some of the rows tells whether prediction is worth trying, so mostly one way is tried instead of two or three; the inside of a long repeat is passed over, both when repeats are looked for and when the cheapest way is chosen; and in noise the search gives up sooner. A drawing with few colours pays for it with up to 4%.
 
-What could still be better: ImageSharp is faster on pictures that are nothing but short runs of colour, and its files are about 3% smaller where a photo or slopes take a part of a screen. The slowest setting of libwebp saves another 1 to 2%.
+Pages with photos in them. Letters and drawn areas repeat, and prediction spoils that; a photo needs prediction. One way for the whole picture is therefore wrong for a part of it. Now each block of 16×16 pixels goes its own way: where its pixels are cheaper as they are, it is "predicted" to be black, which leaves them unchanged, and they can be copied from other such blocks. In a page of 1600×900 with one small photo, the photo alone took 52 KB and the page without it 23, but both together 105 when nothing was predicted and 108 when all was. Now they take 78.
+
+Eleven drawn pages of 1 to 2 megapixels with one to six Kodak photos each: an article, cards with soft shadows, tables, a chat, a photo viewer, and a page with transparency. The rules were chosen on eleven other pages with other photos. Total KB / processor time on the old Xeon, every library warmed up with 60 files first, every file of ours checked to be exact:
+
+| | Eleven pages | Screenshot of 1920×1080 with a photo |
+|---|---|---|
+| Kadr | 4,243 / 2,080 ms | 206 / 451 ms |
+| Kadr, 0.1.0-preview.6 | 4,512 / 3,519 ms | 278 / 1,033 ms |
+| ImageSharp | 4,277 / 14,383 ms | 256 / 1,708 ms |
+| Skia, effort 100 | 5,069 / 1,335 ms | 331 / 144 ms |
+| libwebp, method 4, quality 75 | 4,276 | 256 |
+
+A look at some of the rows tells whether the parts of a picture differ enough for this. Photos alone, screens alone and pictures of up to 256 colours are written as before.
+
+What could still be better: ImageSharp is faster on pictures that are nothing but short runs of colour, and its files are up to 9% smaller for photos with soft transparency. The slowest setting of libwebp saves another 1 to 2%.
 
 ## JPEG files we write
 
