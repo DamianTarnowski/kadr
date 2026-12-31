@@ -67,6 +67,29 @@ internal sealed class Converted : Rows
     public override void Skip(int rows) => _source.Skip(rows);
 }
 
+/// <summary>The same picture with something laid over it.</summary>
+internal sealed class Covered : Rows
+{
+    private readonly Rows _source;
+    private readonly PhotoOverlay.Fitted _overlay;
+    private int _y;
+
+    public Covered(Rows source, PhotoOverlay overlay, CancellationToken ct) => (_source, _overlay, Width, Height) = (source, overlay.For(source.Width, source.Height, ct), source.Width, source.Height);
+
+    public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
+    {
+        if (!_source.Next(file, row)) return false;
+        _overlay.Cover(row, _y++);
+        return true;
+    }
+
+    public override void Skip(int rows)
+    {
+        _source.Skip(rows);
+        _y += rows;
+    }
+}
+
 /// <summary>The same picture at half the size: every pixel is the mean of four. A row or a column without another is taken twice.</summary>
 internal sealed class Halved : Rows
 {

@@ -179,6 +179,9 @@ public sealed record PhotoRequest
     /// </summary>
     public PhotoDocument? Document { get; init; }
 
+    /// <summary>A picture to lay over the result, such as a logo; null for none.</summary>
+    public PhotoOverlay? Overlay { get; init; }
+
     /// <summary>Output format.</summary>
     public PhotoOutput Output { get; init; } = PhotoOutput.WebP;
 
@@ -215,5 +218,6 @@ public sealed record PhotoRequest
         if (Focus is { } focus && !(focus is { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))
             throw new ArgumentOutOfRangeException(nameof(Focus), focus, "The place must lie between 0, 0 and 1, 1.");
         Document?.Validate();
+        Overlay?.Validate();
     }
 }

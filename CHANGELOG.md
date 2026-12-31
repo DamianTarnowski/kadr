@@ -8,6 +8,7 @@ Photographed documents, a crop that finds the subject, and a look at a file with
 - `PhotoDocument.Page` takes the corners from the application, `Photo.FindPage` gives them to it, and `PhotoResult.Done.Page` tells what was straightened.
 - `PhotoFit.Smart`: as `Cover`, but the part is kept in which the subject of the photo is, found by a small neural network inside the library. On 2,500 photos with things marked by people it keeps 80% of them, where the middle keeps 76%, and 70% of the faces whole, where the middle keeps 57%. It adds 15 KB to the library.
 - `PhotoOutput.Auto`: lossless WebP for screenshots, drawings and text, lossy WebP for photos.
+- `PhotoOverlay`: a logo or another picture laid over the result, sized by its shorter side, in any place and as strong as you like. JPEG photos still go through row by row.
 - `Photo.Inspect`: format, size after EXIF orientation, whether there is transparency or animation, when and where the photo was taken, without decoding it.
 - HEIC, AVIF, JPEG XL and TIFF files are refused by name with the new `PhotoRejection.NotSupported`, so that a program can tell its users what to do. They were `UnknownFormat` before.
 

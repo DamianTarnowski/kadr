@@ -37,6 +37,10 @@ new PhotoRequest { Width = 16, Quality = 50 }
 // A product in a white frame.
 new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
 
+// A logo in the lower right corner. The overlay is decoded once; keep it for all photos.
+var logo = new PhotoOverlay(File.ReadAllBytes("logo.png")) { Size = 0.2, Opacity = 0.7 };
+new PhotoRequest { Width = 1600, Overlay = logo }
+
 // A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
 new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
 

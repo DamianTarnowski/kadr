@@ -97,6 +97,7 @@ internal static class Engine
             if (request is { Fit: not (PhotoFit.Pad or PhotoFit.Smart), MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
             {
                 // These two are saved as the rows come.
+                if (request.Overlay is { } overlay) rows = new Covered(rows, overlay, ct);
                 var file = request.Output == PhotoOutput.Jpeg ? JpegWriter.Encode(rows, data, request.Quality, FullChroma(request.Quality), ct) : WebP.EncodeLossy(rows, data, request.Quality, ct);
                 if (!jpeg.Sound(data)) return Damaged();
                 results[only.Index] = Result(file, request.Quality, only, header);
@@ -169,6 +170,7 @@ internal static class Engine
         if (request.Background is { } background) Flatten(picture, background);
         else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
         else Erase(picture);
+        request.Overlay?.For(picture.Width, picture.Height, ct).Cover(picture);
         ct.ThrowIfCancellationRequested();
         if (request.Output == PhotoOutput.Auto)
         {
