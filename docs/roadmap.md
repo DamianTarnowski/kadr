@@ -201,6 +201,29 @@ About 40% is reading numbers with changing probabilities, one after another. Lea
 
 **Not there, and refused as `NotSupported`:** a picture in several layers, a picture that needs other frames of a video, protected pictures, HEVC in the same container, and colours stored as ICtCp or in other ways that are not used for photos. HDR colours come out flat, as with PNG. A crop to a part of a pixel is rounded.
 
+## AVIF files we write
+
+An experiment: one AV1 picture in 8 bits and 4:2:0, written from the specification in 2,800 lines and 55 KB of the library. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
+
+**Size at the same quality** against our lossy WebP, the average over the whole range of qualities (BD-rate). libaom 1.3 is Pillow's, at speed 6.
+
+| | SSIMULACRA 2 | Butteraugli, 3-norm | PSNR |
+|---|---|---|---|
+| 24 Kodak photos at 480 px | −19% | −15% | −10% |
+| the same, libaom | −13% | −9% | −19% |
+| 8 Kodak photos at 768 px | −23% | −21% | −16% |
+| the same, libaom | −16% | −13% | −22% |
+
+PSNR gains less because high frequencies get larger steps (quantizer matrices) and calm places smaller ones, which the eye prefers.
+
+**Time** for 480 px at the qualities 45 to 75: 180 to 230 ms on one thread, 13 to 15 times that of WebP.
+
+**Agreement.** The decoder here and dav1d see exactly the samples the writer meant, at 82 random sizes from 1×1 to 100×100, with every kind of content in the tests, and with several tiles.
+
+**How.** Squares of 64 pixels are divided down to 4×4, whole, in halves or in quarters. Every block looks at all ways to guess it by a simple transform of the difference, works out the best three with their real prices, and tries other transforms for the winner. Tried and left out: the filter for contours (CDEF), which made Butteraugli and PSNR 2% better, SSIMULACRA 2 1% worse and the time 17% longer.
+
+**Not there:** transparency, 4:4:4, 10 bits, lossless, colour profiles, and work on several threads.
+
 ## Lossy WebP files we write
 
 24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds on the old Xeon / on the M2.

@@ -9,7 +9,7 @@ arithmetic of the IJG reference decoder, so that decoded pixels agree with it.
 
 AVIF
 ----
-The reader of AV1 pictures in src/Kadr/Codecs was written from the AV1 Bitstream
+The reader and the writer of AV1 pictures in src/Kadr/Codecs were written from the AV1 Bitstream
 & Decoding Process Specification (https://aomediacodec.github.io/av1-spec/) and
 the AV1 Image File Format (https://aomediacodec.github.io/av1-avif/). The tables
 in Av1Tables.cs, Av1.bin, Av1Transform.cs and Av1Filters.cs are those of the

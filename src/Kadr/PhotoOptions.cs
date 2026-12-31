@@ -62,7 +62,10 @@ public enum PhotoOutput
     /// </summary>
     Auto,
 
-    /// <summary>AVIF, smaller than WebP at the same look and much slower to write. Without transparency.</summary>
+    /// <summary>
+    /// AVIF: at the same <see cref="PhotoRequest.Quality"/> it looks like the lossy <see cref="WebP"/> and is about a fifth smaller, but takes some fifteen times as
+    /// long to write. For thumbnails that are read often. Transparent places become white, or <see cref="PhotoRequest.Background"/>.
+    /// </summary>
     Avif,
 }
 
