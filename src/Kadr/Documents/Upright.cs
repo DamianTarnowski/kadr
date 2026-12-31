@@ -18,48 +18,40 @@ internal static class Upright
     private const int Around = 16; // how far the light of the paper is measured from each pixel
     private const int Least = 5, Most = 110, Longest = 400; // pixels of a letter, and of a word whose letters have run together
     private const int Clear = 2; // times as much has to speak for one direction as for the other, or both are looked at
-    private const double Enough = 8, Agree = 2.5; // when the network is believed
+    private const double Enough = 12, Agree = 3, Each = 0.5; // when the network is believed
     private const int Tall = 24, Wide = 64; // of a piece as the network sees it
     private const int Pieces = 64; // the network looks at no more in one direction
 
     private static readonly Lazy<Network> Loaded = new(Network.Load);
 
     /// <summary>How many quarter turns clockwise make the text upright; null when it cannot be told.</summary>
-    [MethodImpl(Lanes.Hot)]
-    public static int? Turns(Pixels page, CancellationToken ct)
-    {
-        var small = page;
-        if ((long)page.Width * page.Height > Looked * 5L / 4)
-        {
-            var scale = Math.Sqrt(Looked / ((double)page.Width * page.Height));
-            small = Resizer.Resize(page, new(0, 0, page.Width, page.Height), page.Width, page.Height, Math.Max(1, (int)Math.Round(page.Width * scale)), Math.Max(1, (int)Math.Round(page.Height * scale)), ct);
-        }
-        return Decide(See(small, ct));
-    }
+    public static int? Turns(Pixels page, CancellationToken ct) => Decide(See(page, ct));
 
     /// <summary>What speaks for lines across the page and what for lines down it, and what the network says to pieces of them. When the first is clear only one direction has pieces.</summary>
     internal readonly record struct Seen(long Along, long Down, float[] Across, float[] Aside, byte[] Pieces);
 
     internal static Seen See(Pixels page, CancellationToken ct, bool both = false)
     {
-        if (Math.Min(page.Width, page.Height) < 2 * Around + 1) return new(0, 0, [], [], []);
-        var grey = Grey(page);
+        var scale = Math.Min(1, Math.Sqrt(Looked / ((double)page.Width * page.Height)));
+        var (pageWidth, pageHeight) = ((int)Math.Round(page.Width * scale), (int)Math.Round(page.Height * scale));
+        if (Math.Min(pageWidth, pageHeight) < 2 * Around + 1) return new(0, 0, [], [], []);
+        var grey = Grey(page, pageWidth, pageHeight, ct);
         ct.ThrowIfCancellationRequested();
-        var letters = Letters(grey, page.Width, page.Height);
+        var letters = Letters(grey, pageWidth, pageHeight);
         ct.ThrowIfCancellationRequested();
         // The page as it is, and a quarter turn clockwise from that.
         var aside = new Box[letters.Count];
         for (var i = 0; i < aside.Length; i++)
         {
             var b = letters[i];
-            aside[i] = new(page.Height - b.Bottom, b.Left, page.Height - b.Top, b.Right);
+            aside[i] = new(pageHeight - b.Bottom, b.Left, pageHeight - b.Top, b.Right);
         }
         var asIs = letters.ToArray();
         var (next, nextAside) = (Neighbours(asIs, out var near), Neighbours(aside, out var nearAside));
         long along = 0, down = 0;
         // Both lists were put in order by Neighbours, so each letter is known by its place in the page.
         var other = new Dictionary<(int, int), int>(aside.Length);
-        for (var i = 0; i < aside.Length; i++) other[(aside[i].Top, page.Height - aside[i].Left)] = nearAside[i];
+        for (var i = 0; i < aside.Length; i++) other[(aside[i].Top, pageHeight - aside[i].Left)] = nearAside[i];
         for (var i = 0; i < asIs.Length; i++)
         {
             var b = asIs[i];
@@ -72,8 +64,8 @@ internal static class Upright
         }
         ct.ThrowIfCancellationRequested();
         both |= Math.Max(along, down) < Clear * Math.Min(along, down);
-        var pieces = both || along >= down ? Cut(asIs, next, grey, page.Width, page.Height, false) : [];
-        var piecesAside = both || down > along ? Cut(aside, nextAside, grey, page.Width, page.Height, true) : [];
+        var pieces = both || along >= down ? Cut(asIs, next, grey, pageWidth, pageHeight, false) : [];
+        var piecesAside = both || down > along ? Cut(aside, nextAside, grey, pageWidth, pageHeight, true) : [];
         return new(along, down, Weighed(pieces), Weighed(piecesAside), [.. pieces, .. piecesAside]);
 
         static float[] Weighed(byte[] pieces) => pieces.Length == 0 ? [] : Loaded.Value.Weigh(pieces);
@@ -81,13 +73,14 @@ internal static class Upright
 
     /// <summary>
     /// The direction in which the pieces say more, as long as they agree. What has no way up gives opinions by chance, which add up to about the root of their squares.
+    /// Rows of the same thing over and over agree without meaning much, so each piece must also say something on average.
     /// </summary>
     internal static int? Decide(Seen seen)
     {
         var ((across, chance), (aside, chanceAside)) = (Sum(seen.Across), Sum(seen.Aside));
         var turned = Math.Abs(aside) > Math.Abs(across);
         if (turned) (across, aside, chance) = (aside, across, chanceAside);
-        if (Math.Abs(across) < Enough || Math.Abs(across) < 2 * Math.Abs(aside) || across * across < Agree * Agree * chance) return null;
+        if (Math.Abs(across) < Enough || Math.Abs(across) < 2 * Math.Abs(aside) || Math.Abs(across) < Each * (turned ? seen.Aside : seen.Across).Length || across * across < Agree * Agree * chance) return null;
         return (turned ? 1 : 0) + (across < 0 ? 2 : 0);
 
         static (double, double) Sum(float[] scores)
@@ -105,14 +98,60 @@ internal static class Upright
     /// <summary>Where a letter lies, or a few that run together. The right and the lower end are the first pixels beyond.</summary>
     private readonly record struct Box(int Left, int Top, int Right, int Bottom);
 
+    /// <summary>The page in grey and no larger than it was. Each pixel is the mean of the area it covers.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static byte[] Grey(Pixels page)
+    private static byte[] Grey(Pixels page, int width, int height, CancellationToken ct)
     {
-        var grey = GC.AllocateUninitializedArray<byte>(page.Width * page.Height);
-        var rgba = page.Rgba.AsSpan(0, grey.Length * 4);
-        for (var i = 0; i < grey.Length; i++) grey[i] = (byte)(rgba[i * 4] + 2 * rgba[i * 4 + 1] + rgba[i * 4 + 2] >> 2);
+        const int Bits = 8;
+        var grey = GC.AllocateUninitializedArray<byte>(width * height);
+        // For every column of the page, the one it goes to, and what share of it still does. The rest goes to the next.
+        var (across, down) = (Shares(page.Width, width), Shares(page.Height, height));
+        var (line, above, below) = (new int[width + 1], new int[width + 1], new int[width + 1]);
+        var whole = (double)(1 << 2 * Bits) * page.Width / width * page.Height / height;
+        var scale = (long)Math.Round((1L << 40) / (whole * 4));
+        for (var y = 0; y < page.Height; y++)
+        {
+            if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
+            Array.Clear(line);
+            var row = page.Rgba.AsSpan(y * page.Width * 4, page.Width * 4);
+            for (var x = 0; x < across.Length; x++)
+            {
+                var value = row[x * 4] + 2 * row[x * 4 + 1] + row[x * 4 + 2];
+                var (to, share) = across[x];
+                line[to] += value * share;
+                line[to + 1] += value * ((1 << Bits) - share);
+            }
+            var (into, part) = down[y];
+            Add(above, line, part);
+            Add(below, line, (1 << Bits) - part);
+            if (y + 1 < page.Height && down[y + 1].To == into) continue;
+            for (var x = 0; x < width; x++) grey[into * width + x] = (byte)Math.Min(255, above[x] * scale * (1 << Fewer) >> 40);
+            (above, below) = (below, above);
+            Array.Clear(below);
+        }
         return grey;
+
+        static (int To, int Share)[] Shares(int from, int to)
+        {
+            var shares = new (int, int)[from];
+            for (var i = 0; i < from; i++)
+            {
+                // In parts of 1/256 of a pixel of the page, where it begins and where the next one of the small picture does.
+                var into = (int)((long)i * to / from);
+                var next = (int)((((long)(into + 1) * from << Bits) + to / 2) / to);
+                shares[i] = (into, Math.Clamp(next - (i << Bits), 0, 1 << Bits));
+            }
+            return shares;
+        }
+
+        static void Add(Span<int> to, ReadOnlySpan<int> from, int share)
+        {
+            from = from[..to.Length];
+            for (var x = 0; x < to.Length; x++) to[x] += (from[x] >> Fewer) * share;
+        }
     }
+
+    private const int Fewer = 6; // bits, so that the sums of a large page still fit
 
     /// <summary>What is darker than its surroundings, in pieces that hang together, without specks, long lines and pictures.</summary>
     [MethodImpl(Lanes.Hot)]

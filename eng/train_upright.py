@@ -1,12 +1,13 @@
 """Makes src/Kadr/Documents/Upright.bin, the small network that tells upright text from text that is upside down.
 
     python eng/train_upright.py draw fonts/ text-1.npz --seed 1 --pieces 100000      (several times, with other seeds)
+    python eng/train_upright.py draw fonts/ text-2.npz --seed 2 --pieces 100000 --without 0.5 --latin 0.5
     python eng/train_upright.py draw fonts/ check.npz --seed 99 --rare
     python eng/train_upright.py train upright.pt text-*.npz --check check.npz --seconds 1000
     python eng/train_upright.py export upright.pt src/Kadr/Documents/Upright.bin
 
 Needs torch, numpy and pillow, and fonts with an open licence, for example from https://github.com/google/fonts, in three folders: `print` for ordinary ones, `hand` for those that look
-like handwriting, and `other` for scripts of which the network should have no opinion (Chinese, Arabic and so on). All of the text is drawn here; no photo is used, and no font is part of
+like handwriting, and `other` for further scripts (Chinese, Arabic, Hindi and so on). All of the text is drawn here; no photo is used, and no font is part of
 the result. `train` goes on from the file it writes, so it may be stopped and started again.
 """
 import argparse, io, math, pathlib, random, struct, time, unicodedata
@@ -37,7 +38,7 @@ GREEK = """
 απόδειξη λιανικής πώλησης σύνολο μετρητά ρέστα ευχαριστούμε πολύ ημερομηνία ώρα τιμή ποσότητα φόρος διεύθυνση τηλέφωνο οδός αριθμός πελάτης εταιρεία προϊόν ξεσκεπάζω την ψυχοφθόρα βδελυγμία
 καφές ψωμί γάλα τυρί νερό κρασί σύμβαση υπογραφή όροι πληρωμής τράπεζα λογαριασμός
 """.split()
-OTHER = [(0x4E00, 0x7FFF), (0x3042, 0x3093), (0x30A2, 0x30F3), (0xAC00, 0xD7A0), (0x0627, 0x064A), (0x05D0, 0x05EA), (0x0E01, 0x0E2E), (0x0905, 0x0939)]
+OTHER = [(0x4E00, 0x7FFF), (0x3042, 0x3093), (0x30A2, 0x30F3), (0xAC00, 0xD7A0), (0x0627, 0x064A), (0x05D0, 0x05EA), (0x0E01, 0x0E2E), (0x0905, 0x0939), (0x0995, 0x09A8), (0x0A95, 0x0AA8), (0x10D0, 0x10F0), (0x0561, 0x0586)]
 MIDDLE = str.maketrans("ijі", "ıyı") # small letters without the dot
 
 
@@ -92,7 +93,7 @@ def draw(a):
     pieces, right, done = np.zeros((a.pieces, TALL, WIDE), np.uint8), np.zeros(a.pieces, np.uint8), 0
     while done < a.pieces:
         chance = r.random()
-        kind = "print" if chance < 0.82 else "hand" if chance < 0.86 else "other" if chance < 0.90 else "shapes"
+        kind = "shapes" if r.random() < a.without else "print" if chance < a.latin else "hand" if chance < (1 + a.latin) / 2 else "other"
         aside = kind == "print" and r.random() < 0.05 # lines that were taken for columns
         size = math.exp(r.uniform(math.log(9), math.log(48))) # of the font, in pixels of the photo
         over = 3 if size < 16 else 2 if size < 30 else 1
@@ -123,6 +124,17 @@ def draw(a):
                 for _ in range(int(width * height * over * over / large ** 2 * r.uniform(0.15, 1))):
                     x, y = r.uniform(0, width) * over, r.uniform(0, height) * over
                     pen.rectangle((x, y, x + r.uniform(0.1, 1) * large, y + r.uniform(0.1, 1) * large), fill=255)
+            elif r.random() < 0.5: # lines of bars instead of words
+                tall, y = r.uniform(5, 40) * over, 0
+                again = [r.uniform(0.2, 2) for _ in range(r.randint(1, 5))] if r.random() < 0.5 else None # the same few over and over
+                while y < height * over:
+                    x, i = r.uniform(-1, 1) * tall, 0
+                    while x < width * over:
+                        wide = (again[i % len(again)] if again else r.uniform(0.3, 6)) * tall
+                        i += 1
+                        if r.random() < 0.9: pen.rectangle((x, y, x + wide, y + tall * r.choice([1, 1, 1, r.uniform(0.6, 1)])), fill=r.choice([255, 255, 160]))
+                        x += wide + (0.25 if again else r.uniform(0.1, 0.8)) * tall
+                    y += tall * r.uniform(1.3, 2.6)
             for _ in range(r.randint(0, 6) if ink.getbbox() else r.randint(8, 40)):
                 x, y, w, h, way = r.uniform(0, width) * over, r.uniform(0, height) * over, r.uniform(1, 60) * over, r.uniform(1, 30) * over, r.random()
                 if way < 0.25: pen.rectangle((x, y, x + w, y + h), fill=r.randint(90, 255) if r.random() < 0.5 else None, outline=255)
@@ -138,11 +150,12 @@ def draw(a):
                     cell = r.randint(2, 5) * over
                     for i in range(144):
                         if r.random() < 0.5: pen.rectangle((x + i % 12 * cell, y + i // 12 * cell, x + i % 12 * cell + cell - 1, y + i // 12 * cell + cell - 1), fill=255)
-            for _ in range(8):
-                h = r.uniform(8, 40)
+            for _ in range(40): # the pieces begin and end with ink, as those in a photo do
+                h = r.uniform(8, 50)
                 w = h * r.uniform(1.4, 3.8)
                 x, y = r.uniform(0, width - w), r.uniform(0, max(1, height - h))
-                boxes.append((x, y, x + w, y + h))
+                box = ink.crop([round(v * over) for v in (x, y, x + w, y + h)]).point(lambda v: 255 * (v > 100)).getbbox()
+                if box and box[2] - box[0] > 1.35 * (box[3] - box[1]): boxes.append((x + box[0] / over, y + box[1] / over, x + box[2] / over, y + box[3] / over))
         else:
             case, share, apart = r.choice(["lower", "lower", "title", "title", "upper", "upper"]), r.choice([0.1, 0.25, 0.6]), r.choice([0, 0, 0, 0.05, 0.12]) * size * over
             reach = {} # how far each letter goes: to the right, up and down
@@ -194,7 +207,7 @@ def draw(a):
             file = io.BytesIO()
             Image.fromarray(grey).save(file, "JPEG", quality=r.randint(25, 92))
             grey = np.asarray(Image.open(file))
-        if kind != "shapes":
+        if boxes:
             # Where the pieces have gone, not quite exactly, because in a photo they are not found exactly either.
             det, moved = cos * cos + sin * lean, []
             for x0, y0, x1, y1 in boxes:
@@ -207,7 +220,7 @@ def draw(a):
         r.shuffle(boxes)
         if aside: grey, boxes = np.rot90(grey), [(x, y, x + 3 * h, y + h) for x, y, h in ((r.uniform(0, height * 0.6), r.uniform(0, width * 0.9), r.uniform(1, 3) * size) for _ in range(6))]
         made = bring(grey, np.array([b for b in boxes if b[3] - b[1] >= 6][:24]).reshape(-1, 4))[:a.pieces - done]
-        pieces[done:done + len(made)], right[done:done + len(made)] = made, kind == "print" and not aside
+        pieces[done:done + len(made)], right[done:done + len(made)] = made, kind != "shapes" and not aside
         done += len(made)
     replace(a.to, lambda to: savez(to, pieces=pieces, right=right))
     print(done, "pieces,", int(right.sum()), "with a right way up")
@@ -320,6 +333,8 @@ if __name__ == "__main__":
     asked = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ways = asked.add_subparsers(required=True)
     p = ways.add_parser("draw"); p.set_defaults(run=draw); p.add_argument("fonts"); p.add_argument("to"); p.add_argument("--seed", type=int, default=1); p.add_argument("--pieces", type=int, default=100_000)
+    p.add_argument("--without", type=float, default=0.1, help="how many of the pictures have shapes and dirt instead of text")
+    p.add_argument("--latin", type=float, default=0.8, help="how much of the text is in ordinary fonts; half of the rest looks like handwriting")
     p.add_argument("--rare", action="store_true", help="draw only with every tenth font, with which nothing is drawn otherwise")
     p = ways.add_parser("train"); p.set_defaults(run=train); p.add_argument("model"); p.add_argument("files", nargs="+"); p.add_argument("--check", nargs="+", required=True)
     p.add_argument("--planes", default="12/2,24/2,32/2,32/1", help="how many planes each layer makes, and its step"); p.add_argument("--seconds", type=float, default=1000, help="of learning in all")

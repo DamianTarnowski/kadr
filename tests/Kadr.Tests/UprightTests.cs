@@ -37,7 +37,7 @@ public sealed class UprightTests
     [InlineData(1, 6), InlineData(2, 3), InlineData(3, 8), InlineData(1, 5)] // the camera has its own idea of which way up
     public void A_page_turned_by_quarters_comes_out_upright(int turned, ushort orientation)
     {
-        var document = new PhotoDocument { Straighten = false, EvenLight = false, Sharpen = false };
+        var document = new PhotoDocument { Upright = true, Straighten = false, EvenLight = false, Sharpen = false };
         var request = new PhotoRequest { Output = PhotoOutput.Png, Document = document };
         var file = File(Stored(Turned(Page(Text), turned), orientation), orientation);
         var done = Done(file, request);
@@ -50,13 +50,13 @@ public sealed class UprightTests
     public void A_sheet_on_a_table_comes_out_upright(int turned)
     {
         var file = File(Turned(OnTable(), turned));
-        var done = Done(file, new() { Width = 700, Output = PhotoOutput.Png, Document = new() });
+        var done = Done(file, new() { Width = 700, Output = PhotoOutput.Png, Document = new() { Upright = true } });
         Assert.NotNull(done.Page);
         Assert.Equal((4 - turned) % 4 * 90, done.Turned);
         Assert.Equal(700, done.Width);
         // The corners are still told as they lie in the photo.
         Assert.Equal(Photo.FindPage(file, cancellationToken: Token), done.Page);
-        var upright = Done(File(OnTable()), new() { Width = 700, Output = PhotoOutput.Png, Document = new() });
+        var upright = Done(File(OnTable()), new() { Width = 700, Output = PhotoOutput.Png, Document = new() { Upright = true } });
         Assert.InRange(done.Height, upright.Height - 3, upright.Height + 3);
         using var one = SKBitmap.Decode(done.Bytes);
         using var other = SKBitmap.Decode(upright.Bytes);
@@ -70,7 +70,7 @@ public sealed class UprightTests
     public void Sizes_and_places_are_those_of_the_upright_page()
     {
         var (upright, aside) = (File(Page(Text)), File(Turned(Page(Text), 1)));
-        var document = new PhotoDocument { Straighten = false };
+        var document = new PhotoDocument { Upright = true, Straighten = false };
         var logo = new PhotoOverlay(Samples.Encode(Samples.Quarters(60, 30), SKEncodedImageFormat.Png)) { Place = new(1, 0), Size = 0.2 };
         foreach (var request in new PhotoRequest[]
         {
@@ -102,7 +102,7 @@ public sealed class UprightTests
         for (var turned = 0; turned < 4; turned++)
         {
             var file = File(Turned(Plain(what), turned));
-            var request = new PhotoRequest { Output = PhotoOutput.Png, Document = new() };
+            var request = new PhotoRequest { Output = PhotoOutput.Png, Document = new() { Upright = true } };
             var done = Done(file, request);
             Assert.Equal(0, done.Turned);
             Assert.Equal(Done(file, request with { Document = new() { Upright = false } }).Bytes, done.Bytes);
@@ -113,7 +113,7 @@ public sealed class UprightTests
     public void It_is_not_done_unless_asked_for()
     {
         var file = File(Turned(Page(Text), 2));
-        var done = Done(file, new() { Output = PhotoOutput.Png, Document = new() { Upright = false } });
+        var done = Done(file, new() { Output = PhotoOutput.Png, Document = new() });
         Assert.Equal(0, done.Turned);
         Assert.Equal(0, Done(file, new() { Output = PhotoOutput.Png }).Turned);
     }
@@ -124,8 +124,8 @@ public sealed class UprightTests
         var file = File(Turned(OnTable(), 3));
         PhotoRequest[] requests =
         [
-            new() { Width = 100, Document = new() }, new() { Width = 300, Document = new() { Straighten = false } }, new() { Width = 200, Height = 200, Fit = PhotoFit.Cover, Document = new() },
-            new() { Document = new() }, new() { Width = 100, Document = new() { Upright = false } },
+            new() { Width = 100, Document = new() { Upright = true } }, new() { Width = 300, Document = new() { Upright = true, Straighten = false } }, new() { Width = 200, Height = 200, Fit = PhotoFit.Cover, Document = new() { Upright = true } },
+            new() { Document = new() { Upright = true } }, new() { Width = 100, Document = new() { Upright = false } },
         ];
         var together = Photo.ProcessMany(file, requests, cancellationToken: Token);
         for (var i = 0; i < requests.Length; i++)
@@ -143,7 +143,7 @@ public sealed class UprightTests
         // Run with DOTNET_EnableHWIntrinsic=0 and on other processors, this must not change to the last bit. New weights change it.
         var seen = Upright.See(new(900, 1100, Page(Text).Bytes), Token);
         Assert.InRange(seen.Across.Length, 15, 64);
-        Assert.Equal("?", Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(seen.Across.AsSpan())))[..16]);
+        Assert.Equal("FBE815B62D610B46", Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(seen.Across.AsSpan())))[..16]);
     }
 
     [Fact]

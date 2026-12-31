@@ -146,9 +146,9 @@ public sealed record PhotoDocument
 
     /// <summary>
     /// Whether to turn the page by quarters until its text is upright, also when no sheet was straightened. It works for print in Latin, Cyrillic and Greek letters. When it is not
-    /// clear which way up the text is, the page stays as it was. <see cref="PhotoResult.Done.Turned"/> tells what was done.
+    /// clear which way up the text is, as in a blurred photo or without print, the page stays as it was. <see cref="PhotoResult.Done.Turned"/> tells what was done.
     /// </summary>
-    public bool Upright { get; init; } = true;
+    public bool Upright { get; init; }
 
     /// <summary>Whether to make letters crisper.</summary>
     public bool Sharpen { get; init; } = true;
