@@ -77,6 +77,12 @@ public enum PhotoFit
     /// <see cref="PhotoRequest.Background"/>. The frame may be larger than the photo, but not than <see cref="PhotoLimits"/> lets a photo be.
     /// </summary>
     Pad,
+
+    /// <summary>
+    /// As <see cref="Cover"/>, with the part kept in which the subject seems to be: people and their faces, animals, things. A small neural network inside this
+    /// library looks for it. It can be wrong, so <see cref="Cover"/> with a <see cref="PhotoRequest.Focus"/> is better where somebody can point at the subject.
+    /// </summary>
+    Smart,
 }
 
 /// <summary>Part of the photo to keep, in pixels of the photo as people see it (after EXIF orientation).</summary>
@@ -109,7 +115,7 @@ public sealed record PhotoRequest
 
     /// <summary>
     /// What <see cref="PhotoFit.Cover"/> brings as near the middle of the result as the edges allow, for example a face; null is the middle of what
-    /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. <see cref="PhotoFit.Inside"/> and <see cref="PhotoFit.Pad"/> cut nothing off and do not use it.
+    /// <see cref="Crop"/> keeps. The place is counted in the whole photo, whatever is cropped. The other ways to fit do not use it.
     /// </summary>
     public PhotoPoint? Focus { get; init; }
 

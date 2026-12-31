@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-preview.4 (unreleased)
+
+- `PhotoFit.Smart`: as `Cover`, but the part is kept in which the subject of the photo is, found by a small neural network inside the library. SMART
+- `PhotoOutput.Auto`: lossless WebP for screenshots, drawings and text, lossy WebP for photos.
+- `Photo.Inspect`: format, size after EXIF orientation, whether there is transparency or animation, when and where the photo was taken, without decoding it.
+- HEIC, AVIF, JPEG XL and TIFF files are refused by name with the new `PhotoRejection.NotSupported`, so that a program can tell its users what to do. They were `UnknownFormat` before.
+
 ## 0.1.0-preview.3 (2026-12-31)
 
 Several sizes at once, a limit on the size of the file, a point to keep in view, and much less memory.

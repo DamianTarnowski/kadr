@@ -38,6 +38,23 @@ The small results differ a little from those made alone. Against resizing the wh
 
 `MaxOutputBytes` saves the picture again until it fits, and foresees each size from those before. On 27 pictures with every quality from 1 to 100 written out beforehand, 60,000 random limits took 3 to 5 files on average, and the quality found was 0.1 to 0.2 lower than the best that fits (at most 3). No limit that could be met was refused. On the Kodak photos at quality 85 with a limit of 80% of the file, a WebP takes 105 ms instead of 35 on the M2, a JPEG 12 instead of 8. When the first file fits, there is no second one.
 
+## Choosing the kind of WebP
+
+`PhotoOutput.Auto` saves a lossy file, and also a lossless one when more than 60% of the pixels are equal to the one to the left or the one above. The lossless one is taken when it needs at most a quarter more room, or when the lossy one would have to go below `Quality` to keep to `MaxOutputBytes`. At quality 80, lossless size as a share of the lossy one:
+
+| | Equal pixels | Full size | 1000 px | 480 px |
+|---|---|---|---|---|
+| Screen 1280×800 | 94% | 0.21 | 0.98 | 1.01 |
+| Screen 3840×2400 | 94% | 0.08 | 2.10 | 2.65 |
+| Web page | 92% | 0.15 | 1.16 | 1.20 |
+| Code editor, dark | 97% | 0.75 | 4.03 | 4.84 |
+| Drawing, 12 colours | 99% | 0.25 | 1.83 | 2.34 |
+| Scan of text, black and white | 99% | 0.15 | 0.93 | 1.12 |
+| Screen with a photo in it | 74% | 3.10 | 3.72 | 3.54 |
+| Kodak photos | 1 to 25% | 4.8 to 10.8 | – | 5.2 to 10.6 |
+
+So it pays mostly in full size. Shrinking blends the edges of letters and lines, and lossless files grow with every new colour.
+
 ## Agreement with Skia
 
 570 files made from the 24 Kodak photos (see `eng/make_corpus.py`): every pixel of JPEG, WebP, BMP, GIF and photographic PNG is the same. So it is in the 131 WebP files with which libwebp itself is tested. PngSuite: at most 1 per channel, from 16-bit samples; the damaged files are refused. Display P3, Adobe RGB, Rec. 2020 and linear profiles: at most 2 per channel. The result is the same on x64 processors with and without AVX2 and on ARM64 (Apple M2, macOS), where all tests pass too.

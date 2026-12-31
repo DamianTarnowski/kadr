@@ -93,7 +93,7 @@ internal static class Engine
                 rows = new Kept(upright);
             }
             var request = only.Request;
-            if (request is { Fit: not PhotoFit.Pad, MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
+            if (request is { Fit: not (PhotoFit.Pad or PhotoFit.Smart), MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
             {
                 // These two are saved as the rows come.
                 var file = request.Output == PhotoOutput.Jpeg ? JpegWriter.Encode(rows, data, request.Quality, FullChroma(request.Quality), ct) : WebP.EncodeLossy(rows, data, request.Quality, ct);
@@ -139,7 +139,12 @@ internal static class Engine
         if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Measure(crop, request, width, height);
-        var (savedWidth, savedHeight) = request.Fit == PhotoFit.Pad ? (request.Width!.Value, request.Height!.Value) : (targetWidth, targetHeight);
+        var (savedWidth, savedHeight) = request.Fit switch
+        {
+            PhotoFit.Pad => (request.Width!.Value, request.Height!.Value),
+            PhotoFit.Smart when Measure(crop, request with { Fit = PhotoFit.Cover }, width, height) is var cover => (Math.Min(cover.Width, targetWidth), Math.Min(cover.Height, targetHeight)),
+            _ => (targetWidth, targetHeight),
+        };
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
         if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
         var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
@@ -154,6 +159,7 @@ internal static class Engine
     {
         var request = order.Request;
         if (request.Fit == PhotoFit.Pad) picture = Pad(picture, order.Width, order.Height);
+        if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         if (request.Background is { } background) Flatten(picture, background);
         else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
         else Erase(picture);
@@ -259,6 +265,13 @@ internal static class Engine
         return new(width, height, rgba);
     }
 
+    /// <summary>The part of the picture where the subject is.</summary>
+    private static Pixels Cut(Pixels picture, int width, int height, CancellationToken ct)
+    {
+        var (left, top) = Subject.Place(picture, width, height, ct);
+        return Resizer.Resize(picture, new(left, top, width, height), picture.Width, picture.Height, width, height, ct);
+    }
+
     /// <summary>
     /// By how much a decoder has shrunk the photo. It works in eighths and rounds sides up, so 97 pixels become 13 at 1/8, and the sizes alone would put
     /// everything in a slightly wrong place.
@@ -276,7 +289,9 @@ internal static class Engine
     {
         if (request.Fit != PhotoFit.Cover)
         {
-            var scale = Math.Min(1d, Math.Min((request.Width ?? crop.Width) / (double)crop.Width, (request.Height ?? crop.Height) / (double)crop.Height));
+            // What is cut off by its content is cut off after the resize, so all of the photo has to cover the size asked for and not to fit inside.
+            var (byWidth, byHeight) = ((request.Width ?? crop.Width) / (double)crop.Width, (request.Height ?? crop.Height) / (double)crop.Height);
+            var scale = Math.Min(1d, request.Fit == PhotoFit.Smart ? Math.Max(byWidth, byHeight) : Math.Min(byWidth, byHeight));
             return (new(crop.X, crop.Y, crop.Width, crop.Height), Side(crop.Width * scale), Side(crop.Height * scale));
         }
         double wantedWidth = request.Width!.Value, wantedHeight = request.Height!.Value;

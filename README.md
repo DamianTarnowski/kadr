@@ -24,11 +24,18 @@ var results = Photo.ProcessMany(bytes, [new() { Width = 96, Height = 96, Fit = P
 // The best quality that fits in 300 kB.
 new PhotoRequest { Width = 1920, MaxOutputBytes = 300_000 }
 
-// A square around a face.
+// A square around whatever the photo is of, or around a place that you know.
+new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Smart }
 new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(0.7, 0.3) }
+
+// Lossless WebP for screenshots and drawings, lossy for photos.
+new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto }
 
 // A product in a white frame.
 new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
+
+// What the file says, without decoding it: format, size as people see it, transparency, when and where the photo was taken.
+PhotoInfo? info = Photo.Inspect(bytes);
 ```
 
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, GIF and BMP get through; the declared content type is ignored.
@@ -66,7 +73,7 @@ All of it is in this repository, written from the specifications.
 | GIF, BMP | yes | – |
 | Colour profiles: ICC with curves or with tables (print), `cICP`, `gAMA` | yes | everything is saved as sRGB |
 
-**HEIC**, in which iPhones keep photos, is refused as an unknown format, because its codec is covered by patents that are licensed for a fee. Web applications rarely meet it: when an upload field accepts only `image/jpeg,image/png,image/webp`, an iPhone or iPad turns the photo into a JPEG by itself.
+**HEIC**, in which iPhones keep photos, is recognised and refused as `NotSupported`, because its codec is covered by patents that are licensed for a fee. Web applications rarely meet it: when an upload field accepts only `image/jpeg,image/png,image/webp`, an iPhone or iPad turns the photo into a JPEG by itself.
 
 **HDR** photos that phones save as JPEG are read as the ordinary picture they hold for other programs. A PNG in HDR colours (PQ or HLG) comes out flat.
 
