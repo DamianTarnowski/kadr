@@ -428,7 +428,7 @@ internal static class Png
                 }
                 if (opaque) for (int x = 0, to = 0; to + 2 < now.Length; x += 4, to += 3) (now[to], now[to + 1], now[to + 2]) = (source[x], source[x + 1], source[x + 2]);
                 else source.CopyTo(now);
-                // The usual rule of thumb: the filter whose output stays closest to zero packs best.
+                // The filter whose output stays closest to zero packs best.
                 var lowest = long.MaxValue;
                 for (byte filter = 0; filter <= 4; filter++)
                 {
@@ -489,7 +489,17 @@ internal static class Png
         }
     }
 
-    /// <summary>Returns the sum of distances from zero.</summary>
+    /// <summary>How many bits a distance from zero has, about as many as it takes in the file. Their sum tells more about the size than that of the distances does.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector<byte> Bits(Vector<byte> distance)
+    {
+        var some = Vector.AsVectorSByte(Vector.Min(distance, new Vector<byte>(127)));
+        var bits = Vector.GreaterThan(some, Vector<sbyte>.Zero) + Vector.GreaterThan(some, new Vector<sbyte>(1)) + Vector.GreaterThan(some, new Vector<sbyte>(3)) + Vector.GreaterThan(some, new Vector<sbyte>(7))
+            + Vector.GreaterThan(some, new Vector<sbyte>(15)) + Vector.GreaterThan(some, new Vector<sbyte>(31)) + Vector.GreaterThan(some, new Vector<sbyte>(63));
+        return Vector.AsVectorByte(-bits);
+    }
+
+    /// <summary>Returns about how many bits the row will take.</summary>
     [MethodImpl(Lanes.Hot)]
     private static long Filter<T>(ReadOnlySpan<byte> row, ReadOnlySpan<byte> above, int size, Span<byte> into) where T : IGuess
     {
@@ -502,7 +512,7 @@ internal static class Png
             {
                 var value = new Vector<byte>(row[(i + size)..]) - T.Of(new(row[i..]), new(above[(i + size)..]), new(above[i..]));
                 value.CopyTo(into[i..]);
-                Vector.Widen(Vector.Min(value, Vector<byte>.Zero - value), out var low, out var high);
+                Vector.Widen(Bits(Vector.Min(value, Vector<byte>.Zero - value)), out var low, out var high);
                 sums += low + high;
             }
             Vector.Widen(sums, out var few, out var rest);
@@ -519,7 +529,7 @@ internal static class Png
         for (var x = 0; i < into.Length; x++, i++)
         {
             into[i] = now[x];
-            cost += now[x] < 128 ? now[x] : 256 - now[x];
+            cost += Math.Min(32 - BitOperations.LeadingZeroCount((uint)Math.Abs((int)(sbyte)now[x])), 7);
         }
         return cost;
     }
