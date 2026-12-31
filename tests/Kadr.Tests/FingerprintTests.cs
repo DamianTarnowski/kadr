@@ -92,6 +92,35 @@ public sealed class FingerprintTests
         }
     }
 
+    [Theory, InlineData(1, 1), InlineData(1, 33), InlineData(33, 1), InlineData(31, 31), InlineData(32, 32),
+        InlineData(33, 33), InlineData(97, 17), InlineData(13, 69), InlineData(257, 513)]
+    public void The_fingerprint_uses_cell_averages_even_when_the_sizes_are_uneven(int width, int height)
+    {
+        // Make a picture that has a constant colour within each cell. The 32 by 32
+        // reference image needs just one representative pixel from every cell.
+        var pixels = new byte[width * height * 4];
+        var grid = new byte[32 * 32 * 4];
+        for (int y = 0; y < height; y++)
+            for (int x = 0; x < width; x++)
+            {
+                int i = 4 * (y * width + x);
+                int u = Cell(x, width), v = Cell(y, height);
+                (pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]) =
+                    ((byte)(u * 11), (byte)(v * 19), (byte)(u * 7 + v * 3), (byte)(255 - (u ^ v) * 4));
+            }
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++)
+            {
+                int source = y * height / 32 * width + x * width / 32;
+                pixels.AsSpan(source * 4, 4).CopyTo(grid.AsSpan((y * 32 + x) * 4));
+            }
+        var expected = Look.At(new(32, 32, grid)).Fingerprint();
+        if (width * height > 1) Assert.NotNull(expected);
+        Assert.Equal(expected, Look.At(new(width, height, pixels)).Fingerprint());
+
+        static int Cell(int position, int length) => ((position + 1) * 32 - 1) / length;
+    }
+
     private static PhotoFingerprint Sign(byte[] file, PhotoRequest request) => Assert.IsType<PhotoResult.Done>(Photo.Process(file, request)).Fingerprint!.Value;
 
     /// <summary>Blurred spots, as light and dark lie in a photo.</summary>
