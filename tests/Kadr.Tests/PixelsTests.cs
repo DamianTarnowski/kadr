@@ -60,6 +60,10 @@ public sealed class PixelsTests
         Assert.ThrowsAny<ArgumentException>(() => Photo.Process(default(PhotoPixels), new()));
         var no = Rejected(Photo.Process(new PhotoPixels(bytes, 10, 7, PhotoPixelFormat.Bgra), new(), new() { MaxPixels = 69 }));
         Assert.Equal((PhotoRejection.TooLarge, new PhotoHeader(PhotoFormat.Pixels, 10, 7)), (no.Reason, no.Source));
+        // Pixels have one page, as most files do.
+        var both = Photo.ProcessMany(new PhotoPixels(bytes, 10, 7, PhotoPixelFormat.Bgra), [new(), new() { PageIndex = 1 }]);
+        Assert.Equal(PhotoRejection.NoSuchPage, Rejected(both[1]).Reason);
+        Assert.Equal(10, Done(both[0]).Width);
     }
 
     [Fact]

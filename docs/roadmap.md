@@ -17,6 +17,7 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 | WebP, write (lossy, lossless, transparency) | ours |
 | Photos of documents: finding the sheet, laying it flat, even light | ours |
 | AVIF, read (one picture or a grid, all depths and samplings, transparency) | ours |
+| TIFF, read when asked for (scans and faxes, several pages) | ours |
 
 ## Order
 
@@ -343,6 +344,7 @@ Tried and left out:
 - The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.6 GB.
 - Code tables of a lossless WebP take at most 64 MB.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
+- The tables of a TIFF may not be longer together than the file, so a chain of pages that leads in a circle ends. A page has at most 100,000 strips and tiles, all of them together take at most four times the bytes of the file, and each has to be large enough for its rows at the best its packing can do. That is checked before memory is taken for the picture.
 - A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them the largest photo took at most 0.4 s as a JPEG, 1.1 s as a lossy WebP and 1.7 s as a lossless one, on a busy old processor.
 
 ## Later

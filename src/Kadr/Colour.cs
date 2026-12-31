@@ -25,7 +25,7 @@ internal abstract class Colour
 
     /// <summary>Null when the photo already is sRGB or does not say.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format)
+    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format, int page = 0)
     {
         var inks = false;
         var colour = format switch
@@ -34,6 +34,7 @@ internal abstract class Colour
             PhotoFormat.Jpeg => OfJpeg(file, out inks),
             PhotoFormat.WebP => WebP.Profile(file) is { IsEmpty: false } profile ? OfProfile(profile) : null,
             PhotoFormat.Avif => OfAvif(file),
+            PhotoFormat.Tiff => Tiff.Profile(file, page, out inks) is { IsEmpty: false } profile ? OfProfile(profile) : null,
             _ => null,
         };
         return colour is null || colour == Unknown || colour.Ink == inks ? colour : null; // a profile for something else says nothing about this photo

@@ -9,9 +9,10 @@ internal readonly ref struct Exif
 {
     private readonly ReadOnlySpan<byte> _block;
     private readonly bool _little;
-    private readonly int _turned;
+    private readonly int _turned, _main;
 
-    public Exif(ReadOnlySpan<byte> file, PhotoFormat format)
+    /// <summary>A TIFF is made of the same tables as EXIF, with the first of them for every <paramref name="page"/>.</summary>
+    public Exif(ReadOnlySpan<byte> file, PhotoFormat format, int page = 0)
     {
         var block = format switch
         {
@@ -19,8 +20,10 @@ internal readonly ref struct Exif
             PhotoFormat.Png => InPng(file),
             PhotoFormat.WebP => Codecs.WebP.Find(file, "EXIF"u8),
             PhotoFormat.Avif => Codecs.Avif.Exif(file),
+            PhotoFormat.Tiff => file,
             _ => default,
         };
+        if (format == PhotoFormat.Tiff) _main = Codecs.Tiff.Table(file, page);
         if (format == PhotoFormat.Avif) _turned = Codecs.Avif.Orientation(file);
         if (block.StartsWith("Exif\0\0"u8)) block = block[6..];
         _little = block.StartsWith("II*\0"u8);
@@ -54,7 +57,7 @@ internal readonly ref struct Exif
         }
     }
 
-    private uint Main => _block.IsEmpty ? 0 : Long(_block[4..]);
+    private uint Main => _main > 0 ? (uint)_main : _block.IsEmpty ? 0 : Long(_block[4..]);
 
     /// <summary>Where another table begins, named by an entry of the first one.</summary>
     private uint Table(int tag) => Find(Main, tag) is { IsEmpty: false } entry && Short(entry[2..]) is 4 or 13 && Long(entry[4..]) == 1 ? Long(entry[8..]) : 0;

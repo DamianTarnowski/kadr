@@ -13,12 +13,12 @@ public enum PhotoRejection
     UnknownFormat,
 
     /// <summary>
-    /// A picture in a format that Kadr recognises but does not read: HEIC, JPEG XL or TIFF, or a rare kind of AVIF. The message names it. HEIC is what iPhones take by default, so
+    /// A picture in a format that Kadr recognises but does not read: HEIC, JPEG XL or BigTIFF, or a rare kind of AVIF or TIFF. The message names it. HEIC is what iPhones take by default, so
     /// it is worth telling people to send a JPEG.
     /// </summary>
     NotSupported,
 
-    /// <summary>A known format that <see cref="PhotoLimits.Formats"/> leaves out.</summary>
+    /// <summary>A format that Kadr reads but <see cref="PhotoLimits.Formats"/> leaves out, by default TIFF.</summary>
     FormatNotAllowed,
 
     /// <summary>Too many pixels or too long a side.</summary>
@@ -32,6 +32,9 @@ public enum PhotoRejection
 
     /// <summary>The result would take more than <see cref="PhotoRequest.MaxOutputBytes"/>.</summary>
     OutputTooLarge,
+
+    /// <summary>The file has no page with the number in <see cref="PhotoRequest.PageIndex"/>.</summary>
+    NoSuchPage,
 }
 
 /// <summary>
@@ -68,7 +71,7 @@ public abstract class PhotoResult
         /// </summary>
         public PhotoColor AverageColor { get; }
 
-        /// <summary>What came in.</summary>
+        /// <summary>What came in. Of a file with several pages it is the one that was asked for.</summary>
         public PhotoHeader Source { get; }
 
         /// <summary>The sheet of paper that was straightened, found by itself or given in <see cref="PhotoDocument.Page"/>; null when the whole photo was kept.</summary>

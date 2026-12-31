@@ -109,8 +109,7 @@ public sealed class LimitTests
         foreach (var limits in new PhotoLimits[] { new() { MaxSide = 65_536 }, new() { MaxBytes = int.MaxValue }, new() { MaxPixels = long.MaxValue }, new() { MaxSide = 0 } })
             Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Small, limits));
         Assert.Equal(new PhotoLimits(), PhotoLimits.Default);
-        Assert.Equal(Enum.GetValues<PhotoFormat>().Length - 1, // all that are files
-            PhotoLimits.Default.Formats.Count);
+        Assert.Equal(Enum.GetValues<PhotoFormat>().Except([PhotoFormat.Tiff, PhotoFormat.Pixels]), PhotoLimits.Default.Formats.Order());
     }
 
     [Fact]

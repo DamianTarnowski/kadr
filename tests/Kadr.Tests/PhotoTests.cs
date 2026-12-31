@@ -9,6 +9,7 @@ namespace Kadr.Tests;
 public sealed class PhotoTests
 {
     private static readonly PhotoRequest Same = new() { Output = PhotoOutput.Png };
+    private static readonly PhotoLimits All = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
 
     public static TheoryData<PhotoFormat> AllFormats => [.. Enum.GetValues<PhotoFormat>().Where(format => format != PhotoFormat.Pixels)];
 
@@ -20,7 +21,7 @@ public sealed class PhotoTests
         Assert.Equal(format, header.Format);
         foreach (var output in Enum.GetValues<PhotoOutput>())
         {
-            var done = Done(Photo.Process(file, new() { Output = output }));
+            var done = Done(Photo.Process(file, new() { Output = output }, All));
             Assert.Equal((header.Width, header.Height), (done.Width, done.Height));
             using var codec = SKCodec.Create(new MemoryStream(done.Bytes));
             Assert.Equal((done.ContentType, done.Width, done.Height), ("image/" + codec.EncodedFormat.ToString().ToLowerInvariant(), codec.Info.Width, codec.Info.Height));
@@ -32,23 +33,23 @@ public sealed class PhotoTests
     public void Every_known_format_can_be_a_document(PhotoFormat format)
     {
         var file = Samples.File(format);
-        var same = Done(Photo.Process(file, Same));
+        var same = Done(Photo.Process(file, Same, All));
         foreach (var document in new PhotoDocument[] { new(), new() { Straighten = false }, new() { Page = new(new(0.1, 0.1), new(0.9, 0.1), new(0.9, 0.9), new(0.1, 0.9)) } })
         {
-            var done = Done(Photo.Process(file, Same with { Document = document }));
+            var done = Done(Photo.Process(file, Same with { Document = document }, All));
             var expected = Done(Photo.Process(same.Bytes, Same with { Document = document }));
             Assert.Equal((expected.Width, expected.Height), (done.Width, done.Height));
             if (format != PhotoFormat.Jpeg) Assert.Equal(expected.Bytes, done.Bytes); // a JPEG is read in parts
         }
-        Photo.FindPage(file);
+        Photo.FindPage(file, All);
         var broken = file.AsSpan(0, format == PhotoFormat.Gif ? file.Length - 8 : file.Length / 2).ToArray();
-        Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(broken, Same with { Document = new() })));
+        Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(broken, Same with { Document = new() }, All)));
     }
 
     [Fact]
     public void Tiff_svg_and_text_never_reach_the_decoder()
     {
-        Assert.Equal(PhotoRejection.NotSupported, Rejected(Photo.Process(Samples.Tiff(), Same)));
+        Assert.Equal(PhotoRejection.FormatNotAllowed, Rejected(Photo.Process(Samples.Tiff(), Same)));
         foreach (var file in new[] { "<svg xmlns='http://www.w3.org/2000/svg'/>"u8.ToArray(), "BM to nie jest obrazek, tylko zwykly tekst"u8.ToArray(), new byte[64] })
             Assert.Equal(PhotoRejection.UnknownFormat, Rejected(Photo.Process(file, Same)));
         Assert.Equal(PhotoRejection.Empty, Rejected(Photo.Process([], Same)));
@@ -220,7 +221,7 @@ public sealed class PhotoTests
     public void Files_cut_short_are_damaged(PhotoFormat format)
     {
         var file = Samples.File(format, 200, 150);
-        Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(file.AsSpan(0, format == PhotoFormat.Gif ? file.Length - 8 : file.Length / 2), Same)));
+        Assert.Equal(PhotoRejection.Damaged, Rejected(Photo.Process(file.AsSpan(0, format == PhotoFormat.Gif ? file.Length - 8 : file.Length / 2), Same, All)));
     }
 
     [Fact]
@@ -250,7 +251,7 @@ public sealed class PhotoTests
     {
         var file = Samples.File(format);
         var random = new Random(20261230);
-        var limits = new PhotoLimits { MaxPixels = 1_000_000 };
+        var limits = All with { MaxPixels = 1_000_000 };
         for (var round = 0; round < 1500; round++)
         {
             var broken = (byte[])file.Clone();
@@ -497,7 +498,7 @@ public sealed class PhotoTests
     {
         PhotoRequest[] requests = [Same with { Width = 20 }, new() { Output = PhotoOutput.Jpeg }];
         var (jpeg, png) = (Samples.File(PhotoFormat.Jpeg, 200, 150), Samples.File(PhotoFormat.Png, 200, 150));
-        foreach (var (file, reason) in new[] { ([], PhotoRejection.Empty), (Samples.Tiff(), PhotoRejection.NotSupported), (jpeg[..(jpeg.Length / 2)], PhotoRejection.Damaged), (png[..(png.Length / 2)], PhotoRejection.Damaged) })
+        foreach (var (file, reason) in new[] { ([], PhotoRejection.Empty), (Samples.Tiff(), PhotoRejection.FormatNotAllowed), (jpeg[..(jpeg.Length / 2)], PhotoRejection.Damaged), (png[..(png.Length / 2)], PhotoRejection.Damaged) })
             Assert.All(Photo.ProcessMany(file, requests), result => Assert.Equal(reason, Rejected(result)));
         Assert.ThrowsAny<ArgumentException>(() => Photo.ProcessMany(jpeg, [Same, new() { Width = 0 }]));
         Assert.ThrowsAny<ArgumentException>(() => Photo.ProcessMany(jpeg, [Same, null!]));

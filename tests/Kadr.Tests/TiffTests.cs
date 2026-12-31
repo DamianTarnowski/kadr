@@ -1,0 +1,462 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using Kadr.Codecs;
+using Xunit;
+
+namespace Kadr.Tests;
+
+public sealed class TiffTests
+{
+    private static readonly PhotoLimits Limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
+    private static readonly PhotoRequest Same = new() { Output = PhotoOutput.Png };
+
+    /// <summary>Waves with noise in every channel, up to the most that the bits can hold.</summary>
+    private static Func<int, int, int, int> Rough(int bits) => (x, y, c) =>
+        (int)Math.Clamp((0.5 + 0.45 * Math.Sin(x / (9d + c) + c) * Math.Cos(y / (7d + c)) + ((x * 7919 + y * 104_729 + c * 31) % 97 - 48) / 900d) * ((1 << bits) - 1), 0, (1 << bits) - 1);
+
+    /// <summary>Something like a page: blank rows, words of thin strokes, a black bar and a patch of noise.</summary>
+    private static int Page(int x, int y, int c) => y % 40 < 12 ? 0 : y % 40 == 39 ? 1 : x % 53 < 30 && y % 40 < 30 ? (x * 5 / 7 + y * (x / 53 % 3 - 1)) % 7 < 2 ? 1 : 0 : x % 211 > 190 ? (x * 7919 + y * 104_729) % 11 % 2 : 0;
+
+    private static TiffSample Sample(string kind) => kind switch
+    {
+        "grey" => new(61, 47, Rough(8)) { Samples = 1, Meaning = TiffPage.Black },
+        "grey, zero is white" => new(61, 47, Rough(8)) { Samples = 1, Meaning = TiffPage.White, Rows = 5 },
+        "1 bit" => new(61, 47, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.Black, Rows = 9 },
+        "1 bit, tiles" => new(61, 47, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Tile = (32, 16), LowFirst = true },
+        "2 bits" => new(61, 47, Rough(2)) { Bits = 2, Samples = 1, Meaning = TiffPage.White },
+        "4 bits" => new(61, 47, Rough(4)) { Bits = 4, Samples = 1, Meaning = TiffPage.Black, Packing = TiffPage.PackBits, Rows = 10 },
+        "16 bits" => new(61, 47, Rough(16)) { Bits = 16, Samples = 1, Meaning = TiffPage.Black, Packing = TiffPage.Deflate, Differences = true },
+        "palette" => new(61, 47, Rough(8)) { Samples = 1, Meaning = TiffPage.Palette, Palette = Colours(256), Packing = TiffPage.Lzw, Rows = 7 },
+        "palette of 16" => new(61, 47, Rough(4)) { Bits = 4, Samples = 1, Meaning = TiffPage.Palette, Palette = Colours(16) },
+        "RGB" => new(61, 47, Rough(8)),
+        "RGB, LZW" => new(200, 90, Rough(8)) { Packing = TiffPage.Lzw, Rows = 40 },
+        "RGB, LZW, differences" => new(61, 47, Rough(8)) { Packing = TiffPage.Lzw, Rows = 8, Differences = true },
+        "RGB, Deflate, tiles" => new(61, 47, Rough(8)) { Packing = TiffPage.Deflate, Tile = (32, 16), Differences = true },
+        "RGB, PackBits, planes" => new(61, 47, (x, y, c) => Rough(8)(x / 5, y, c)) { Packing = TiffPage.PackBits, Apart = true, Rows = 16 },
+        "RGB, 16 bits" => new(61, 47, Rough(16)) { Bits = 16, Packing = TiffPage.OldDeflate, Rows = 16, Differences = true },
+        "RGB, 16 bits, planes" => new(61, 47, Rough(16)) { Bits = 16, Packing = TiffPage.Lzw, Tile = (48, 32), Differences = true, Apart = true },
+        "RGB, 4 bits" => new(61, 47, Rough(4)) { Bits = 4 },
+        "RGB, 1 bit, planes" => new(61, 47, Rough(1)) { Bits = 1, Apart = true, LowFirst = true, Packing = TiffPage.Deflate },
+        "RGBA" => new(61, 47, Rough(8)) { Samples = 4, Others = [2], Packing = TiffPage.Lzw, Differences = true },
+        "RGBA, multiplied" => new(61, 47, Multiplied) { Samples = 4, Others = [1], Packing = TiffPage.Deflate },
+        "RGBA, 16 bits, planes" => new(61, 47, Rough(16)) { Bits = 16, Samples = 4, Others = [2], Apart = true, Tile = (32, 32), Packing = TiffPage.Deflate },
+        "RGB and something" => new(61, 47, Rough(8)) { Samples = 5, Others = [0, 2] },
+        "RGB and one more" => new(61, 47, Rough(8)) { Samples = 4 },
+        "grey and opacity" => new(61, 47, Rough(8)) { Samples = 2, Meaning = TiffPage.Black, Others = [2], Rows = 3 },
+        "grey and opacity, planes" => new(61, 47, Rough(4)) { Bits = 4, Samples = 2, Meaning = TiffPage.White, Others = [2], Apart = true },
+        "inks" => new(61, 47, Rough(8)) { Samples = 4, Meaning = TiffPage.Inks, Packing = TiffPage.Lzw },
+        "inks, 16 bits, planes" => new(61, 47, Rough(16)) { Bits = 16, Samples = 4, Meaning = TiffPage.Inks, Apart = true, Rows = 20 },
+        "fax, rows" => new(341, 87, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.FaxRows, Rows = 20 },
+        "fax, 3" => new(341, 87, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.Fax3 },
+        "fax, 3, whole bytes" => new(341, 87, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.Fax3, FaxOptions = 4, LowFirst = true },
+        "fax, 3, two dimensions" => new(341, 87, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.Fax3, FaxOptions = 1, Rows = 30 },
+        "fax, 4" => new(341, 87, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = TiffPage.Fax4 },
+        "fax, 4, tiles" => new(341, 87, Page) { Bits = 1, Samples = 1, Meaning = TiffPage.Black, Packing = TiffPage.Fax4, Tile = (128, 64), LowFirst = true },
+        "JPEG" => new(61, 47, Rough(8)) { Meaning = TiffPage.Luma, Packing = TiffPage.Jpeg, Rows = 16 },
+        "JPEG, grey, tiles" => new(61, 47, Rough(8)) { Samples = 1, Meaning = TiffPage.Black, Packing = TiffPage.Jpeg, Tile = (32, 32) },
+        "JPEG, planes" => new(61, 47, Rough(8)) { Packing = TiffPage.Jpeg, Apart = true, Rows = 24 },
+        _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+    };
+
+    private static readonly string[] Exact =
+    [
+        "grey", "grey, zero is white", "1 bit", "1 bit, tiles", "2 bits", "4 bits", "16 bits", "palette", "palette of 16", "RGB", "RGB, LZW", "RGB, LZW, differences", "RGB, Deflate, tiles", "RGB, PackBits, planes",
+        "RGB, 16 bits", "RGB, 16 bits, planes", "RGB, 4 bits", "RGB, 1 bit, planes", "RGBA", "RGBA, multiplied", "RGBA, 16 bits, planes", "RGB and something", "RGB and one more", "grey and opacity", "grey and opacity, planes",
+        "inks", "inks, 16 bits, planes", "fax, rows", "fax, 3", "fax, 3, whole bytes", "fax, 3, two dimensions", "fax, 4", "fax, 4, tiles",
+    ];
+
+    public static TheoryData<string> Kinds => [.. Exact];
+
+    /// <summary>For the tests with damaged files, which also mix pieces of them.</summary>
+    public static readonly List<byte[]> Samples =
+    [
+        .. Exact.Concat(["JPEG", "JPEG, grey, tiles", "JPEG, planes"]).Select((kind, i) => TiffSample.Write(i % 2 == 1, Sample(kind))),
+        TiffSample.Write(Sample("fax, 4"), Sample("RGB, LZW, differences") with { Orientation = 6 }, Sample("JPEG")),
+        TiffSample.Write(Sample("inks") with { Profile = ColourTableTests.Profile("mft1", "CMYK", "Lab ") }),
+    ];
+
+    private static int Multiplied(int x, int y, int c)
+    {
+        var alpha = Math.Min(255, x * 5);
+        return c == 3 ? alpha : Rough(8)(x, y, c) * alpha / 255;
+    }
+
+    private static ushort[] Colours(int count) => [.. Enumerable.Range(0, count * 3).Select(i => (ushort)(i * 48_271 % 65_536))];
+
+    private static Pixels? Decode(byte[] file, int page = 0) => Tiff.Decode(file, page, false, 64_000_000, out _, TestContext.Current.CancellationToken);
+
+    private static PhotoResult.Done Done(PhotoResult result) => Assert.IsType<PhotoResult.Done>(result);
+
+    private static PhotoResult.Rejected Refused(byte[] file, PhotoLimits? limits = null, int page = 0) =>
+        Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Same with { PageIndex = page }, limits ?? Limits, TestContext.Current.CancellationToken));
+
+    [Theory, MemberData(nameof(Kinds))]
+    public void Every_kind_gives_the_picture_it_was_made_of(string kind)
+    {
+        var sample = Sample(kind);
+        foreach (var big in new[] { false, true })
+        {
+            var file = TiffSample.Write(big, sample);
+            var picture = Decode(file);
+            Assert.NotNull(picture);
+            Assert.Equal((sample.Width, sample.Height), (picture.Width, picture.Height));
+            Assert.Equal(sample.Expected(), picture.Rgba);
+            Assert.True(PhotoHeader.TryRead(file, out var header));
+            Assert.Equal(new(PhotoFormat.Tiff, sample.Width, sample.Height), header);
+            var info = Photo.Inspect(file)!;
+            Assert.Equal((1, false, sample.Others.Any(o => o > 0) && sample.Meaning != TiffPage.Inks), (info.Pages, info.IsAnimated, info.MayBeTransparent));
+        }
+    }
+
+    /// <summary>Every length of a run has a code of its own, or several, and rows of every width end somewhere in a byte.</summary>
+    [Theory, InlineData(TiffPage.FaxRows, 0), InlineData(TiffPage.Fax3, 0), InlineData(TiffPage.Fax3, 4), InlineData(TiffPage.Fax3, 1), InlineData(TiffPage.Fax3, 5), InlineData(TiffPage.Fax4, 0)]
+    public void Faxes_of_any_width_and_pattern_are_read(int packing, int options)
+    {
+        var random = new Random(7);
+        foreach (var width in new[] { 1, 2, 7, 8, 9, 31, 64, 65, 1000, 1728, 2561, 5200, 8000 })
+            foreach (var kind in Enumerable.Range(0, 5))
+            {
+                var height = width > 100 ? 24 : 70;
+                var rows = new int[height][];
+                for (var y = 0; y < height; y++)
+                {
+                    rows[y] = new int[width];
+                    if (kind == 1) Array.Fill(rows[y], 1);
+                    // Runs of any length; a row like the one above, with its changes moved a little; and noise.
+                    if (kind is 2 or 3) for (int x = 0, colour = random.Next(2); x < width; colour ^= 1) for (var end = x + 1 + random.Next(random.Next(4) == 0 ? width : 90); x < end && x < width; x++) rows[y][x] = colour;
+                    if (kind == 3 && y % 5 > 0) for (var x = 0; x < width; x++) rows[y][x] = rows[y - 1][Math.Clamp(x + (x / 40 + y) % 9 - 4, 0, width - 1)];
+                    if (kind == 4) for (var x = 0; x < width; x++) rows[y][x] = random.Next(2);
+                }
+                var sample = new TiffSample(width, height, (x, y, _) => rows[y][x]) { Bits = 1, Samples = 1, Meaning = TiffPage.White, Packing = packing, FaxOptions = options, Rows = kind == 2 ? 11 : 0 };
+                Assert.True(Decode(TiffSample.Write(sample))?.Rgba.AsSpan().SequenceEqual(sample.Expected()), $"{width} wide, kind {kind}");
+            }
+    }
+
+    [Fact]
+    public void No_fax_code_begins_another()
+    {
+        foreach (var own in new[] { Fax.White.ToArray(), Fax.Black.ToArray() })
+        {
+            string[] codes = [.. own.Concat(Fax.Long.ToArray()).Select(code => Convert.ToString(code, 2)[1..]), "00000000000"];
+            Assert.Equal(64 + 27 + 13 + 1, codes.Length);
+            foreach (var one in codes) Assert.Single(codes, other => other.StartsWith(one));
+        }
+    }
+
+    /// <summary>The strips are what an ordinary JPEG of that part of the picture gives, whether the tables are in each of them or apart.</summary>
+    [Theory, InlineData("JPEG"), InlineData("JPEG, grey, tiles"), InlineData("JPEG, planes")]
+    public void Jpeg_strips_are_the_same_as_alone(string kind)
+    {
+        var sample = Sample(kind);
+        var (wide, high) = sample.Tile.Width > 0 ? sample.Tile : (sample.Width, sample.Rows);
+        var expected = new byte[sample.Width * sample.Height * 4];
+        var pieces = new List<byte[]>();
+        for (var plane = 0; plane < (sample.Apart ? 3 : 1); plane++)
+            for (var top = 0; top < sample.Height; top += high)
+                for (var left = 0; left < sample.Width; left += wide)
+                {
+                    pieces.Add(sample.Photo(left, top, wide, sample.Tile.Width > 0 ? high : Math.Min(high, sample.Height - top), plane));
+                    var alone = Jpeg.Decode(pieces[^1])!;
+                    for (var y = 0; y < alone.Height && top + y < sample.Height; y++)
+                        for (var x = 0; x < alone.Width && left + x < sample.Width; x++)
+                            for (var c = 0; c < 4; c++)
+                                if (!sample.Apart || c == plane || c == 3) expected[((top + y) * sample.Width + left + x) * 4 + c] = alone.Rgba[(y * alone.Width + x) * 4 + c];
+                }
+        Assert.Equal(expected, Decode(TiffSample.Write(sample))!.Rgba);
+        Assert.Equal(expected, Decode(TiffSample.Write(sample with { Pieces = [.. pieces] }))!.Rgba);
+    }
+
+    [Fact]
+    public void The_page_and_not_the_jpeg_says_what_its_colours_are()
+    {
+        var sample = Sample("JPEG");
+        var asStored = Decode(TiffSample.Write(sample with { Meaning = TiffPage.Rgb }))!;
+        var piece = sample.Photo(0, 0, sample.Width, 16, 0);
+        // The marker of Adobe says the same to a JPEG alone: no conversion.
+        var alone = Jpeg.Decode([.. piece.AsSpan(0, 2), 0xFF, 0xEE, 0, 14, .. "Adobe"u8, 0, 100, 0, 0, 0, 0, 0, .. piece.AsSpan(2)])!;
+        Assert.Equal(alone.Rgba, asStored.Rgba[..alone.Rgba.Length]);
+        Assert.NotEqual(alone.Rgba, Decode(TiffSample.Write(sample))!.Rgba[..alone.Rgba.Length]);
+    }
+
+    [Fact]
+    public void Colours_are_converted_and_the_page_is_turned()
+    {
+        var sample = Sample("RGB") with { Profile = ColourTableTests.Profile("mft1", "RGB ", "Lab ") };
+        var expected = Decode(TiffSample.Write(sample))!;
+        var colour = Colour.OfProfile(sample.Profile)!;
+        Assert.NotSame(Colour.Unknown, colour);
+        colour.Apply(expected);
+        for (var orientation = 1; orientation <= 8; orientation++)
+        {
+            var file = TiffSample.Write(orientation % 2 == 0, sample with { Orientation = orientation });
+            var done = Png.Decode(Done(Photo.Process(file, Same, Limits, TestContext.Current.CancellationToken)).Bytes)!;
+            Assert.Equal(Turn.Upright(expected, orientation).Rgba, done.Rgba);
+            var info = Photo.Inspect(file)!;
+            Assert.Equal((done.Width, done.Height), (info.Width, info.Height));
+        }
+
+        var inks = Sample("inks") with { Profile = ColourTableTests.Profile("mft1", "CMYK", "Lab ") };
+        var raw = Sample("inks");
+        // As a JPEG stores them: 255 for none, black in place of opacity.
+        var print = new Pixels(raw.Width, raw.Height, [.. Enumerable.Range(0, raw.Width * raw.Height * 4).Select(i => (byte)(255 - raw.Value(i / 4 % raw.Width, i / 4 / raw.Width, i % 4)))]);
+        Colour.OfProfile(inks.Profile)!.Apply(print);
+        foreach (var request in new[] { Same, Same with { Document = new() { Straighten = false, EvenLight = false, Sharpen = false } } })
+            Assert.Equal(print.Rgba, Png.Decode(Done(Photo.Process(TiffSample.Write(inks), request, Limits, TestContext.Current.CancellationToken)).Bytes)!.Rgba);
+        // A profile for other colours than those of the page says nothing about it.
+        Assert.Equal(raw.Expected(), Png.Decode(Done(Photo.Process(TiffSample.Write(raw with { Profile = sample.Profile }), Same, Limits, TestContext.Current.CancellationToken)).Bytes)!.Rgba);
+    }
+
+    [Fact]
+    public void Every_page_can_be_taken()
+    {
+        TiffSample first = Sample("fax, 4"), second = Sample("RGB, LZW, differences") with { Orientation = 6 }, third = Sample("RGBA");
+        var small = Sample("grey") with { Tags = [(254, 1)] };
+        var older = Sample("grey") with { Tags = [(255, 2)] };
+        var file = TiffSample.Write(small, first, older, second, third, small with { Tags = [(254, 4)] });
+        var info = Photo.Inspect(file)!;
+        Assert.Equal((3, first.Width, first.Height, false), (info.Pages, info.Width, info.Height, info.MayBeTransparent));
+        Assert.Equal(1, Photo.Inspect(Kadr.Tests.Samples.File(PhotoFormat.Jpeg))!.Pages);
+        Assert.Equal(1, Photo.Inspect(TiffSample.Write(small))!.Pages); // it is all there is
+
+        PhotoRequest[] requests = [Same with { PageIndex = 2 }, Same, Same with { PageIndex = 1, Width = 20 }, Same with { PageIndex = 3 }, Same with { PageIndex = 1 }, Same with { PageIndex = 1, Crop = new(0, 0, 61, 1) }];
+        var results = Photo.ProcessMany(file, requests, Limits, TestContext.Current.CancellationToken);
+        Assert.Equal(third.Expected(), Png.Decode(Done(results[0]).Bytes)!.Rgba.Chunk(4).SelectMany((pixel, i) => pixel[3] == 0 ? third.Expected().AsSpan(i * 4, 4).ToArray() : pixel));
+        Assert.Equal(first.Expected(), Png.Decode(Done(results[1]).Bytes)!.Rgba);
+        Assert.Equal((20, 26), (Done(results[2]).Width, Done(results[2]).Height));
+        var no = Assert.IsType<PhotoResult.Rejected>(results[3]);
+        Assert.Equal(PhotoRejection.NoSuchPage, no.Reason);
+        Assert.Contains("has 3,", no.Message);
+        Assert.Equal(Turn.Upright(new(second.Width, second.Height, second.Expected()), 6).Rgba, Png.Decode(Done(results[4]).Bytes)!.Rgba);
+        Assert.Equal(new(PhotoFormat.Tiff, second.Width, second.Height), Done(results[4]).Source);
+        Assert.Equal(PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(results[5]).Reason); // it is 47 wide, and the first page is wider
+        for (var i = 0; i < requests.Length; i++)
+            if (results[i] is PhotoResult.Done done) Assert.Equal(done.Bytes, Done(Photo.Process(file, requests[i], Limits, TestContext.Current.CancellationToken)).Bytes);
+
+        Assert.Equal(PhotoRejection.NoSuchPage, Refused(file, page: int.MaxValue).Reason);
+        foreach (var format in new[] { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.Gif }) Assert.Equal(PhotoRejection.NoSuchPage, Refused(Kadr.Tests.Samples.File(format), page: 1).Reason);
+        Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Same with { PageIndex = -1 }, Limits));
+        Assert.ThrowsAny<ArgumentException>(() => Photo.FindPage(file, Limits, -1));
+    }
+
+    [Fact]
+    public async Task Limits_are_those_of_the_page_that_is_read()
+    {
+        var file = TiffSample.Write(Sample("fax, 4"), Sample("RGB"));
+        var limits = Limits with { MaxSide = 100 };
+        Assert.Equal(PhotoRejection.TooLarge, Refused(file, limits).Reason);
+        foreach (var way in new[] { false, true })
+        {
+            using var stream = new MemoryStream([.. file, .. new byte[400_000]]);
+            var result = way ? await Photo.ProcessAsync(stream, Same with { PageIndex = 1 }, limits, TestContext.Current.CancellationToken) : Photo.Process(file, Same with { PageIndex = 1 }, limits, TestContext.Current.CancellationToken);
+            Assert.Equal((61, 47), (Done(result).Width, Done(result).Height));
+        }
+        Assert.Equal(PhotoRejection.TooLarge, Refused(TiffSample.Write(Sample("RGB"), Sample("fax, 4")), limits, 1).Reason);
+    }
+
+    /// <summary>The same sheet as a photo, on the second page.</summary>
+    [Fact]
+    public void A_sheet_of_paper_is_found_on_its_page()
+    {
+        const int Width = 400, Height = 300;
+        TiffSample table = new(Width, Height, (x, y, c) =>
+            190 * (y - 25) > 15 * (x - 70) && 190 * (x - 310) < -15 * (y - 40) && 240 * (y - 270) < 15 * (x - 300) && 240 * (x - 60) > -20 * (y - 255)
+                ? y / 6 % 2 == 0 && y is > 60 and < 220 && x is > 100 and < 260 && x * 7 / 40 % 5 > 0 ? 45 : 215 : 60 + c * 10 + (x * 7919 + y * 104_729) % 13);
+        var file = TiffSample.Write(Sample("grey"), table);
+        var expected = Photo.FindPage(Png.Encode(new(Width, Height, table.Expected())), cancellationToken: TestContext.Current.CancellationToken);
+        Assert.NotNull(expected);
+        Assert.Equal(expected, Photo.FindPage(file, Limits, 1, TestContext.Current.CancellationToken));
+        Assert.Null(Photo.FindPage(file, Limits, TestContext.Current.CancellationToken));
+        Assert.Null(Photo.FindPage(file, Limits, 2, TestContext.Current.CancellationToken));
+        Assert.Null(Photo.FindPage(file, null, 1, TestContext.Current.CancellationToken));
+        var many = Photo.ProcessMany(file, [Same with { PageIndex = 1, Document = new() }, Same, Same with { PageIndex = 1 }], Limits, TestContext.Current.CancellationToken);
+        Assert.Equal(expected, Done(many[0]).Page);
+        Assert.Equal(Sample("grey").Expected(), Png.Decode(Done(many[1]).Bytes)!.Rgba);
+        Assert.Equal(table.Expected(), Png.Decode(Done(many[2]).Bytes)!.Rgba);
+    }
+
+    [Fact]
+    public async Task Tiff_is_read_only_when_an_application_asks_for_it()
+    {
+        var file = TiffSample.Write(Sample("RGB"));
+        var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Same, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(PhotoRejection.FormatNotAllowed, no.Reason);
+        Assert.StartsWith("TIFF ", no.Message);
+        Assert.Contains("PhotoLimits.Default.Accepting(PhotoFormat.Tiff)", no.Message);
+        using var stream = new MemoryStream([.. file, .. new byte[5_000_000]]);
+        Assert.Equal(PhotoRejection.FormatNotAllowed, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(stream, Same, cancellationToken: TestContext.Current.CancellationToken)).Reason);
+        Assert.InRange(stream.Position, 1, 200_000);
+
+        Assert.DoesNotContain(PhotoFormat.Tiff, PhotoLimits.Default.Formats);
+        var some = new PhotoLimits { MaxSide = 100, Formats = new HashSet<PhotoFormat> { PhotoFormat.Png } }.Accepting(PhotoFormat.Tiff, PhotoFormat.Png);
+        Assert.Equal(100, some.MaxSide);
+        Assert.Equal([PhotoFormat.Png, PhotoFormat.Tiff], some.Formats.Order());
+        Done(Photo.Process(file, Same, some, TestContext.Current.CancellationToken));
+        Assert.Equal(PhotoRejection.FormatNotAllowed, Refused(Kadr.Tests.Samples.File(PhotoFormat.Jpeg), some).Reason);
+    }
+
+    [Fact]
+    public void What_cannot_be_read_is_named()
+    {
+        var (rgb, fax) = (Sample("RGB"), Sample("fax, 4"));
+        foreach (var (file, name) in new (byte[], string)[]
+        {
+            ([.. "II+\0"u8, 8, 0, 0, 0, .. new byte[40]], "BigTIFF"), ([.. "MM\0+"u8, 0, 8, 0, 0, .. new byte[40]], "BigTIFF"),
+            (With((259, 6)), "JPEG in the old way"), (With((259, 34_712)), "JPEG 2000"), (With((259, 50_000)), "Zstandard"), (With((259, 50_001)), "WebP"), (With((259, 777)), "777"),
+            (With((262, 8)), "Lab"), (With((262, 6)), "YCbCr"), (With((262, 32_803)), "raw photo"), (With((262, 4)), "mask"), (With((339, 3)), "whole numbers"), (With((277, 40)), "40 channels"),
+            (TiffSample.Write(rgb with { Bits = 16, Value = Rough(16), Tags = [(339, 2)] }), "whole numbers"), (TiffSample.Write(rgb with { Bits = 32, Pieces = [new byte[61 * 47 * 12]] }), "32 bits"),
+            (TiffSample.Write(rgb with { Bits = 12, Pieces = [new byte[61 * 47 * 5]] }), "12 bits"), (With((50_706, 1)), "raw photo"), (With((254, 1), (330, 8)), "raw photo"),
+            (TiffSample.Write(rgb with { Packing = TiffPage.Lzw, Tags = [(317, 3)] }), "predictor"), (TiffSample.Write(Sample("4 bits") with { Packing = TiffPage.Deflate, Tags = [(317, 2)] }), "predictor"),
+            (TiffSample.Write(rgb with { Packing = TiffPage.Lzw, Pieces = [[0, 1, 2, 3, .. new byte[500]]] }), "old order"), (TiffSample.Write(Sample("inks") with { Tags = [(332, 2)] }), "inks"),
+            (TiffSample.Write(fax with { Pieces = [[0b0000001_1, 0b11_000000, 0, 0, .. new byte[40]]] }), "fax with pixels"), (TiffSample.Write(Sample("JPEG, planes") with { Meaning = TiffPage.Luma }), "separate planes"),
+        })
+        {
+            var no = Refused(file);
+            Assert.True(no.Reason == PhotoRejection.NotSupported && no.Message.Contains(name), $"{name}: {no}");
+        }
+        Assert.Null(Tiff.Decode(TiffSample.Write(new TiffSample(1, 100_001, (_, _, _) => 0) { Samples = 1, Meaning = TiffPage.Black, Rows = 1 }), 0, false, 64_000_000, out var missing, TestContext.Current.CancellationToken));
+        Assert.Contains("100001 pieces", missing);
+
+        byte[] With(params (int, long)[] tags) => TiffSample.Write(rgb with { Tags = tags });
+    }
+
+    [Fact]
+    public void What_is_missing_has_a_meaning()
+    {
+        // Rows in one strip, one bit, not packed: all of that need not be said. A fax without a word about it is black on white.
+        var fax = Sample("fax, 4") with { Tags = [(262, -1), (277, -1), (279, -1), (258, -1)] };
+        Assert.Equal(fax.Expected(), Decode(TiffSample.Write(fax))!.Rgba);
+        var plain = Sample("1 bit") with { Tags = [(259, -1), (262, -1), (279, -1)] };
+        Assert.Equal(plain.Expected(), Decode(TiffSample.Write(plain))!.Rgba);
+        // Palettes of some programs hold bytes in place of 16 bits.
+        var palette = Sample("palette of 16");
+        Assert.Equal(palette.Expected(), Decode(TiffSample.Write(palette with { Palette = [.. palette.Palette.Select(p => (ushort)(p >> 8))] }))!.Rgba);
+        foreach (var tag in new[] { 256, 257, 273 }) Assert.Equal(PhotoRejection.Damaged, Refused(TiffSample.Write(Sample("RGB") with { Tags = [(tag, -1)] })).Reason);
+        Assert.Equal(PhotoRejection.Damaged, Refused(TiffSample.Write(Sample("RGB, LZW, differences") with { Tags = [(279, -1)] })).Reason);
+        Assert.Equal(PhotoRejection.Damaged, Refused(TiffSample.Write(Sample("palette") with { Palette = [1, 2, 3, 4] })).Reason);
+    }
+
+    [Fact]
+    public void Pages_that_lead_in_a_circle_are_damaged()
+    {
+        var file = TiffSample.Write(Sample("RGB"), Sample("grey"), Sample("1 bit"));
+        var tables = new TiffFile(file).Pages;
+        Assert.Equal(3, tables.Count);
+        var end = file.Length - 4;
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(end)));
+        foreach (var next in new[] { tables[0], tables[1], tables[2], tables[2] + 12, file.Length, file.Length - 3, 4, -2 })
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(end), next);
+            Assert.Null(Photo.Inspect(file));
+            for (var page = 0; page < 3; page++) Assert.Equal(PhotoRejection.Damaged, Refused(file, page: page).Reason);
+        }
+        // As many tables as fit into 30 MB, one after another: each with a single entry that says nothing.
+        var many = new byte[30 * 1024 * 1024];
+        "II*\0\b\0\0\0"u8.CopyTo(many);
+        for (var at = 8; at + 36 <= many.Length; at += 18)
+        {
+            many[at] = 1;
+            BinaryPrimitives.WriteInt32LittleEndian(many.AsSpan(at + 14), at + 18);
+        }
+        var clock = Stopwatch.StartNew();
+        Assert.Equal(PhotoRejection.NotSupported, Refused(many).Reason);
+        // And one large table that lies on itself, moved by an entry each time.
+        many.AsSpan(8).Clear();
+        for (var at = 8; at < 9000; at += 2) (many[at], many[at + 1]) = (0xFF, 0xFF);
+        Assert.Equal(PhotoRejection.Damaged, Refused(many).Reason);
+        Assert.InRange(clock.ElapsedMilliseconds, 0, 2000);
+    }
+
+    /// <summary>Little data for much work: none of it may take long, and nothing is taken for a picture that the file cannot hold.</summary>
+    [Fact]
+    public void Files_that_promise_too_much_are_turned_away()
+    {
+        const int Side = 8000;
+        var rgb = new TiffSample(Side, Side, (_, _, _) => 0);
+        byte[] zeros = new byte[3000];
+        List<(string, byte[])> files =
+        [
+            ("too short", TiffSample.Write(rgb with { Pieces = [new byte[Side * Side * 3 / 2]] })),
+            ("one row for all", Shared(rgb with { Rows = 1 }, new byte[Side * 3], Side)),
+            ("too short, LZW", TiffSample.Write(rgb with { Packing = TiffPage.Lzw, Pieces = [new byte[60_000]] })),
+            ("too short, Deflate", TiffSample.Write(rgb with { Packing = TiffPage.Deflate, Pieces = [new byte[180_000]] })),
+            ("too short, PackBits", TiffSample.Write(rgb with { Packing = TiffPage.PackBits, Pieces = [new byte[2_900_000]] })),
+            ("too short, fax", TiffSample.Write(rgb with { Bits = 1, Samples = 1, Meaning = 0, Packing = TiffPage.Fax4, Pieces = [new byte[990]] })),
+            ("too short, fax by row", TiffSample.Write(rgb with { Bits = 1, Samples = 1, Meaning = 0, Packing = TiffPage.Fax3, Pieces = [new byte[37_000]] })),
+            ("no data", Shared(rgb with { Rows = 1, Packing = TiffPage.Lzw }, [], Side)),
+            ("tiles of one pixel", Shared(rgb with { Tile = (1, 1) }, [1, 2, 3], 1000)),
+            ("tiles of no size", Shared(rgb with { Tile = (16, 0) }, [1, 2, 3], 1000)),
+            ("a tile larger than any picture", TiffSample.Write(rgb with { Tile = (1 << 20, 1 << 20), Pieces = [zeros] })),
+            ("rows of no height", TiffSample.Write(rgb with { Pieces = [zeros], Tags = [(278, 0)] })),
+            ("few strips", Shared(rgb with { Rows = 1 }, new byte[Side * 3], 100)),
+        ];
+        foreach (var (name, file) in files)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var clock = Stopwatch.StartNew();
+            Assert.True(Decode(file) is null, name);
+            Assert.True(GC.GetAllocatedBytesForCurrentThread() - before < 1_000_000 && clock.ElapsedMilliseconds < 500, $"{name}: {GC.GetAllocatedBytesForCurrentThread() - before} bytes, {clock.ElapsedMilliseconds} ms");
+        }
+        // Blank pages are small, and good.
+        var blank = new TiffSample(Side, Side, (_, _, _) => 0) { Bits = 1, Samples = 1, Meaning = 0, Packing = TiffPage.Fax4, Pieces = [[.. Enumerable.Repeat((byte)255, Side / 8)]] };
+        Assert.True(Decode(TiffSample.Write(blank))!.Rgba.AsSpan().IndexOfAnyExcept((byte)255) < 0);
+    }
+
+    /// <summary>Data that say nothing again and again, up to the largest file, and the smallest tiles there may be.</summary>
+    [Fact]
+    public void Empty_words_do_not_take_long()
+    {
+        const int Side = 2000;
+        var rgb = new TiffSample(Side, Side, (_, _, _) => 0);
+        var fax = rgb with { Bits = 1, Samples = 1, Meaning = 0 };
+        var much = 28 * 1024 * 1024;
+        byte[] stored = [0x78, 1, .. Repeated([0, 0, 0, 255, 255])];
+        // White of no length, black of no length: 18 bits, so the pattern comes back after nine bytes.
+        var nothing = Repeated([.. string.Concat(Enumerable.Repeat("001101010000110111", 4)).Chunk(8).Select(bits => Convert.ToByte(new string(bits), 2))]);
+        foreach (var (name, sample, piece) in new[]
+        {
+            ("PackBits", rgb with { Packing = TiffPage.PackBits }, Repeated([128])), ("LZW", rgb with { Packing = TiffPage.Lzw }, Repeated([0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00])), ("Deflate", rgb with { Packing = TiffPage.Deflate }, stored),
+            ("fax", fax with { Packing = TiffPage.FaxRows }, nothing), ("fax, zeros", fax with { Packing = TiffPage.Fax3 }, new byte[much]),
+        })
+            foreach (var count in new[] { 1, 40 })
+            {
+                var file = Shared(sample with { Rows = Side / count }, piece, count);
+                var clock = Stopwatch.StartNew();
+                Assert.Null(Decode(file));
+                Assert.True(clock.Elapsed.TotalSeconds < 5, $"{name}, {count}: {clock.Elapsed}");
+                TestContext.Current.TestOutputHelper?.WriteLine($"{name}, {count}: {clock.ElapsedMilliseconds} ms");
+            }
+        // The most pieces there may be, all of them good.
+        foreach (var packing in new[] { TiffPage.Deflate, TiffPage.Lzw, TiffPage.Jpeg })
+        {
+            var tiles = new TiffSample(16 * 390, 16 * 250, (_, _, _) => 0) { Samples = 1, Meaning = 1, Packing = packing, Tile = (16, 16) };
+            var piece = packing == TiffPage.Jpeg ? tiles.Photo(0, 0, 16, 16, 0) : (tiles with { Width = 16, Height = 16 }).Pack(false)[0];
+            var file = TiffSample.Write(tiles with { Pieces = [.. Enumerable.Repeat(piece, 390 * 250)] });
+            var clock = Stopwatch.StartNew();
+            Assert.NotNull(Decode(file));
+            TestContext.Current.TestOutputHelper?.WriteLine($"97,500 tiles, packing {packing}, {file.Length / 1_000_000} MB: {clock.ElapsedMilliseconds} ms");
+            Assert.InRange(clock.Elapsed.TotalSeconds, 0, 20);
+        }
+
+        // The reset of LZW, 256 in nine bits, comes back after nine bytes as well.
+        byte[] Repeated(byte[] pattern)
+        {
+            var piece = new byte[much / pattern.Length * pattern.Length];
+            for (var i = 0; i < piece.Length; i++) piece[i] = pattern[i % pattern.Length];
+            return piece;
+        }
+    }
+
+    /// <summary>One piece of data that every strip or tile points to.</summary>
+    private static byte[] Shared(TiffSample sample, byte[] piece, int count)
+    {
+        var file = TiffSample.Write(sample with { Pieces = [piece, .. Enumerable.Repeat(Array.Empty<byte>(), count - 1)] });
+        var table = new TiffFile(file);
+        var (places, lengths) = (table.Find(table.Pages[0], sample.Tile.Width > 0 ? 324 : 273), table.Find(table.Pages[0], sample.Tile.Width > 0 ? 325 : 279));
+        for (var i = 0; i < count && count > 1; i++)
+        {
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(places.At + i * 4), 8);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(lengths.At + i * 4), piece.Length);
+        }
+        return file;
+    }
+}

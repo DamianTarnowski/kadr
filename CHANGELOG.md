@@ -8,6 +8,7 @@
 - `PhotoResult.Rejected.Source`: format and size of a photo that was refused, when they were known.
 - `PhotoInfo.IsTurned`: whether the picture is stored another way up.
 - `Photo.ProcessMany` decodes a photo only once for a thumbnail and a `Document` together, unless it is a JPEG.
+- HDR pictures in PQ or HLG (AVIF, PNG with `cICP`, ICC profiles with `cicp`) become ordinary sRGB pictures instead of coming out flat and grey. The light level in the file is used when it is there. Other photos are unchanged.
 - [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md): from ImageSharp and SkiaSharp to Kadr.
 
 ## 0.1.0-preview.5 (2026-12-31)
