@@ -25,7 +25,7 @@ internal static class Png
     private static readonly (int X, int Y, int StepX, int StepY)[] Passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
 
     [MethodImpl(Lanes.Hot)]
-    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
+    public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default, HighRange? bright = null)
     {
         if (!file.StartsWith(Signature)) return null;
         Header? header = null;
@@ -61,11 +61,13 @@ internal static class Png
         if (header is not { } h || (h.Colour == 3 && palette.IsEmpty)) return null;
         // Deflate never packs better than 1032 to 1. A file too short for its picture is turned away before any memory is taken for it.
         if ((long)h.Width * h.Height * h.BitsPerPixel / 8 > used * 1032) return null;
-        return Unpack(h, palette, transparency, file, packed, ct);
+        var picture = Unpack(h, palette, transparency, file, packed, bright, ct);
+        if (picture is not null && h.Depth < 16) bright?.Apply(picture, ct);
+        return picture;
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static Pixels? Unpack(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency, ReadOnlySpan<byte> file, List<(int At, int Length)> packed, CancellationToken ct)
+    private static Pixels? Unpack(Header h, ReadOnlySpan<byte> palette, ReadOnlySpan<byte> transparency, ReadOnlySpan<byte> file, List<(int At, int Length)> packed, HighRange? bright, CancellationToken ct)
     {
         var lookup = Lookup(h, palette, transparency);
         var result = GC.AllocateUninitializedArray<byte>(h.Width * h.Height * 4); // every pixel is written, or null returned
@@ -82,6 +84,7 @@ internal static class Png
             if (width <= 0 || h.Height <= y) continue;
             var stride = (int)(((long)width * h.BitsPerPixel + 7) / 8);
             byte[] row = new byte[stride + 1], above = new byte[stride + 1];
+            var fine = new ushort[bright is not null && h.Depth == 16 ? width * 3 : 0];
             for (var line = y; line < h.Height; line += stepY)
             {
                 ct.ThrowIfCancellationRequested();
@@ -90,6 +93,11 @@ internal static class Png
                 if (!Unfilter(row[0], row.AsSpan(1), above.AsSpan(1), Math.Max(1, h.BitsPerPixel / 8))) return null;
                 var target = result.AsSpan(line * h.Width * 4, h.Width * 4);
                 if (!Expand(h, row.AsSpan(1), lookup, transparency, target[(x * 4)..], width, stepX * 4)) return null;
+                if (fine.Length > 0)
+                {
+                    Fine(row.AsSpan(1), h.BitsPerPixel / 16, fine);
+                    bright!.Convert(fine.AsSpan(0, width), fine.AsSpan(width, width), fine.AsSpan(width * 2), target[(x * 4)..], stepX);
+                }
                 (row, above) = (above, row);
             }
         }
@@ -311,6 +319,19 @@ internal static class Png
             for (var c = 0; c < channels; c++)
                 if (pixel[c] != BinaryPrimitives.ReadUInt16BigEndian(clear[(c * 2)..])) return false;
             return true;
+        }
+    }
+
+    /// <summary>The colours of a row with 16 bits as numbers up to <see cref="HighRange.Most"/>: first all red, then green, then blue.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static void Fine(ReadOnlySpan<byte> row, int channels, Span<ushort> to)
+    {
+        var width = to.Length / 3;
+        for (var c = 0; c < 3; c++)
+        {
+            var from = row[(channels <= 2 ? 0 : c * 2)..];
+            var into = to.Slice(c * width, width);
+            for (var x = 0; x < into.Length; x++) into[x] = (ushort)((BinaryPrimitives.ReadUInt16BigEndian(from[(x * channels * 2)..]) * HighRange.Most + 32_767) / 65_535);
         }
     }
 

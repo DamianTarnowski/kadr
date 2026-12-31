@@ -211,12 +211,30 @@ public sealed class ZlibTests
     public void Millions_of_empty_blocks_can_be_stopped(int kind)
     {
         var blocks = Empty(kind, 5_000_000);
-        using var stop = new CancellationTokenSource(1);
-        Assert.Throws<OperationCanceledException>(() =>
-        {
-            for (var i = 0; i < 10_000; i++) new Inflate(blocks, [(0, blocks.Length)], 10, 10, stop.Token).Take(10, out _);
-        });
+        // Asked at every block, so the first one is enough to see it.
+        Assert.Throws<OperationCanceledException>(() => { new Inflate(blocks, [(0, blocks.Length)], 10, 10, new CancellationToken(canceled: true)).Take(10, out _); });
         Assert.False(new Inflate(blocks, [(0, blocks.Length)], 10, 10, default).Take(10, out _));
+    }
+
+    /// <summary>A photo and a flat picture with too many colours for a palette are packed by different code.</summary>
+    [Theory, InlineData(1), InlineData(40)]
+    public void What_we_write_comes_back(int run)
+    {
+        var random = new Random(run);
+        foreach (var (width, height) in new[] { (1, 1), (7, 300), (500, 9), (640, 480) })
+            foreach (var alpha in new[] { 255, 0 })
+            {
+                var rgba = new byte[width * height * 4];
+                for (var at = 0; at < rgba.Length;)
+                {
+                    var colour = random.Next() | alpha << 24;
+                    for (var i = 0; i < run && at < rgba.Length; i++, at += 4) BinaryPrimitives.WriteInt32LittleEndian(rgba.AsSpan(at), colour);
+                }
+                var file = Png.Encode(new(width, height, rgba), TestContext.Current.CancellationToken);
+                Assert.Equal(rgba, Png.Decode(file)!.Rgba);
+                using var theirs = SkiaSharp.SKBitmap.Decode(file, new SkiaSharp.SKImageInfo(width, height, SkiaSharp.SKColorType.Rgba8888, SkiaSharp.SKAlphaType.Unpremul));
+                Assert.Equal(rgba, theirs.Bytes);
+            }
     }
 
     [Theory, InlineData(0, 8), InlineData(2, 8), InlineData(4, 8), InlineData(6, 8), InlineData(0, 16), InlineData(2, 16), InlineData(4, 16), InlineData(6, 16)]

@@ -10,7 +10,7 @@ public sealed class PhotoTests
 {
     private static readonly PhotoRequest Same = new() { Output = PhotoOutput.Png };
 
-    public static TheoryData<PhotoFormat> AllFormats => [.. Enum.GetValues<PhotoFormat>()];
+    public static TheoryData<PhotoFormat> AllFormats => [.. Enum.GetValues<PhotoFormat>().Where(format => format != PhotoFormat.Pixels)];
 
     [Theory, MemberData(nameof(AllFormats))]
     public void Every_known_format_becomes_every_output(PhotoFormat format)

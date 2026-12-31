@@ -96,6 +96,9 @@ public readonly record struct PhotoColor(byte Red, byte Green, byte Blue)
 {
     /// <summary>White.</summary>
     public static PhotoColor White { get; } = new(255, 255, 255);
+
+    /// <summary>As CSS writes it, for example <c>#ff8000</c>.</summary>
+    public override string ToString() => $"#{Red:x2}{Green:x2}{Blue:x2}";
 }
 
 /// <summary>
@@ -187,6 +190,13 @@ public sealed record PhotoRequest
 
     /// <summary>Quality from 1 to 100 for WebP and JPEG, which keeps colour at full resolution from 90 up. Any value in that range gives the same lossless file.</summary>
     public int Quality { get; init; } = 80;
+
+    /// <summary>
+    /// Leaves the picture as it is compressed in the file, so that it loses nothing, when nothing about it has to change: it is no larger than asked for, in the format of
+    /// <see cref="Output"/>, upright, in sRGB, and within <see cref="MaxOutputBytes"/>. All else in the file is left out, such as the place where the photo was taken. It is still read
+    /// in full first, and any other photo is saved anew at <see cref="Quality"/>. <see cref="PhotoResult.Done.Quality"/> is null when the picture was kept.
+    /// </summary>
+    public bool KeepEncoded { get; init; }
 
     /// <summary>
     /// Most bytes the result may take; null for no limit. A WebP or JPEG that is larger is saved again at a lower quality, but no lower than

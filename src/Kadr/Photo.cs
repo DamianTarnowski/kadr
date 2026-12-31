@@ -15,12 +15,23 @@ public static class Photo
 
     /// <summary>
     /// Makes several results of one photo, for example a thumbnail, a card and a full view. They come in the order of the requests, each of them finished or
-    /// rejected on its own. The photo is read only once, which takes less time than calling <see cref="Process"/> for each. A small result may differ from what
-    /// <see cref="Process"/> gives, though not visibly: alone it would be made from a photo that is already read smaller. The results wait in memory for each other.
+    /// rejected on its own. The photo is read only once, which takes less time than one call for each; only a JPEG is read again for a <see cref="PhotoRequest.Document"/>. A small
+    /// result may differ from what it would be alone, though not visibly: then it is made from a photo that is already read smaller. The results wait in memory for each other.
     /// </summary>
-    /// <inheritdoc cref="Process" path="/exception"/>
+    /// <inheritdoc cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)" path="/exception"/>
     public static IReadOnlyList<PhotoResult> ProcessMany(ReadOnlySpan<byte> data, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
         Run(data, Checked(requests), Checked(limits), cancellationToken);
+
+    /// <summary>The same as <see cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)"/> for a picture that is in memory and not in a file.</summary>
+    /// <exception cref="ArgumentException">The request or the limits make no sense, or there are no pixels.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
+    public static PhotoResult Process(PhotoPixels pixels, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
+        Run(pixels, Checked([request]), Checked(limits), cancellationToken)[0];
+
+    /// <summary>The same as <see cref="ProcessMany(ReadOnlySpan{byte}, IEnumerable{PhotoRequest}, PhotoLimits?, CancellationToken)"/> for a picture that is in memory and not in a file.</summary>
+    /// <inheritdoc cref="Process(PhotoPixels, PhotoRequest, PhotoLimits?, CancellationToken)" path="/exception"/>
+    public static IReadOnlyList<PhotoResult> ProcessMany(PhotoPixels pixels, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
+        Run(pixels, Checked(requests), Checked(limits), cancellationToken);
 
     /// <summary>
     /// Reads the stream, but never more than one byte over <see cref="PhotoLimits.MaxBytes"/>, and processes the photo. Decoding is CPU work done on the
@@ -31,14 +42,14 @@ public static class Photo
     public static async Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
         (await RunAsync(content, Checked([request]), Checked(limits), cancellationToken).ConfigureAwait(false))[0];
 
-    /// <summary>The same as <see cref="ProcessMany"/> for a stream, which is read as in <see cref="ProcessAsync"/>.</summary>
+    /// <summary>The same as <see cref="ProcessMany(ReadOnlySpan{byte}, IEnumerable{PhotoRequest}, PhotoLimits?, CancellationToken)"/> for a stream, which is read as in <see cref="ProcessAsync"/>.</summary>
     /// <inheritdoc cref="ProcessAsync" path="/exception"/>
     public static async Task<IReadOnlyList<PhotoResult>> ProcessManyAsync(Stream content, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
         await RunAsync(content, Checked(requests), Checked(limits), cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// Finds the sheet of paper in a photo of a document, for example to let a person move its corners before <see cref="PhotoDocument.Page"/> is set to them. Null when no sheet is
-    /// seen clearly, and for a file that <see cref="Process"/> would turn away.
+    /// seen clearly, and for a file that <see cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)"/> would turn away.
     /// </summary>
     /// <exception cref="ArgumentException">The limits make no sense.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
@@ -77,7 +88,22 @@ public static class Photo
     private static PhotoResult[] Run(ReadOnlySpan<byte> data, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        return Check(data, limits, out var header) is { } no ? All(no, requests) : Engine.Process(data, header, requests, limits, ct);
+        var results = Check(data, limits, out var header) is { } no ? All(no, requests) : Engine.Process(data, header, requests, limits, ct);
+        return From(header, results);
+    }
+
+    private static PhotoResult[] Run(PhotoPixels pixels, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
+    {
+        if (pixels.Width == 0) throw new ArgumentException("There are no pixels.", nameof(pixels));
+        ct.ThrowIfCancellationRequested();
+        var header = new PhotoHeader(PhotoFormat.Pixels, pixels.Width, pixels.Height);
+        return From(header, CheckSize(pixels.Width, pixels.Height, limits) is { } no ? All(no, requests) : Engine.Process(pixels.ToRgba(), header, requests, limits, ct));
+    }
+
+    private static PhotoResult[] From(PhotoHeader header, PhotoResult[] results)
+    {
+        for (var i = 0; i < results.Length; i++) if (results[i] is PhotoResult.Rejected no) results[i] = no.From(header);
+        return results;
     }
 
     private static async Task<PhotoResult[]> RunAsync(Stream content, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
@@ -138,7 +164,7 @@ public static class Photo
     /// <summary>Turns a hopeless file away after its first bytes, so the rest is never read. A header that is not complete yet passes.</summary>
     private static PhotoResult.Rejected? CheckStart(ReadOnlySpan<byte> start, PhotoLimits limits)
     {
-        if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header.Width, header.Height, limits);
+        if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header.Width, header.Height, limits)?.From(header);
         return Check(start, limits, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
     }
 

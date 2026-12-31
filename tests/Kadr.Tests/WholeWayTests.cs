@@ -11,14 +11,12 @@ namespace Kadr.Tests;
 /// <summary>Through <see cref="Photo.Process"/> from end to end, as an application calls it.</summary>
 public sealed class WholeWayTests
 {
-    [Theory, InlineData("PQ"), InlineData("HLG"), InlineData("video"), InlineData("packing"), InlineData("dictionary"), InlineData("profile"), InlineData("curve")]
+    [Theory, InlineData("video"), InlineData("packing"), InlineData("dictionary"), InlineData("profile"), InlineData("curve")]
     public async Task A_colour_description_we_cannot_follow_changes_nothing(string what)
     {
         var plain = Samples.File(PhotoFormat.Png);
         var file = With(plain, what switch
         {
-            "PQ" => Chunk("cICP", [9, 16, 0, 1]),
-            "HLG" => Chunk("cICP", [9, 18, 0, 1]),
             "video" => Chunk("cICP", [1, 1, 1, 0]),
             "packing" => Chunk("iCCP", "name\0\0garbage"u8.ToArray()),
             "dictionary" => Chunk("iCCP", [.. "name\0\0"u8, 0x78, 0x20, 1, 2, 3, 4, 5, 6, 7, 8]),
@@ -287,7 +285,7 @@ public sealed class WholeWayTests
         List<byte[]> files = [Samples.WebP(48, 36, 90, 60), Samples.WebP(48, 36, 90, null), Samples.Gif(40, 30), Samples.File(PhotoFormat.Bmp), Samples.Progressive(),
             Samples.Encode(wide, SKEncodedImageFormat.Png), Samples.Encode(wide, SKEncodedImageFormat.Jpeg), Samples.Encode(wide, SKEncodedImageFormat.Webp),
             Samples.WithExif(Samples.File(PhotoFormat.Jpeg), 6), With(Samples.File(PhotoFormat.Png), Chunk("cICP", [12, 13, 0, 1])), With(Samples.File(PhotoFormat.Png), Chunk("gAMA", [0, 0, 0x80, 0])),
-            .. AvifTests.Samples, .. ColourTableTests.Photos()];
+            .. AvifTests.Samples, .. ColourTableTests.Photos(), .. HighRangeTests.Photos()];
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
         var limits = new PhotoLimits { MaxPixels = 200_000 };
@@ -312,10 +310,10 @@ public sealed class WholeWayTests
         Assert.InRange(done, round / 10, round);
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
 
-        PhotoRequest Any() => new()
+        // One in four asks for no size and for no other change, as those do who only want the metadata gone.
+        PhotoRequest Any() => random.Next(4) == 0 ? new() { KeepEncoded = true, Output = outputs[random.Next(outputs.Length)], MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null } : new()
         {
-            Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101),
-            Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
+            Width = random.Next(1, 60), Height = random.Next(1, 60), Output = outputs[random.Next(outputs.Length)], Quality = random.Next(1, 101), Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
             Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Page = random.Next(3) switch { 0 => new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)), 1 => Steep(), _ => null } } : null,
