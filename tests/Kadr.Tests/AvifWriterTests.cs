@@ -189,6 +189,42 @@ public sealed class AvifWriterTests
         }
     }
 
+    /// <summary>The decoder of macOS is the one that Safari uses, and every Mac has a program for it.</summary>
+    [Fact]
+    public void Apple_sees_the_same_colours_and_transparency()
+    {
+        if (!OperatingSystem.IsMacOS()) Assert.Skip("Only on a Mac.");
+        var folder = Directory.CreateTempSubdirectory("kadr-apple-").FullName;
+        try
+        {
+            foreach (var mask in Enum.GetValues<Mask>()) Compare(Masked(mask, 97, 75), mask.ToString(), false);
+            foreach (var (width, height) in ((int, int)[])[(1, 1), (17, 9), (64, 64), (480, 321)])
+            {
+                using var quarters = Samples.Quarters(width, height);
+                Compare(new(width, height, quarters.GetPixelSpan().ToArray()), $"{width}x{height}", true);
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+
+        void Compare(Pixels picture, string name, bool flat)
+        {
+            var file = AvifWriter.Encode(picture, 75, Ct)!;
+            var path = Path.Combine(folder, name + ".avif");
+            File.WriteAllBytes(path, file);
+            Assert.NotNull(Run("sips", $"-s format png \"{path}\" --out \"{path}.png\""));
+            var (seen, back) = (Png.Decode(File.ReadAllBytes(path + ".png"))!, Back(file));
+            Assert.Equal((picture.Width, picture.Height), (seen.Width, seen.Height));
+            for (var i = 3; i < back.Rgba.Length; i += 4) Assert.True(Math.Abs(back.Rgba[i] - seen.Rgba[i]) <= 1, $"{name}: {seen.Rgba[i]} instead of {back.Rgba[i]}");
+            if (!flat) return; // colours are at half resolution, and every program fills in the rest in its own way
+            foreach (var (x, y) in ((int, int)[])[(0, 0), (picture.Width - 1, 0), (0, picture.Height - 1), (picture.Width - 1, picture.Height - 1)])
+                for (var c = 0; c < 3; c++)
+                    Assert.InRange(seen.Rgba[(y * picture.Width + x) * 4 + c] - back.Rgba[(y * picture.Width + x) * 4 + c], -3, 3);
+        }
+    }
+
     /// <summary>Four pixels share one colour in the file. One that can hardly be seen has almost no say in it.</summary>
     [Theory, InlineData(PhotoOutput.Avif), InlineData(PhotoOutput.WebP)]
     public void A_pixel_hardly_seen_does_not_tint_its_neighbour(PhotoOutput output)
