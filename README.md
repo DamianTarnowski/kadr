@@ -67,21 +67,22 @@ Coming from ImageSharp, SkiaSharp or Magick.NET? [docs/moving.md](https://github
 
 ## Measured
 
-Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The Xeon was busy with other work, so there it is processor time. The programs were warm: the first dozen photos after a start take two to four times as much, while .NET compiles the code.
+A photo of 12 megapixels becomes a small file. Milliseconds on one thread, lower is better, on an AMD EPYC 9V74 that GitHub lends to public projects, 31 December 2026, with every library used as its documentation advises:
 
-| | Apple M2 | Xeon E5-2660 v2 (2013) |
-|---|---|---|
-| JPEG 12 Mpx to a WebP of 480 px | **43** / 276 | **163** / 491 |
-| JPEG 12 Mpx to a WebP of 1920 px | **255** / 1759 | **647** / 2470 |
-| JPEG 12 Mpx to a JPEG of 1920 px | **106** / 235 | **289** / 523 |
-| JPEG 12 Mpx, read | **49** / 95 | **144** / 261 |
-| PNG 12 Mpx, read | **112** / 242 | **238** / 515 |
-| PNG 0.4 Mpx, write | **13** / 81 | **36** / 203 |
-| JPEG 0.4 Mpx, write | **4** / 6 | 11 / 11 |
+| | Kadr | ImageSharp 3.1.12 | SkiaSharp | Magick.NET | NetVips | MagicScaler |
+|---|---|---|---|---|---|---|
+| To a WebP of 480 px | **43** | 103 | 55 | 103 | 78 | 56 |
+| To a WebP of 1920 px | 300 | 998 | 437 | 778 | 702 | **298** |
+| To a JPEG of 480 px | **30** | 51 | 39 | 89 | 59 | 41 |
+| To a JPEG of 1920 px | 111 | 139 | 202 | 563 | 428 | **70** |
+| To an AVIF of 480 px, equally good by SSIM | **141** | – | – | 460 | 795 | – |
+| MB added to a published program | **0.7** | 2.0 | 12.4 | 39.7 | 18.0 | 2.3 |
+
+Kadr and ImageSharp are C# alone, the others are native code or bring some. It is not first everywhere: MagicScaler makes a large JPEG in less time, Skia and MagicScaler need half of our memory for 1920 px, Skia reads JPEG faster on ARM, and libvips makes an AVIF about as fast as Kadr when it is asked for less effort. [docs/comparison.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/comparison.md) has all of it, also on ARM and a Mac, with what each library does to a bad file, and the program to repeat it. The single codecs are in [docs/speed.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/speed.md).
+
+The programs were warm. The first photos after a start take longer, while .NET compiles the code.
 
 At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). At equal quality our JPEG files are 6% smaller than those of Skia (libjpeg-turbo), on the same photos. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
-
-It is not first everywhere: Skia, which is native code, reads JPEG and lossy WebP faster on ARM. All the numbers, for better and for worse, are listed in [docs/speed.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/speed.md).
 
 ## Formats
 

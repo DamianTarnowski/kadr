@@ -2,7 +2,7 @@
 
 ## Speed
 
-Milliseconds on one thread, best of 60 runs, on the machines that GitHub gives to public projects, 1 January 2027, .NET 11. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
+Milliseconds on one thread, best of 60 runs, on the machines that GitHub gives to public projects, 31 December 2026, .NET 11. ImageSharp is 3.1.12, the last version that builds without a licence key, so newer ones may be faster.
 
 | Kadr / ImageSharp / Skia | AMD EPYC 9V45, Linux | AMD EPYC 7763, Windows | ARM, Linux | Apple M1, macOS |
 |---|---|---|---|---|
