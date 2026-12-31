@@ -86,8 +86,9 @@ public enum PhotoOutput
     Auto,
 
     /// <summary>
-    /// AVIF: at the same <see cref="PhotoRequest.Quality"/> it looks like the lossy <see cref="WebP"/> and is about a fifth smaller, but takes some fifteen times as
-    /// long to write. For thumbnails that are read often.
+    /// AVIF: at the same <see cref="PhotoRequest.Quality"/> it looks like the lossy <see cref="WebP"/> and is about a fifth smaller, but takes some ten times as
+    /// long to write, 4 to 6 seconds for 12 megapixels. For pictures that are read often. A screenshot full of text is smaller, and exact, as <see cref="WebPLossless"/>.
+    /// Transparency is kept to within a few of its 255 steps.
     /// </summary>
     Avif,
 }

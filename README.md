@@ -20,7 +20,7 @@ else if (result is PhotoResult.Rejected no) Console.WriteLine($"{no.Reason}: {no
 ```
 
 - **Checks first.** Format, file size and pixel count are read before any decoder runs. Only JPEG, PNG, WebP, AVIF, GIF and BMP get through, and TIFF when you ask for it; the declared content type is ignored.
-- **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), JPEG or PNG.
+- **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), AVIF, JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
 ## An upload in ASP.NET Core
@@ -61,6 +61,9 @@ new PhotoRequest { Width = 1600, Overlay = logo }
 
 // Lossless WebP for screenshots and drawings, lossy for photos.
 new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto }
+
+// AVIF: a fifth to a quarter smaller than WebP for a photo, but ten times slower to write. Worth it for what is written once and read often.
+new PhotoRequest { Width = 480, Output = PhotoOutput.Avif }
 
 // An animated GIF as a small animated WebP. Without KeepAnimation the result is its first frame.
 new PhotoRequest { Width = 480, KeepAnimation = true }
@@ -143,7 +146,7 @@ All of it is in this repository, written from the specifications.
 | JPEG (baseline and progressive, grey, colour and CMYK) | yes | baseline, in colour |
 | PNG | yes | yes |
 | WebP, lossy and lossless, animated as well | yes | yes |
-| AVIF, in 8, 10 and 12 bits, also as a grid | yes | – |
+| AVIF, in 8, 10 and 12 bits, also as a grid | yes | in 8 bits, lossy, colours at half resolution, with transparency |
 | GIF, animated as well, and BMP | yes | – |
 | TIFF, when asked for: 1 to 16 bits, grey, palette, RGB, CMYK, strips and tiles, several pages; unpacked, PackBits, LZW, Deflate, fax (group 3 and 4), JPEG | yes | – |
 | Colour profiles: ICC with curves or with tables (print), `cICP`, `gAMA` | yes | everything is saved as sRGB |

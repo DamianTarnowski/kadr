@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-preview.7 (not released yet)
+
+AVIF files, written by our own encoder.
+
+- `PhotoOutput.Avif` is new: 8 bits, lossy, with transparency. At the same quality a photo is about a fifth smaller than as a lossy WebP, a large one a quarter. The same `Quality` looks about the same in both formats, and `MaxOutputBytes` works as for WebP.
+- It is slow: a photo of 480 px takes 0.13 to 0.17 s on one thread, about ten times as long as a WebP, and 12 megapixels 4 to 6 s. It is for pictures that are written once and read often.
+- For a screenshot full of text `WebPLossless` or `Auto` is still the choice: it is smaller and exact.
+- `KeepAnimation` does not go with it, and `KeepEncoded` has no effect on AVIF.
+- The library grows by 63 KB.
+
 ## 0.1.0-preview.6 (2026-12-31)
 
 Scans in TIFF, animations, HDR, documents found far more often, and files that stay as they are compressed.

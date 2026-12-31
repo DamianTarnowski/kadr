@@ -94,7 +94,7 @@ internal sealed partial class Av1Writer
 
     // Limits of the search, found by trying: each gives up much time for little length.
 
-    /// <summary>Beyond this many pixels a photo is worked out in a quarter of the time. It grows by some percent.</summary>
+    /// <summary>Beyond this many pixels a photo is worked out in a third of the time. Its file grows by about 5%.</summary>
     private const int Large = 2_000_000;
 
     /// <summary>How much worse than the best a way may look and still be tried.</summary>

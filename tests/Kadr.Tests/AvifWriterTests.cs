@@ -210,6 +210,11 @@ public sealed class AvifWriterTests
         using var ended = new CancellationTokenSource();
         ended.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() => AvifWriter.Encode(Drawn(Kind.Rough, 64, 64), 80, ended.Token));
+        // Also in the middle: this one takes a second or more.
+        using var soon = new CancellationTokenSource();
+        var large = Drawn(Kind.Rough, 1400, 1400);
+        soon.CancelAfter(50);
+        Assert.ThrowsAny<OperationCanceledException>(() => AvifWriter.Encode(large, 80, soon.Token));
     }
 
     /// <summary>Checks the pixels, and returns the file with all planes one after another.</summary>

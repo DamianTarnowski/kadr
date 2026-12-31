@@ -17,6 +17,7 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 | WebP, write (lossy, lossless, transparency, animations) | ours |
 | Photos of documents: finding the sheet, laying it flat, even light | ours |
 | AVIF, read (one picture or a grid, all depths and samplings, transparency) | ours |
+| AVIF, write (8 bits, 4:2:0, transparency) | ours |
 | TIFF, read when asked for (scans and faxes, several pages) | ours |
 
 ## Order
@@ -391,28 +392,38 @@ Of the 1984 pages 1650 are the same, and so is every fax. 216 with colours multi
 
 ## AVIF files we write
 
-An experiment: one AV1 picture in 8 bits and 4:2:0, written from the specification in 2,800 lines and 60 KB of the library. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
+One AV1 picture in 8 bits and 4:2:0, and a second one for transparency, written from the specification in 2,950 lines and 63 KB of the library. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
 
-**Size at the same quality** against our lossy WebP, the average over the whole range of qualities (BD-rate). libaom 1.3 is Pillow's, at speed 6.
+**Size at the same quality** against our lossy WebP, the average over the whole range of qualities (BD-rate). libaom 1.3 is Pillow's, at speed 6. Smaller is better.
 
 | | SSIMULACRA 2 | Butteraugli, 3-norm | PSNR |
 |---|---|---|---|
-| 24 Kodak photos at 480 px | −19% | −15% | −10% |
+| 24 Kodak photos at 480 px | −20% | −16% | −10% |
 | the same, libaom | −13% | −9% | −19% |
-| 8 Kodak photos at 768 px | −23% | −21% | −16% |
+| 8 Kodak photos at 768 px | −24% | −21% | −16% |
 | the same, libaom | −16% | −13% | −22% |
-| 5 photos at 1800 px | −28% | −27% | −18% |
+| 5 photos at 1800 px | −25% | −22% | −14% |
 | the same, libaom | −26% | −16% | −23% |
+| 7 screenshots and drawings, 900 to 1280 px | −35% | −38% | −37% |
+| the same, libaom | −46% | −46% | −45% |
+| the same 7 at 480 px | −26% | −23% | −25% |
+| the same, libaom | −32% | −34% | −33% |
 
-PSNR gains less because high frequencies get larger steps (quantizer matrices) and calm places smaller ones, which the eye prefers.
+Single photos at 480 px gain between 12% and 28% by SSIMULACRA 2 and between 10% and 24% by Butteraugli. PSNR gains less because high frequencies get larger steps (quantizer matrices) and calm places smaller ones, which the eye prefers.
 
-**Time** for 480 px at the qualities 45 to 75: 160 to 230 ms on one thread, 13 to 15 times that of WebP. A photo of 1800 px takes 1.6 s, 9 times as long. Measured on a laptop.
+**Screenshots and drawings** differ a lot. A logo is 60% smaller, a cartoon 48%, a chart 37%, a table 21%, but a page of text only 7%, and at 480 px that page is 4% larger. There a lossless WebP is the better file anyway: as large as on the screen the text takes 46 KB lossless and 110 KB as AVIF at quality 80, the table 14 and 40, a page of code 34 and 80. The logo, the cartoon, the chart and a page of panels with shadows are 3 to 5 times smaller as AVIF than lossless. AV1 has tools for such pictures, palettes and copies of blocks, that our writer does not use. That is where libaom is ahead.
 
-**Agreement.** The decoder here and dav1d see exactly the samples the writer meant, at 82 random sizes from 1×1 to 100×100, with every kind of content in the tests, and with several tiles. The bytes are the same with and without AVX2, AVX or any vectors.
+**Time** on one thread of a laptop: 0.13 to 0.17 s for 480 px, 9 to 10 times that of WebP; 0.35 s for 768 px; 1.4 s for 1800×1012. Above 2 megapixels photos are worked out in a third of the time, which costs 4 to 6% in size: 0.9 s for 1800×1200, 4 to 6 s for 12 megapixels, 5 times that of WebP. Without that, and with blocks of 4 pixels everywhere, it was 16 to 24 s. Beside the picture itself 12 megapixels take 170 MB. Cancelling takes effect within some milliseconds, at 12 megapixels too. Tiles on several threads would be faster still, but a server has other requests for those.
 
-**How.** Squares of 64 pixels are divided down to 4×4, whole, in halves or in quarters. Every block looks at all ways to guess it by a simple transform of the difference, works out the best three with their real prices, and tries other transforms for the winner. Tried and left out: the filter for contours (CDEF), which made Butteraugli and PSNR 2% better, SSIMULACRA 2 1% worse and the time 17% longer.
+**Transparency** is a picture of its own without colours, at a fine step that does not depend on the quality. On soft and hard edges, shadows and noise no pixel was off by more than 3 of 255. A lossless WebP keeps it exactly. It may take more or less room than there: a circle with a soft edge 3.5 KB against 2.3, a shadow 4.9 against 14, and a fine pattern that repeats 119 against 0.5. Colours are not multiplied by it. Pixels that are not seen at all get the colour of those around them, as in WebP, so nothing of what they were is in the file. libavif (Pillow) and Edge show such files as they should be.
 
-**Not there:** transparency, 4:4:4, 10 bits, lossless, colour profiles, and work on several threads.
+**Agreement.** The decoder here and dav1d see exactly the samples the writer meant, at 82 random sizes from 1×1 to 100×100, with every kind of content in the tests, and with several tiles, and the same transparency. The bytes are the same with and without AVX2, AVX or any vectors on x64. ARM is not checked yet.
+
+**Reading** did not become slower by what the two now have in common: six files of 2 megapixels, one of 1 and one of 12 take the same time as before within the noise of 3%.
+
+**How.** Squares of 64 pixels are divided down to 8×8, whole, in halves or in quarters, and to 4×4 where most pixels equal a neighbour, as in a drawing. In photos blocks of 4 pixels made the result worse by both measures that follow the eye, and took a third of the time. Every block looks at all ways to guess it by a simple transform of the difference, works out the best three with their real prices, and tries other transforms for the winner. Tried and left out: the filter for contours (CDEF), which made Butteraugli and PSNR 2% better, SSIMULACRA 2 1% worse and the time 17% longer.
+
+**Not there:** 4:4:4, 10 bits, lossless, palettes, animations, colour profiles (everything is sRGB), and work on several threads.
 
 ## Lossy WebP files we write
 
