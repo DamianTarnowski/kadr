@@ -126,10 +126,13 @@ public static class Photo
         if (!PhotoHeader.TryRead(data, out header))
         {
             string? missing = null;
-            if (format == PhotoFormat.Avif) Codecs.Avif.Size(data, out missing);
+            if (format == PhotoFormat.Avif) Codecs.Avif.Size(data, out _, out missing);
             return NotSupported(missing) ?? new(PhotoRejection.Damaged, $"The {format} header is damaged.");
         }
-        return CheckSize(header.Width, header.Height, limits);
+        if (CheckSize(header.Width, header.Height, limits) is { } no) return no;
+        if (format != PhotoFormat.Avif) return null;
+        Codecs.Avif.Size(data, out var stored, out _);
+        return CheckSize(stored.Width, stored.Height, limits);
     }
 
     /// <summary>Turns a hopeless file away after its first bytes, so the rest is never read. A header that is not complete yet passes.</summary>

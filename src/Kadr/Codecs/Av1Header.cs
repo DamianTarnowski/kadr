@@ -241,7 +241,8 @@ internal sealed class Av1Header
 
     public Av1Grain? Grain;
 
-    public bool SuperRes => Denominator != 8;
+    /// <summary>Whether the picture is made wider after decoding. One of a few pixels may stay as wide as it is, and then the rest of the header is that of any other.</summary>
+    public bool SuperRes => CodedWidth != Width;
 
     /// <summary>The quantizer of a segment, without what the blocks add to it.</summary>
     public int SegmentQuantizer(int segment, int from) => Segments && FeatureOn[segment * 8] ? Math.Clamp(from + Feature[segment * 8], 0, 255) : from;

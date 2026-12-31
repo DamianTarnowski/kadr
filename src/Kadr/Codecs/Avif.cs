@@ -31,9 +31,14 @@ internal static class Avif
         if (main is { } id) alpha = Open(file, avif, id, maxPixels);
         else if (picture.Cells.Length > 1)
         {
-            var cells = Array.ConvertAll(Alphas(file, avif, picture.Cells), cell => cell ?? 0);
-            if (cells.Length > 0) alpha = Array.TrueForAll(cells, cell => avif.Type(cell) == "av01") ? picture with { Cells = cells } : null;
-            if (cells.Length > 0 && alpha is null) return null;
+            var cells = Alphas(file, avif, picture.Cells);
+            foreach (var cell in cells)
+            {
+                var readable = cell is { } one && avif.Readable(file, one) && avif.Type(one) == "av01";
+                missing = avif.Missing;
+                if (!readable) return null;
+            }
+            if (cells.Length > 0) alpha = picture with { Cells = Array.ConvertAll(cells, cell => cell.GetValueOrDefault()) };
         }
         missing = avif.Missing;
         if (main is not null && alpha is null || alpha is not null && (alpha.Width, alpha.Height) != (picture.Width, picture.Height)) return null;
@@ -50,19 +55,22 @@ internal static class Avif
         planes = null; // it takes more memory than the result
         planes = Read(file, avif, alpha, ref missing, ct);
         if (planes is null) return null;
-        var premultiplied = Array.IndexOf(avif.To(file, avif.Main, "prem"), main ?? avif.Main) >= 0;
+        var premultiplied = Array.IndexOf(avif.To(file, main is null ? picture.Cells[0] : avif.Main, "prem"), main ?? alpha.Cells[0]) >= 0;
         planes.ToAlpha(rgba, seen.Left, seen.Top, premultiplied, ct);
         return rgba;
     }
 
-    /// <summary>The size of the picture before it is turned, or null when the start of the file does not tell.</summary>
-    public static (int Width, int Height)? Size(ReadOnlySpan<byte> file, out string? missing)
+    /// <summary>
+    /// The size of the picture before it is turned, or null when the start of the file does not tell. The part that is seen may be small and what is
+    /// <paramref name="stored"/> large, and all of that has to be read.
+    /// </summary>
+    public static (int Width, int Height)? Size(ReadOnlySpan<byte> file, out (int Width, int Height) stored, out string? missing)
     {
-        missing = null;
+        (stored, missing) = (default, null);
         if (AvifFile.Read(file) is not { } avif) return null;
-        // Many pixels may be hidden behind a small part to be seen, but they have to be read as well. The decoder checks that.
         var picture = Open(file, avif, avif.Main, long.MaxValue, check: false);
         missing = avif.Missing;
+        if (picture is not null) stored = Stored(picture);
         return picture is not null && Seen(file, avif, picture) is { } seen ? (seen.Width, seen.Height) : null;
     }
 
@@ -140,8 +148,15 @@ internal static class Avif
             avif.Miss(avif.Type(id) is "hvc1" or "hev1" ? "pictures in HEVC" : $"pictures of the kind '{AvifFile.Printed(avif.Type(id))}'");
             return null;
         }
-        return Math.Max((long)source.Width * source.Height, (long)source.CellWidth * source.CellHeight) <= Math.Min(maxPixels, check ? Array.MaxLength / 4 : long.MaxValue) ? source : null;
+        var stored = Stored(source);
+        return (long)stored.Width * stored.Height <= Math.Min(maxPixels, check ? Array.MaxLength / 4 : long.MaxValue) ? source : null;
     }
+
+    /// <summary>
+    /// The size of the picture, or of one part in the direction in which that is larger. As only the last part of a row or column may reach beyond the picture,
+    /// all parts together have less than four times as many pixels as this.
+    /// </summary>
+    private static (int Width, int Height) Stored(Source source) => (Math.Max(source.Width, source.CellWidth), Math.Max(source.Height, source.CellHeight));
 
     /// <summary>The part of the picture that is meant to be seen.</summary>
     private static (int Left, int Top, int Width, int Height)? Seen(ReadOnlySpan<byte> file, AvifFile avif, Source picture)

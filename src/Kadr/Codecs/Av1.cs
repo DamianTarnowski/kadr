@@ -19,6 +19,7 @@ internal static class Av1
     {
         missing = null;
         Av1Sequence? sequence = null;
+        ReadOnlySpan<byte> described = default;
         Av1Header? header = null;
         var tiles = new List<(int At, int Length)>();
         var (at, units) = (0, 0);
@@ -27,7 +28,10 @@ internal static class Av1
             var body = data.Slice(start, length);
             if (type == SequenceHeader && header is null)
             {
-                sequence = Av1Sequence.Read(body);
+                // It may come again. Another one would belong to another picture, while Sequence() tells of the first.
+                if (sequence is not null && !body.SequenceEqual(described)) return null;
+                described = body;
+                sequence ??= Av1Sequence.Read(body);
                 if (sequence is null) return null;
             }
             if (sequence is null || type is not (FrameHeader or TileGroup or Frame)) continue;

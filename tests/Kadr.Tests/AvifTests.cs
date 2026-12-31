@@ -148,8 +148,9 @@ public sealed class AvifTests
         var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(Sample("tiles"), new(), new() { MaxPixels = 300 * 140 - 1 }, TestContext.Current.CancellationToken));
         Assert.Equal(PhotoRejection.TooLarge, no.Reason);
         // Behind a small part that is to be seen.
-        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(Sample("cropped"), new(), new() { MaxPixels = 97 * 75 - 1 }, TestContext.Current.CancellationToken)).Reason);
-        Assert.IsType<PhotoResult.Done>(Photo.Process(Sample("cropped"), new(), new() { MaxPixels = 97 * 75 }, TestContext.Current.CancellationToken));
+        foreach (var small in new PhotoLimits[] { new() { MaxPixels = 97 * 75 - 1 }, new() { MaxSide = 96 } })
+            Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(Photo.Process(Sample("cropped"), new(), small, TestContext.Current.CancellationToken)).Reason);
+        Assert.IsType<PhotoResult.Done>(Photo.Process(Sample("cropped"), new(), new() { MaxPixels = 97 * 75, MaxSide = 97 }, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -169,6 +170,48 @@ public sealed class AvifTests
         Assert.NotSame(Colour.Unknown, Colour.Of(Sample("profile"), PhotoFormat.Avif));
     }
 
+    [Fact]
+    public void Two_descriptions_that_differ_are_damage()
+    {
+        byte[] plain = Data("plain"), full = Data("full-colour");
+        var first = full.AsSpan(full.AsSpan().IndexOf((byte)0x0A)); // the sequence header, with its length after it
+        first = first[..(first[1] + 2)];
+        Assert.NotNull(Decode(Made(plain, 97, 75)));
+        Assert.NotNull(Decode(Made([.. Sequence(plain), .. plain], 97, 75)));
+        foreach (var data in new byte[][] { [.. first, .. plain], [.. Sequence(plain), .. full] }) Assert.Null(Decode(Made(data, 97, 75)));
+
+        static ReadOnlySpan<byte> Sequence(byte[] data) => data.AsSpan(data.AsSpan().IndexOf((byte)0x0A)) is var found ? found[..(found[1] + 2)] : default;
+    }
+
+    [Fact]
+    public void A_grid_that_hides_most_of_its_parts_is_not_read()
+    {
+        // One row of the picture, for which 50 whole pictures would be read.
+        var file = Made(Data("tiles"), 300, 140, (50, 1, 300 * 49 + 1, 1));
+        Assert.NotNull(Avif.Decode(file, 50 * 300 * 140, out _));
+        Assert.Null(Avif.Decode(file, 1_000_000, out _));
+        var whole = Decode(Made(Data("tiles"), 300, 140, (3, 2, 900, 280)))!;
+        var one = Decode(Sample("tiles"))!;
+        // Where two parts meet, their colours go over into each other.
+        for (var y = 0; y < 280; y++)
+            for (var x = 1; x < 900 && y % 140 is not (0 or 139); x += 300) Assert.True(whole.Rgba.AsSpan((y * 900 + x) * 4, 298 * 4).SequenceEqual(one.Rgba.AsSpan((y % 140 * 300 + 1) * 4, 298 * 4)));
+    }
+
+    [Fact]
+    public void Each_part_of_a_grid_has_its_own_transparency()
+    {
+        var file = Sample("grid-each");
+        var plain = Decode(file)!;
+        Assert.Contains(plain.Rgba.Where((_, i) => i % 4 == 3), alpha => alpha is > 0 and < 255);
+        // Said to be multiplied already: what is half clear gets brighter, and nothing gets darker.
+        var bright = Decode(Multiplied(file))!;
+        Assert.True(bright.Rgba.Zip(plain.Rgba).All(pair => pair.First >= pair.Second) && !bright.Rgba.SequenceEqual(plain.Rgba));
+        // A part without any, when the first has it.
+        var missing = Sample("grid-each");
+        missing[missing.AsSpan().LastIndexOf("auxl"u8) + 9] = 99;
+        Assert.Null(Decode(missing));
+    }
+
     private static Pixels? Decode(byte[] file) => Avif.Decode(file, 1_000_000, out _);
 
     /// <summary>The same file with the data before the list, as some programs write it.</summary>
@@ -184,5 +227,50 @@ public sealed class AvifTests
         Assert.True(place > 0);
         BinaryPrimitives.WriteInt32BigEndian(meta.AsSpan(place), head + 8);
         return [.. file.AsSpan(0, head), .. data, .. meta];
+    }
+
+    /// <summary>The grid of the parts 2 and 3 with the transparency 4 and 5, with the note that their colours are multiplied by it already.</summary>
+    private static byte[] Multiplied(byte[] file)
+    {
+        byte[] notes = [0, 0, 0, 14, .. "prem"u8, 0, 2, 0, 1, 0, 4, 0, 0, 0, 14, .. "prem"u8, 0, 3, 0, 1, 0, 5];
+        var links = file.AsSpan().IndexOf("iref"u8) - 4;
+        foreach (var box in new[] { links, file.AsSpan().IndexOf("meta"u8) - 4 }) file[box + 3] += (byte)notes.Length; // the meta box has 524 bytes, so nothing is carried
+        var places = file.AsSpan().IndexOf("iloc"u8) + 4;
+        for (var i = 0; i < 5; i++)
+        {
+            var place = file.AsSpan(places + 8 + i * 16, 16);
+            if (place[3] == 0) BinaryPrimitives.WriteInt32BigEndian(place[8..], BinaryPrimitives.ReadInt32BigEndian(place[8..]) + notes.Length);
+        }
+        return [.. file.AsSpan(0, links + 12), .. notes, .. file.AsSpan(links + 12)];
+    }
+
+    /// <summary>The AV1 data of a sample with one picture.</summary>
+    private static byte[] Data(string name)
+    {
+        var file = Sample(name);
+        return file[(file.AsSpan().LastIndexOf("mdat"u8) + 4)..];
+    }
+
+    /// <summary>A file with this picture, or with a grid in which it is every part.</summary>
+    private static byte[] Made(byte[] data, int width, int height, (int Across, int Down, int Width, int Height)? grid = null)
+    {
+        byte[] head = Box("ftyp", [.. "avif"u8, 0, 0, 0, 0, .. "avifmif1"u8]);
+        var before = 0;
+        while (true)
+        {
+            byte[] places = [1, 0, 0, 0, 0x44, 0, .. Short(grid is null ? 1 : 2), .. Place(1, 0, before, data.Length), .. grid is null ? [] : Place(2, 1, 0, 8)];
+            byte[] names = [0, 0, 0, 0, .. Short(grid is null ? 1 : 2), .. Box("infe", [2, 0, 0, 0, 0, 1, 0, 0, .. "av01"u8, 0]), .. grid is null ? [] : Box("infe", [2, 0, 0, 0, 0, 2, 0, 0, .. "grid"u8, 0])];
+            byte[] links = grid is var (across, down, _, _) ? Box("iref", [0, 0, 0, 0, .. Box("dimg", [0, 2, .. Short(across * down), .. Enumerable.Repeat<byte[]>([0, 1], across * down).SelectMany(id => id)])]) : [];
+            byte[] whole = grid is var (a, d, w, h) ? Box("idat", [0, 0, (byte)(d - 1), (byte)(a - 1), .. Short(w), .. Short(h)]) : [];
+            byte[] known = [.. Box("ipco", Box("ispe", [0, 0, 0, 0, .. Long(width), .. Long(height)])), .. Box("ipma", [0, 0, 0, 0, .. Long(1), 0, 1, 1, 1])];
+            byte[] meta = Box("meta", [0, 0, 0, 0, .. Box("pitm", [0, 0, 0, 0, 0, (byte)(grid is null ? 1 : 2)]), .. Box("iloc", places), .. Box("iinf", names), .. links, .. Box("iprp", known), .. whole]);
+            if (before == head.Length + meta.Length + 8) return [.. head, .. meta, .. Box("mdat", data)];
+            before = head.Length + meta.Length + 8;
+        }
+
+        static byte[] Place(int id, int construction, int at, int length) => [.. Short(id), .. Short(construction), 0, 0, 0, 1, .. Long(at), .. Long(length)];
+        static byte[] Short(int value) => [(byte)(value >> 8), (byte)value];
+        static byte[] Long(int value) => [.. Short(value >> 16), .. Short(value)];
+        static byte[] Box(string type, byte[] inside) => [.. Long(inside.Length + 8), .. type.Select(c => (byte)c), .. inside];
     }
 }

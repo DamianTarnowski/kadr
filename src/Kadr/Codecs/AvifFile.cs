@@ -343,9 +343,10 @@ internal sealed class AvifFile
             for (var i = 0; i < item.Parts; i++)
             {
                 parts.Skip(ofIndex);
-                var at = item.Base + parts.Read(ofOffset);
+                var offset = parts.Read(ofOffset);
                 var length = parts.Read(ofLength);
-                if (at < 0 || at > source.Length) return default;
+                var at = item.Base + offset;
+                if ((item.Base | offset | at) < 0 || at > source.Length) return default;
                 if (length == 0 && item.Parts == 1) length = source.Length - at;
                 if (length < 0 || length > source.Length - at || (total += length) > source.Length) return default;
                 if (item.Parts == 1) return source.Slice((int)at, (int)length);

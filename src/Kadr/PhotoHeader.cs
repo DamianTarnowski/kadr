@@ -78,7 +78,7 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
             PhotoFormat.WebP => WebP(data),
             PhotoFormat.Gif => data.Length < 10 ? null
                 : (BinaryPrimitives.ReadUInt16LittleEndian(data[6..]), BinaryPrimitives.ReadUInt16LittleEndian(data[8..])),
-            PhotoFormat.Avif => Codecs.Avif.Size(data, out _),
+            PhotoFormat.Avif => Codecs.Avif.Size(data, out _, out _),
             _ => Bmp(data),
         };
         if (size is not { Width: > 0, Height: > 0 } found) return false;
