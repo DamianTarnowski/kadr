@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-preview.5 (unreleased)
+
+- AVIF files are read: 8, 10 and 12 bits, every sampling of colours, transparency, pictures made of a grid, film grain, and the colours, the crop and the turn that the file asks for. A 12-megapixel photo takes 0.4 s on one thread of an M2. Pictures in several layers and those that need frames of a video are refused as `NotSupported`. HEIC still is.
+- `PhotoFormat.Avif` is new, and is one of the formats that `PhotoLimits` lets in by default. Whoever stores originals and cannot show AVIF should set `PhotoLimits.Formats`.
+- The library grows by 143 KB.
+
 ## 0.1.0-preview.4 (unreleased)
 
 - `PhotoFit.Smart`: as `Cover`, but the part is kept in which the subject of the photo is, found by a small neural network inside the library. On 2,500 photos with things marked by people it keeps 80% of them, where the middle keeps 76%, and 70% of the faces whole, where the middle keeps 57%. It adds 15 KB to the library.

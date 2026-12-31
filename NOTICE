@@ -7,6 +7,19 @@ This software is based in part on the work of the Independent JPEG Group.
 The inverse DCT and the chroma upsampling in src/Kadr/Codecs/Jpeg.cs follow the
 arithmetic of the IJG reference decoder, so that decoded pixels agree with it.
 
+AVIF
+----
+The reader of AV1 pictures in src/Kadr/Codecs was written from the AV1 Bitstream
+& Decoding Process Specification (https://aomediacodec.github.io/av1-spec/) and
+the AV1 Image File Format (https://aomediacodec.github.io/av1-avif/). The tables
+in Av1Tables.cs, Av1.bin, Av1Transform.cs and Av1Filters.cs are those of the
+first. eng/make_av1_tables.py makes Av1.bin from its text.
+
+Copyright 2018, The Alliance for Open Media
+Licensing information is available at http://aomedia.org/license/
+
+The patent licence of the Alliance is in the file PATENTS.
+
 Subject of a photo
 ------------------
 The numbers in src/Kadr/Subject.bin were computed by eng/train_subject.py from

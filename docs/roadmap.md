@@ -14,6 +14,7 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 | JPEG, write (4:2:0, from quality 90 up 4:4:4, fitted Huffman tables) | ours |
 | WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
 | WebP, write (lossy, lossless, transparency) | ours |
+| AVIF, read (one picture or a grid, all depths and samplings, transparency) | ours |
 
 ## Order
 
@@ -130,6 +131,41 @@ Taking arrays from a pool was considered and left out. A 12-megapixel JPEG to 48
 
 Broken files: 3.3 million damaged JPEG, GIF and BMP files (JPEG 112,000 of them) on .NET 10 and 11 gave no exception, nor did 597,000 damaged WebP files on .NET 11 and 390,000 damaged colour profiles with tables on both.
 
+## AVIF
+
+The container, the decoder of AV1 pictures and the way back to red, green and blue are written from the specifications of the Alliance for Open Media and public descriptions of HEIF. It is the largest codec here: 4,600 lines and 143 KB of the library, 30 of them tables.
+
+**Agreement.** An AV1 decoder may not differ from another by a single level, so every sample was compared with dav1d before the colours are converted.
+
+| Encoder | What was varied | Files | Different |
+|---|---|---|---|
+| libaom, SVT-AV1, rav1e | 8, 10 and 12 bits; 4:2:0, 4:2:2, 4:4:4 and grey; quality from lossless to the worst; sizes from 1×1; tiles; segments; quantizer matrices; palettes; every filter; stored narrower than shown; film grain | 316 | none |
+| the same, for screens | blocks copied from elsewhere in the picture | 35 | none |
+| libaom, SVT-AV1 | 12 megapixels | 4 | none |
+
+The result is the same on x64 with and without AVX2 and AVX, on ARM64, and for the files in the tests also without any vectors.
+
+After the conversion to RGB, 114 sample files of the AVIF specification were compared with libavif: at most 4 levels apart, and in blue up to 11. The difference is not ours: on 14 files, among them one with those 11, both were compared with exact arithmetic on the same samples. We are at most 0.52 off, which is rounding, and libavif, which calculates with fewer bits, up to 4.6 in most and 11 in that one. Four sample files with a crop could not be compared, because the program around libavif ignores it; a test compares a crop with the whole picture instead.
+
+**Time** on one thread for 12 megapixels in 4:2:0, best of several, in milliseconds. dav1d is ffmpeg as a whole program on the same file, and has assembly for every step.
+
+| | Apple M2 | Xeon E5-2660 v2, very busy |
+|---|---|---|
+| AV1 to samples, four files with and without each filter | 300 | 910–1000 |
+| the same with dav1d | not measured | 330–390 |
+| AVIF to RGB | 380 | 1090 |
+| AVIF to a WebP of 1000 px | 470 | 1260 |
+| AVIF with transparency to a WebP of 1000 px | 800 | 2360 |
+| the first photo after a start, to a WebP of 1000 px | 720 | 2200 |
+
+About 40% is reading numbers with changing probabilities, one after another. Learning the probabilities with vectors or without jumps was tried and gave nothing. Neither did compiling every method for good at once: the first photo even took 40 ms longer, because many of them run only now and then. So only those with loops are marked.
+
+**Memory** for 8000×8000 pixels, the highest of the whole process: 522 MB to 480 px, 583 MB to a JPEG in full size, 879 MB with 4:4:4 and transparency. The samples of the whole picture have to be there before the last filters.
+
+**Broken files:** 423,000 on .NET 10 and 11 gave no exception. The size in the container has to be that in the AV1 data. The parts of a grid may share their data, but not without limit: a file of 46 KB with 15,000 times the same noise would have taken half a minute, and is refused now.
+
+**Not there, and refused as `NotSupported`:** a picture in several layers, a picture that needs other frames of a video, protected pictures, HEVC in the same container, and colours stored as ICtCp or in other ways that are not used for photos. HDR colours come out flat, as with PNG. A crop to a part of a pixel is rounded.
+
 ## Lossy WebP files we write
 
 24 Kodak photos, the same quality setting: total KB / distance from the original in dB / milliseconds on the old Xeon / on the M2.
@@ -210,7 +246,7 @@ The next gain would be choosing coefficients by what they cost in bits (trellis 
 
 - The header is checked against the limits before any decoder runs. When a stream is read, a file over the limits is turned away after its first kilobytes.
 - A PNG, JPEG or lossy WebP too short for the size it claims is refused before memory is taken for the picture.
-- A GIF, BMP or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
+- A GIF, BMP, AVIF or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once.
 - The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.6 GB.
 - Code tables of a lossless WebP take at most 64 MB.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
@@ -220,5 +256,5 @@ The next gain would be choosing coefficients by what they cost in bits (trellis 
 
 - Resizing in linear light. Today it happens in sRGB, as in Skia and ImageSharp. Measure first, then compare by eye on real photos.
 - A photo in Display P3, whose numbers grow with light as in sRGB, is converted after the resize, on far fewer pixels. That differs from converting first by 1.4 levels of 255 on average between neighbouring pixels of strong contrast, and neither way is always the closer one to a mix of real light. Profiles with another scale are converted first.
-- HDR pictures (`cICP` with PQ or HLG) are read as if they were sRGB, as in Skia, and look flat. So is every photo whose colour description is damaged or of a kind we do not know.
+- HDR pictures (PQ or HLG) are read as if they were sRGB, as in Skia, and look flat. So is every photo whose colour description is damaged or of a kind we do not know.
 - HEIC stays out for as long as its codec, HEVC, needs a patent licence.
