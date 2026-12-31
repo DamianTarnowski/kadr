@@ -853,10 +853,7 @@ internal sealed class Jpeg : Rows
         /// <summary>Stands in the place of the zeros when nothing follows in the block.</summary>
         public const int Nothing = 64 << 8;
 
-        /// <summary>Added to the length of a code when its value did not fit behind it. In the place of the value there is then its size.</summary>
-        public const int Apart = 128;
-
-        /// <summary>Code and value in one step, for those that fit together: value, zeros before it, bits used.</summary>
+        /// <summary>All about a coefficient that its code tells, in four bytes: bits of code and value together, zeros before it, bits of the code, bits of the value. Zero for long codes.</summary>
         public readonly int[] Shortcut = new int[1 << ShortcutBits];
         private readonly int[] _limit = new int[18], _offset = new int[17];
         private byte[] _symbols = [];
@@ -874,13 +871,8 @@ internal sealed class Jpeg : Rows
                     if (code >= 1 << length) return null; // more codes than fit
                     if (length <= FastBits) table.Fast.AsSpan(code << FastBits - length, 1 << FastBits - length).Fill((ushort)(length << 8 | symbols[at]));
                     var (zeros, size) = (symbols[at] >> 4, symbols[at] & 15);
-                    var free = ShortcutBits - length - size;
-                    if (length <= ShortcutBits && free < 0) table.Shortcut.AsSpan(code << ShortcutBits - length, 1 << ShortcutBits - length).Fill(size << 16 | zeros << 8 | Apart | length);
-                    if (free < 0) continue;
-                    if (symbols[at] == 0) table.Shortcut.AsSpan(code << free, 1 << free).Fill(Nothing | length);
-                    if (size == 0) continue;
-                    for (var value = 0; value < 1 << size; value++)
-                        table.Shortcut.AsSpan((code << size | value) << free, 1 << free).Fill((value < 1 << size - 1 ? value - (1 << size) + 1 : value) << 16 | zeros << 8 | length + size);
+                    if (length <= ShortcutBits && (size > 0 || zeros == 0))
+                        table.Shortcut.AsSpan(code << ShortcutBits - length, 1 << ShortcutBits - length).Fill(size << 24 | length << 16 | (size == 0 ? Nothing : zeros << 8) | length + size);
                 }
                 table._limit[length] = code << 16 - length;
                 code <<= 1;
@@ -956,11 +948,11 @@ internal sealed class Jpeg : Rows
         {
             if (_count < 32) Fill();
             int size, average = c.Dc!.Shortcut[(int)(_bits >> 64 - Huffman.ShortcutBits)];
-            if (average != 0 && (average & (0xFF00 | Huffman.Apart)) == 0)
+            if (average >> 24 != 0)
             {
+                c.Previous += Value(_bits, average);
                 _bits <<= average & 255;
                 _count -= average & 255;
-                c.Previous += average >> 16;
             }
             else
             {
@@ -981,8 +973,9 @@ internal sealed class Jpeg : Rows
                     (bits, count) = (_bits, _count);
                 }
                 var entry = shortcut[(int)(bits >> 64 - Huffman.ShortcutBits)];
-                if ((byte)(entry - 1) < Huffman.Apart - 1)
+                if (entry != 0)
                 {
+                    var before = bits;
                     bits <<= entry & 255;
                     count -= entry & 255;
                     k += entry >> 8 & 255;
@@ -992,16 +985,7 @@ internal sealed class Jpeg : Rows
                         return (entry & 0xFF00) == Huffman.Nothing ? used : -1;
                     }
                     var place = ZigZag[k];
-                    block[place] = (short)(entry >> 16);
-                    used |= place;
-                    continue;
-                }
-                if (entry != 0)
-                {
-                    k += entry >> 8 & 255;
-                    if (k > 63) return -1;
-                    var place = ZigZag[k];
-                    block[place] = (short)Behind(entry, ref bits, ref count);
+                    block[place] = (short)Value(before, entry);
                     used |= place;
                     continue;
                 }
@@ -1027,17 +1011,14 @@ internal sealed class Jpeg : Rows
             return used;
         }
 
-        /// <summary>The value behind a code, when the table holds only its size.</summary>
+        /// <summary>The value behind a code, given the bits from the beginning of the code.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static int Behind(int entry, ref ulong bits, ref int count)
+        private static int Value(ulong bits, int entry)
         {
-            var (length, size) = (entry & Huffman.Apart - 1, entry >> 16);
-            bits <<= length;
+            var size = entry >> 24;
+            bits <<= entry >> 16; // of which the processor takes the lowest six bits, the length of the code
             // A value that begins with a zero is negative. Which one it is cannot be guessed, so there is no jump here.
-            var value = (int)(bits >> 64 - size) + (int)(~(long)bits >> 63 & (-1L << size) + 1);
-            bits <<= size;
-            count -= length + size;
-            return value;
+            return (int)(bits >> 64 - size) + (int)(~(long)bits >> 63 & (-1L << size) + 1);
         }
 
         /// <summary>The first look at some frequencies of one block of a progressive file.</summary>
@@ -1055,8 +1036,9 @@ internal sealed class Jpeg : Rows
                     (bits, count) = (_bits, _count);
                 }
                 var entry = shortcut[(int)(bits >> 64 - Huffman.ShortcutBits)];
-                if ((byte)(entry - 1) < Huffman.Apart - 1)
+                if (entry != 0)
                 {
+                    var before = bits;
                     bits <<= entry & 255;
                     count -= entry & 255;
                     k += entry >> 8 & 255;
@@ -1065,15 +1047,7 @@ internal sealed class Jpeg : Rows
                         (_bits, _count) = (bits, count);
                         return (entry & 0xFF00) == Huffman.Nothing;
                     }
-                    block[places[k]] = (short)((entry >> 16) << shift);
-                    filled |= 1ul << k;
-                    continue;
-                }
-                if (entry != 0)
-                {
-                    k += entry >> 8 & 255;
-                    if (k > last) return false;
-                    block[places[k]] = (short)(Behind(entry, ref bits, ref count) << shift);
+                    block[places[k]] = (short)(Value(before, entry) << shift);
                     filled |= 1ul << k;
                     continue;
                 }
