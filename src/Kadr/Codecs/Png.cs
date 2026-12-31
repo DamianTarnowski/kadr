@@ -450,9 +450,9 @@ internal static class Png
         if (palette is not null) WritePalette(file, palette);
 
         // Ours is made for photos. Flat pictures are what zlib is best at.
-        var ours = palette is null && !IsFlat(picture) ? new Deflate() : null;
-        using var packed = new MemoryStream();
-        using var theirs = new ZLibStream(packed, CompressionLevel.Optimal, leaveOpen: true);
+        using var ours = palette is null && !IsFlat(picture) ? new Deflate() : null;
+        using var packed = ours is null ? new MemoryStream() : null;
+        using var theirs = packed is null ? null : new ZLibStream(packed, CompressionLevel.Optimal, leaveOpen: true);
         // One pixel of zeros in front of each row stands for what lies left of the picture.
         byte[] row = new byte[size + stride], above = new byte[size + stride], best = new byte[1 + stride], attempt = new byte[1 + stride];
         for (var y = 0; y < height; y++)
@@ -465,7 +465,7 @@ internal static class Png
                 var now = best.AsSpan(1);
                 now.Clear();
                 for (var x = 0; x < width; x++) now[x * depth >> 3] |= (byte)(palette[BinaryPrimitives.ReadUInt32LittleEndian(source[(x * 4)..])] << 8 - depth - (x * depth & 7));
-                theirs.Write(best);
+                theirs!.Write(best);
                 continue;
             }
             if (opaque) Squeeze(source, row.AsSpan(size));
@@ -486,11 +486,11 @@ internal static class Png
                 if (cost < lowest) (lowest, best, attempt) = (cost, attempt, best);
             }
             if (ours is not null) ours.Write(best);
-            else theirs.Write(best);
+            else theirs!.Write(best);
             (row, above) = (above, row);
         }
-        theirs.Dispose();
-        WriteChunk(file, "IDAT"u8, ours is not null ? ours.Finish() : packed.GetBuffer().AsSpan(0, (int)packed.Length));
+        theirs?.Dispose();
+        WriteChunk(file, "IDAT"u8, ours is not null ? ours.Finish() : packed!.GetBuffer().AsSpan(0, (int)packed.Length));
         WriteChunk(file, "IEND"u8, []);
         return file.ToArray();
     }

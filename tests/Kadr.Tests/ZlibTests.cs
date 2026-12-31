@@ -41,7 +41,7 @@ public sealed class ZlibTests
 
     private static byte[] Ours(byte[] data, int piece)
     {
-        var packed = new Deflate();
+        using var packed = new Deflate();
         for (var at = 0; at < data.Length; at += piece) packed.Write(data.AsSpan(at, Math.Min(piece, data.Length - at)));
         return packed.Finish().ToArray();
     }
@@ -93,6 +93,23 @@ public sealed class ZlibTests
         {
             return (pieces, false);
         }
+    }
+
+    [Fact]
+    public void An_abandoned_writer_cannot_change_the_next_stream()
+    {
+        var data = new byte[160_000];
+        new Random(11).NextBytes(data);
+        var expected = Ours(data, 4096);
+        var partial = new Deflate();
+        partial.Write(data.AsSpan(0, 130_000));
+        partial.Dispose();
+        partial.Dispose();
+        using var next = new Deflate();
+        next.Write(data);
+        Assert.Throws<ObjectDisposedException>(() => partial.Write(data));
+        Assert.Throws<ObjectDisposedException>(() => { partial.Finish(); });
+        Assert.Equal(expected, next.Finish().ToArray());
     }
 
     [Fact]

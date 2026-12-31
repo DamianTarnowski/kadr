@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -9,7 +10,7 @@ namespace Kadr.Codecs;
 /// Packs the rows of a PNG (zlib, RFC 1950 and 1951). Made for what filters leave of a photo: mostly bytes that repeat nothing, where the search for repeats has
 /// to give up early, and where a short repeat from far away often takes more room than its bytes.
 /// </summary>
-internal sealed class Deflate
+internal sealed class Deflate : IDisposable
 {
     private const int Window = 32_768, Longest = 258;
     private const int Block = 65_536, Ahead = Longest + sizeof(ulong); // bytes looked at in one go, and those after them that have to be known
@@ -25,13 +26,16 @@ internal sealed class Deflate
 
     private static readonly byte[] LengthSymbols = BuildLengthSymbols();
 
-    private readonly byte[] _room = GC.AllocateUninitializedArray<byte>(Window + Block + Ahead);
-    private readonly Vector128<uint>[] _nests = new Vector128<uint>[1 << Nests];
-    private readonly ushort[] _before = new ushort[Window];
-    private readonly uint[] _sums = new uint[Block + Ahead + Weighed + 1];
-    // What the next block will hold: bytes one by one, and repeats, each as the number of bytes before it, then its length and distance.
-    private readonly byte[] _bytes = GC.AllocateUninitializedArray<byte>(Symbols + Block + Longest);
-    private readonly uint[] _repeats = new uint[(Symbols + Block / 4) * 2];
+    private const int Room = Window + Block + Ahead;
+    // Rented buffers can be larger than requested. The block boundaries must stay the same.
+    private readonly byte[] _room = ArrayPool<byte>.Shared.Rent(Room);
+    private readonly Vector128<uint>[] _nests = ArrayPool<Vector128<uint>>.Shared.Rent(1 << Nests);
+    private readonly ushort[] _before = ArrayPool<ushort>.Shared.Rent(Window);
+    private readonly uint[] _sums = ArrayPool<uint>.Shared.Rent(Block + Ahead + Weighed + 1);
+    // Bytes and repeats of the next block. Only the prefixes written by Find are read.
+    private readonly byte[] _bytes = ArrayPool<byte>.Shared.Rent(Symbols + Block + Longest);
+    private readonly uint[] _repeats = ArrayPool<uint>.Shared.Rent((Symbols + Block / 4) * 2);
+    private bool _disposed;
     private readonly int[] _counts = new int[Codes + Distances];
     private byte[] _file = [0x78, 0x9C, .. new byte[4094]];
     private int _filled, _start, _size = 2, _count, _depth = Usual;
@@ -39,11 +43,31 @@ internal sealed class Deflate
     private uint _base, _checksum = 1;
     private ulong _bits;
 
+    public Deflate()
+    {
+        _nests.AsSpan(0, 1 << Nests).Clear();
+        _before.AsSpan(0, Window).Clear();
+        _sums[0] = 0;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        ArrayPool<byte>.Shared.Return(_room, clearArray: true);
+        ArrayPool<Vector128<uint>>.Shared.Return(_nests, clearArray: true);
+        ArrayPool<ushort>.Shared.Return(_before, clearArray: true);
+        ArrayPool<uint>.Shared.Return(_sums, clearArray: true);
+        ArrayPool<byte>.Shared.Return(_bytes, clearArray: true);
+        ArrayPool<uint>.Shared.Return(_repeats, clearArray: true);
+    }
+
     public void Write(ReadOnlySpan<byte> data)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         while (true)
         {
-            var part = Math.Min(data.Length, _room.Length - _filled);
+            var part = Math.Min(data.Length, Room - _filled);
             data[..part].CopyTo(_room.AsSpan(_filled));
             _filled += part;
             data = data[part..];
@@ -55,6 +79,7 @@ internal sealed class Deflate
     /// <summary>All of the packed data. Nothing can be written after that.</summary>
     public ReadOnlySpan<byte> Finish()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         while (_filled - _start > Block) Pack(false);
         Pack(true);
         _size += _count + 7 >> 3;
