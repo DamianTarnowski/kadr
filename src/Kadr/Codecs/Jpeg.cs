@@ -317,9 +317,9 @@ internal sealed class Jpeg : Rows
     {
         if (!_progressive)
         {
-            var end = bits.Block(c, block);
-            if (end < 0) return false;
-            if (x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY) Transform(block, c, end, c.Place(x, y), c.Stride * c.Size, c.Size);
+            var used = bits.Block(c, block);
+            if (used < 0) return false;
+            if (x >= c.FirstX && x <= c.LastX && y >= c.FirstY && y <= c.LastY) Transform(block, c, used, c.Place(x, y), c.Stride * c.Size, c.Size);
             block.Clear();
             return true;
         }
@@ -387,7 +387,8 @@ internal sealed class Jpeg : Rows
                     for (var v = 0; v < c.Size; v++) stored.Slice(v * c.Size, c.Size).CopyTo(low[(v * 8)..]);
                     stored = low;
                 }
-                Transform(stored, c, c.Filled[y * c.Stride + x] == 0 ? 0 : 63, c.Place(x, y), c.Stride * c.Size, c.Size);
+                var filled = c.Filled[y * c.Stride + x]; // by the order in the file
+                Transform(stored, c, filled == 0 ? 0 : (filled & ~0x1063BFFul) == 0 ? 0b011_011 : 63, c.Place(x, y), c.Stride * c.Size, c.Size);
             }
     }
 
@@ -546,15 +547,19 @@ internal sealed class Jpeg : Rows
     private static int Clamp(int value) => Math.Clamp(value, 0, 255);
 
     [MethodImpl(Lanes.Hot)]
-    private static void Transform(ReadOnlySpan<short> block, Component c, int end, Span<byte> into, int stride, int size)
+    private static void Transform(ReadOnlySpan<short> block, Component c, int used, Span<byte> into, int stride, int size)
     {
         var table = c.Table!;
-        if (size == 1 || end == 0)
+        if (size == 1 || used == 0)
         {
             var flat = (byte)Clamp((block[0] * table[0] + 4 >> 3) + 128);
             for (var y = 0; y < size; y++) into.Slice(y * stride, size).Fill(flat);
         }
-        else if (size == 8 && Vector128.IsHardwareAccelerated && c.Steps.Length > 0) Quick(block, c.Steps, into, stride);
+        else if (size == 8 && Vector128.IsHardwareAccelerated && c.Steps.Length > 0)
+        {
+            if ((used & 0b100_100) == 0) QuickLow(block, c.Steps, into, stride);
+            else Quick(block, c.Steps, into, stride);
+        }
         else if (size == 8) Full(block, table, into, stride);
         else Reduced(block, table, into, stride, size);
     }
@@ -598,6 +603,34 @@ internal sealed class Jpeg : Rows
         QuickPass(ref r, 11);
         Transpose(ref r);
         QuickPass(ref r, 18);
+        Store(ref r, into, stride);
+    }
+
+    /// <summary>The same for a block whose lower and right half are empty, as in most blocks of a photo.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static void QuickLow(ReadOnlySpan<short> block, ReadOnlySpan<short> steps, Span<byte> into, int stride)
+    {
+        var a = Vector128.Create(block[..8]) * Vector128.Create(steps[..8]);
+        var b = Vector128.Create(block.Slice(8, 8)) * Vector128.Create(steps.Slice(8, 8));
+        var c = Vector128.Create(block.Slice(16, 8)) * Vector128.Create(steps.Slice(16, 8));
+        var d = Vector128.Create(block.Slice(24, 8)) * Vector128.Create(steps.Slice(24, 8));
+        EightInt left = default, right = default;
+        QuickHalfLow(Lanes.Low(a, c), Lanes.Low(b, d), 11, ref left);
+        // Four columns of eight become four rows.
+        var (r04, r15, r26, r37) = (Vector128.NarrowWithSaturation(left[0], left[4]), Vector128.NarrowWithSaturation(left[1], left[5]), Vector128.NarrowWithSaturation(left[2], left[6]), Vector128.NarrowWithSaturation(left[3], left[7]));
+        var (up, down, nextUp, nextDown) = (Lanes.Low(r04, r15).AsInt32(), Lanes.High(r04, r15).AsInt32(), Lanes.Low(r26, r37).AsInt32(), Lanes.High(r26, r37).AsInt32());
+        var (a0, c0, a4, c4) = (Lanes.Low(up, nextUp).AsInt64(), Lanes.High(up, nextUp).AsInt64(), Lanes.Low(down, nextDown).AsInt64(), Lanes.High(down, nextDown).AsInt64());
+        (a, b, c, d) = (Lanes.Low(a0, a4).AsInt16(), Lanes.High(a0, a4).AsInt16(), Lanes.Low(c0, c4).AsInt16(), Lanes.High(c0, c4).AsInt16());
+        QuickHalfLow(Lanes.Low(a, c), Lanes.Low(b, d), 18, ref left);
+        QuickHalfLow(Lanes.High(a, c), Lanes.High(b, d), 18, ref right);
+        EightShort r = default;
+        for (var i = 0; i < 8; i++) r[i] = Vector128.NarrowWithSaturation(left[i], right[i]);
+        Store(ref r, into, stride);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Store(ref EightShort r, Span<byte> into, int stride)
+    {
         Transpose(ref r);
         var middle = Vector128.Create((short)128);
         for (var i = 0; i < 8; i += 2)
@@ -633,9 +666,24 @@ internal sealed class Jpeg : Rows
         (into[1], into[6]) = (even1 + odd1 >> shift, even1 - odd1 >> shift);
         (into[2], into[5]) = (even2 + odd2 >> shift, even2 - odd2 >> shift);
         (into[3], into[4]) = (even3 + odd3 >> shift, even3 - odd3 >> shift);
-
-        static Vector128<int> Sum(Vector128<short> pairs, short first, short second) => Lanes.SumPairs(pairs, Vector128.Create((ushort)first | second << 16).AsInt16());
     }
+
+    /// <summary>The same when rows 4 to 7 are empty. The arguments are rows 0 and 2, and 1 and 3.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void QuickHalfLow(Vector128<short> even, Vector128<short> odd, int shift, ref EightInt into)
+    {
+        var first = Sum(even, 8192, 0) + Vector128.Create(1 << shift - 1);
+        var (wide, narrow) = (Sum(even, 0, 10703), Sum(even, 0, 4433));
+        var (odd0, odd1, odd2, odd3) = (Sum(odd, 11363, 9633), Sum(odd, 9633, -2259), Sum(odd, 6437, -11362), Sum(odd, 2260, -6436));
+        var (even0, even1, even2, even3) = (first + wide, first + narrow, first - narrow, first - wide);
+        (into[0], into[7]) = (even0 + odd0 >> shift, even0 - odd0 >> shift);
+        (into[1], into[6]) = (even1 + odd1 >> shift, even1 - odd1 >> shift);
+        (into[2], into[5]) = (even2 + odd2 >> shift, even2 - odd2 >> shift);
+        (into[3], into[4]) = (even3 + odd3 >> shift, even3 - odd3 >> shift);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<int> Sum(Vector128<short> pairs, short first, short second) => Lanes.SumPairs(pairs, Vector128.Create((ushort)first | second << 16).AsInt16());
 
     [MethodImpl(Lanes.Hot)]
     private static void Transpose(ref EightShort r)
@@ -903,7 +951,7 @@ internal sealed class Jpeg : Rows
             Position = at;
         }
 
-        /// <summary>One block of a sequential file. Returns the position of the last coefficient that is not zero, or -1 for data that makes no sense.</summary>
+        /// <summary>One block of a sequential file. Returns the places of all coefficients but the first, joined by "or", or -1 for data that makes no sense.</summary>
         public int Block(Component c, scoped Span<short> block)
         {
             if (_count < 32) Fill();
@@ -923,7 +971,7 @@ internal sealed class Jpeg : Rows
             block[0] = (short)c.Previous;
             var table = c.Ac!;
             ReadOnlySpan<int> shortcut = table.Shortcut;
-            var (bits, count, end) = (_bits, _count, 0); // kept in registers; the fields are brought up to date before any call
+            var (bits, count, used) = (_bits, _count, 0); // kept in registers; the fields are brought up to date before any call
             for (var k = 1; k < 64; k++)
             {
                 if (count < 32)
@@ -941,18 +989,20 @@ internal sealed class Jpeg : Rows
                     if (k > 63)
                     {
                         (_bits, _count) = (bits, count);
-                        return (entry & 0xFF00) == Huffman.Nothing ? end : -1;
+                        return (entry & 0xFF00) == Huffman.Nothing ? used : -1;
                     }
-                    block[ZigZag[k]] = (short)(entry >> 16);
-                    end = k;
+                    var place = ZigZag[k];
+                    block[place] = (short)(entry >> 16);
+                    used |= place;
                     continue;
                 }
                 if (entry != 0)
                 {
                     k += entry >> 8 & 255;
                     if (k > 63) return -1;
-                    block[ZigZag[k]] = (short)Behind(entry, ref bits, ref count);
-                    end = k;
+                    var place = ZigZag[k];
+                    block[place] = (short)Behind(entry, ref bits, ref count);
+                    used |= place;
                     continue;
                 }
                 (_bits, _count) = (bits, count);
@@ -961,7 +1011,7 @@ internal sealed class Jpeg : Rows
                 size = symbol & 15;
                 if (size == 0)
                 {
-                    if (symbol != 0xF0) return end;
+                    if (symbol != 0xF0) return used;
                     k += 15;
                 }
                 else
@@ -969,12 +1019,12 @@ internal sealed class Jpeg : Rows
                     k += symbol >> 4;
                     if (k > 63) return -1;
                     block[ZigZag[k]] = (short)Signed(size);
-                    end = k;
+                    used |= ZigZag[k];
                 }
                 (bits, count) = (_bits, _count);
             }
             (_bits, _count) = (bits, count);
-            return end;
+            return used;
         }
 
         /// <summary>The value behind a code, when the table holds only its size.</summary>
