@@ -174,8 +174,10 @@ internal sealed partial class Av1Writer
     {
         if (_calm.Length == 0) return false;
         var (wide, sum, count) = (_columns >> 1, 0f, 0);
-        for (var y = row >> 1; y < row + size >> 1; y++)
-            for (var x = column >> 1; x < column + size >> 1; x++, count++) sum += _calm[y * wide + x];
+        // A partial block may have all four partitions but no samples past the frame.
+        int bottom = Math.Min(row + size, _rows) >> 1, right = Math.Min(column + size, _columns) >> 1;
+        for (var y = row >> 1; y < bottom; y++)
+            for (var x = column >> 1; x < right; x++, count++) sum += _calm[y * wide + x];
         return sum / count > 2 * MathF.Log2(T.Ac[_header.Quantizer] / 8f) + BigMargin;
     }
 

@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Kadr.Tests;
 
-/// <summary>The AVIF files we write. That other programs see the same in them is checked by <c>eng/compare_avif_writer.py</c>, with dav1d.</summary>
+/// <summary>The AVIF files we write, read back by our decoder and, where ffmpeg is installed, by dav1d.</summary>
 public sealed class AvifWriterTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -18,6 +18,54 @@ public sealed class AvifWriterTests
         foreach (var (width, height) in new[] { (1, 1), (1, 70), (70, 1), (2, 3), (8, 8), (9, 7), (16, 65), (63, 64), (64, 64), (65, 63), (97, 75), (130, 129), (200, 40) })
             foreach (var kind in Enum.GetValues<Kind>())
                 foreach (var quantizer in new[] { 1, 20, 90, 160, 255 }) Same(Drawn(kind, width, height), quantizer, $"{kind}, {width}×{height}, {quantizer}");
+    }
+
+    [Theory, InlineData(17, 17), InlineData(24, 32), InlineData(32, 24), InlineData(33, 33), InlineData(81, 87)]
+    public void Partial_blocks_use_only_available_samples(int width, int height)
+    {
+        Same(Drawn(Kind.Rough, width, height), 90, $"partial {width}x{height}");
+    }
+
+    /// <summary>Our decoder could share a mistake with the writer, dav1d does not.</summary>
+    [Fact]
+    public void Dav1d_sees_the_same_at_any_size()
+    {
+        if (Ffmpeg("-version") is not { } version || !version.Contains("libdav1d", StringComparison.Ordinal)) Assert.Skip("ffmpeg with dav1d is not installed.");
+        var random = new Random(17);
+        var cases = Enumerable.Range(0, 80).Select(_ => (Kind: (Kind)random.Next(5), Width: random.Next(1, 101), Height: random.Next(1, 101), Quantizer: random.Next(1, 256))).ToArray();
+        var folder = Directory.CreateTempSubdirectory("kadr-avif-").FullName;
+        try
+        {
+            Parallel.For(0, cases.Length, new() { MaxDegreeOfParallelism = 6 }, i =>
+            {
+                var (kind, width, height, quantizer) = cases[i];
+                var what = $"{kind}, {width}×{height}, {quantizer}";
+                var (file, planes) = Same(Drawn(kind, width, height), quantizer, what);
+                var path = Path.Combine(folder, i + ".avif");
+                File.WriteAllBytes(path, file);
+                Assert.Equal("", Ffmpeg($"-v error -c:v libdav1d -i \"{path}\" -f rawvideo -pix_fmt yuvj420p \"{path}.yuv\""));
+                Assert.True(planes.AsSpan().SequenceEqual(File.ReadAllBytes(path + ".yuv")), what);
+            });
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    /// <summary>What ffmpeg says, or null when it is not there.</summary>
+    private static string? Ffmpeg(string arguments)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ffmpeg", arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false })!;
+            var errors = process.StandardError.ReadToEndAsync(Ct);
+            return process.StandardOutput.ReadToEnd() + errors.GetAwaiter().GetResult();
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
     }
 
     [Fact]
@@ -77,22 +125,26 @@ public sealed class AvifWriterTests
         Assert.ThrowsAny<OperationCanceledException>(() => AvifWriter.Encode(Drawn(Kind.Rough, 64, 64), 80, ended.Token));
     }
 
-    private static void Same(Pixels picture, int quantizer, string what)
+    /// <summary>Checks the pixels, and returns the file with all planes one after another.</summary>
+    private static (byte[] File, byte[] Planes) Same(Pixels picture, int quantizer, string what)
     {
         var file = AvifWriter.Encode(picture, quantizer, out var writer, Ct);
         var read = AvifFile.Read(file);
         Assert.True(read is not null, what);
         var seen = Av1.Decode(read.Bytes(file, read.Main), picture.Width, picture.Height, out var missing, Ct);
         Assert.True(seen is not null, $"{what}: {missing}");
+        var planes = new List<byte>();
         for (var plane = 0; plane < 3; plane++)
         {
             var sub = plane == 0 ? 0 : 1;
             for (var y = 0; y < picture.Height + sub >> sub; y++)
             {
-                var at = y * seen.Strides[plane];
-                Assert.True(seen.Planes[plane].AsSpan(at, picture.Width + sub >> sub).SequenceEqual(writer.Frame.Planes[plane].AsSpan(at, picture.Width + sub >> sub)), $"{what}: plane {plane}, row {y}");
+                var line = seen.Planes[plane].AsSpan(y * seen.Strides[plane], picture.Width + sub >> sub);
+                Assert.True(line.SequenceEqual(writer.Frame.Planes[plane].AsSpan(y * seen.Strides[plane], line.Length)), $"{what}: plane {plane}, row {y}");
+                foreach (var pixel in line) planes.Add((byte)pixel);
             }
         }
+        return (file, [.. planes]);
     }
 
     private static Pixels Back(byte[] file) => Avif.Decode(file, 1_000_000, out _, Ct)!;

@@ -153,7 +153,10 @@ internal sealed partial class Av1Writer
                 var line = to.Slice(y * stride, wide);
                 // The first pixels come from the left edge, the others from the one above.
                 var first = Math.Clamp(-at - 1 >> finerAbove, 0, wide);
-                for (var x = first & ~7; x < wide; x += 8) Store(Between(above[(Edge + at + (x << finerAbove))..], finerAbove, (along << finerAbove) >> 1 & 31), line[x..]);
+                // A four-pixel row may lie entirely on the left prediction. Rounding
+                // its start down to a vector would then read a non-existent upper edge.
+                if (first < wide)
+                    for (var x = first & ~7; x < wide; x += 8) Store(Between(above[(Edge + at + (x << finerAbove))..], finerAbove, (along << finerAbove) >> 1 & 31), line[x..]);
                 along = (y << 6) - stepY;
                 for (var x = 0; x < first; x++, along -= stepY)
                 {

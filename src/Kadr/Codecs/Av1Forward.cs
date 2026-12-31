@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using T = Kadr.Codecs.Av1Tables;
 using V = System.Numerics.Vector<float>;
 
@@ -268,6 +269,12 @@ internal static class Av1Forward
         var sum = 0;
         if (Math.Min(wide, high) >= 8)
         {
+            if (Avx2.IsSupported && wide >= 16)
+            {
+                for (var y = 0; y < high; y += 8)
+                    for (var x = 0; x < wide; x += 16) sum += Rough16(picture[(y * stride + x)..], stride, guess[(y * wide + x)..], wide);
+                return sum >> 3;
+            }
             for (var y = 0; y < high; y += 8)
                 for (var x = 0; x < wide; x += 8) sum += Rough8(picture[(y * stride + x)..], stride, guess[(y * wide + x)..], wide);
             return sum >> 3;
@@ -306,6 +313,52 @@ internal static class Av1Forward
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static Vector128<uint> Wide(Vector128<ushort> values) => (values.AsUInt32() & Vector128.Create(0xFFFFu)) + (values.AsUInt32() >> 16);
+    }
+
+    /// <summary>The same for two blocks of 8×8 beside each other.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static int Rough16(ReadOnlySpan<ushort> picture, int stride, ReadOnlySpan<ushort> guess, int wide)
+    {
+        picture = picture[..(7 * stride + 16)];
+        guess = guess[..(7 * wide + 16)];
+        var a = Line(picture, 0, guess, 0);
+        var b = Line(picture, stride, guess, wide);
+        var c = Line(picture, 2 * stride, guess, 2 * wide);
+        var d = Line(picture, 3 * stride, guess, 3 * wide);
+        var e = Line(picture, 4 * stride, guess, 4 * wide);
+        var f = Line(picture, 5 * stride, guess, 5 * wide);
+        var g = Line(picture, 6 * stride, guess, 6 * wide);
+        var h = Line(picture, 7 * stride, guess, 7 * wide);
+        Sums(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h);
+        var (a0, a1, a2, a3) = (Avx2.UnpackLow(a, b).AsInt32(), Avx2.UnpackHigh(a, b).AsInt32(), Avx2.UnpackLow(c, d).AsInt32(), Avx2.UnpackHigh(c, d).AsInt32());
+        var (a4, a5, a6, a7) = (Avx2.UnpackLow(e, f).AsInt32(), Avx2.UnpackHigh(e, f).AsInt32(), Avx2.UnpackLow(g, h).AsInt32(), Avx2.UnpackHigh(g, h).AsInt32());
+        var (b0, b1) = (Avx2.UnpackLow(a0, a2).AsInt64(), Avx2.UnpackHigh(a0, a2).AsInt64());
+        var (b2, b3) = (Avx2.UnpackLow(a1, a3).AsInt64(), Avx2.UnpackHigh(a1, a3).AsInt64());
+        var (b4, b5) = (Avx2.UnpackLow(a4, a6).AsInt64(), Avx2.UnpackHigh(a4, a6).AsInt64());
+        var (b6, b7) = (Avx2.UnpackLow(a5, a7).AsInt64(), Avx2.UnpackHigh(a5, a7).AsInt64());
+        (a, b) = (Avx2.UnpackLow(b0, b4).AsInt16(), Avx2.UnpackHigh(b0, b4).AsInt16());
+        (c, d) = (Avx2.UnpackLow(b1, b5).AsInt16(), Avx2.UnpackHigh(b1, b5).AsInt16());
+        (e, f) = (Avx2.UnpackLow(b2, b6).AsInt16(), Avx2.UnpackHigh(b2, b6).AsInt16());
+        (g, h) = (Avx2.UnpackLow(b3, b7).AsInt16(), Avx2.UnpackHigh(b3, b7).AsInt16());
+        Sums(ref a, ref b, ref c, ref d, ref e, ref f, ref g, ref h);
+        var one = (Vector256.Abs(a) + Vector256.Abs(b)).AsUInt32();
+        var two = (Vector256.Abs(c) + Vector256.Abs(d)).AsUInt32();
+        var three = (Vector256.Abs(e) + Vector256.Abs(f)).AsUInt32();
+        var four = (Vector256.Abs(g) + Vector256.Abs(h)).AsUInt32();
+        var low = Vector256.Create(0xFFFFu);
+        return (int)Vector256.Sum((one & low) + (one >> 16) + (two & low) + (two >> 16) + (three & low) + (three >> 16) + (four & low) + (four >> 16));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static Vector256<short> Line(ReadOnlySpan<ushort> picture, int at, ReadOnlySpan<ushort> guess, int place) =>
+            (Vector256.Create(picture.Slice(at, 16)) - Vector256.Create(guess.Slice(place, 16))).AsInt16();
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Sums(ref Vector256<short> a, ref Vector256<short> b, ref Vector256<short> c, ref Vector256<short> d, ref Vector256<short> e, ref Vector256<short> f, ref Vector256<short> g, ref Vector256<short> h)
+    {
+        (a, b, c, d, e, f, g, h) = (a + e, b + f, c + g, d + h, a - e, b - f, c - g, d - h);
+        (a, b, c, d, e, f, g, h) = (a + c, b + d, a - c, b - d, e + g, f + h, e - g, f - h);
+        (a, b, c, d, e, f, g, h) = (a + b, a - b, c + d, c - d, e + f, e - f, g + h, g - h);
     }
 
     /// <summary>Eight rows of eight numbers become columns.</summary>
@@ -382,6 +435,7 @@ internal static class Av1Forward
             var b = guess.Slice(y * guessStride, wide);
             var line = to.Slice(y * wide, wide);
             var x = 0;
+            for (; x <= wide - Vector<ushort>.Count; x += Vector<ushort>.Count) Vector.AsVectorInt16(new Vector<ushort>(a[x..]) - new Vector<ushort>(b[x..])).CopyTo(line[x..]);
             for (; x <= wide - 8; x += 8) (Vector128.Create(a.Slice(x, 8)) - Vector128.Create(b.Slice(x, 8))).AsInt16().CopyTo(line[x..]);
             for (; x < wide; x++) line[x] = (short)(a[x] - b[x]);
         }
