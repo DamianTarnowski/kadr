@@ -10,7 +10,7 @@ public sealed class PhotoOverlay
 {
     private readonly Pixels _picture;
 
-    /// <summary>Reads the picture: any format that Kadr reads, usually a PNG or a lossless WebP with transparency.</summary>
+    /// <summary>Reads the picture: any format that <see cref="PhotoLimits"/> lets in by default, usually a PNG or a lossless WebP with transparency.</summary>
     /// <exception cref="ArgumentException">The picture cannot be read. It comes from the application and not from its users, so that is a mistake and not a result.</exception>
     public PhotoOverlay(ReadOnlySpan<byte> file)
     {

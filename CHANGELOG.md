@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.1.0-preview.6 (2026-12-31)
+
+Scans in TIFF, animations, HDR, documents found far more often, and files that stay as they are compressed.
+
+- `PhotoRequest.KeepEncoded`: when nothing about the picture has to change, it stays as it is compressed and loses nothing. Only the metadata goes, also the place where the photo was taken.
+- `PhotoPixels`: a picture that the program already has in memory, such as a page drawn by a PDF library, as RGBA, BGRA, BGRX, RGB, BGR or grey. `PhotoFormat.Pixels` stands for it in `PhotoResult.Done.Source`; it is not a format of files.
+- `PhotoResult.Done.AverageColor`: a colour to fill the place of the photo while it loads. `PhotoColor` turns into text as CSS writes it.
+- `PhotoResult.Done.Fingerprint`: 64 bits by which a photo is known again when it comes a second time in another size, quality or format. Null for a picture without anything on it. Not for documents: two on the same form have almost the same one. [What it can and cannot do](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md#knowing-a-photo-again).
+- `PhotoResult.Done.FileExtension`, beside `ContentType`.
+- `PhotoResult.Rejected.Source`: format and size of a photo that was refused, when they were known.
+- `PhotoInfo.IsTurned`: whether the picture is stored another way up.
+- `Photo.ProcessMany` decodes a photo only once for a thumbnail and a `Document` together, unless it is a JPEG.
+- HDR pictures in PQ or HLG (AVIF, PNG with `cICP`, ICC profiles with `cicp`) become ordinary sRGB pictures instead of coming out flat and grey. The light level in the file is used when it is there. Other photos are unchanged.
+- `PhotoRequest.KeepAnimation`: an animated GIF or WebP stays animated and is saved as an animated WebP, resized, cropped, padded or with a logo as a photo would be. Without it the result is the first frame, as before. `PhotoLimits.MaxFrames` (1000) and `MaxAnimationPixels` (250 million) limit the work, `PhotoResult.Done.Frames` tells how many frames there are, `PhotoInfo.Frames` and `Duration` what the file has.
+- TIFF files are read, page by page: 1 to 16 bits, grey, palette, RGB and CMYK, strips and tiles, unpacked or packed with PackBits, LZW, Deflate, fax (group 3 and 4) or JPEG. They are for scans and faxes, so they are let in only by `PhotoLimits.Default.Accepting(PhotoFormat.Tiff)`. `PhotoRequest.PageIndex` chooses the page, `PhotoInfo.Pages` counts them.
+- New reasons of a refusal, for whoever has a `switch` over them: `PhotoRejection.NoSuchPage`, for a `PageIndex` that the file does not have. A TIFF is now `FormatNotAllowed` by default; it was `NotSupported`.
+- `Document` finds the sheet much more often: of 98 photographed receipts that it had not learned from 56 are cut out rightly instead of 29, of 600 frames of the SmartDoc videos 440 instead of 269, with 2 of them cut wrongly, as before. In 744 photos without a sheet it sees one 3 times instead of 8. The end of a shadow is no longer taken for the end of the sheet, nor a stamp or a table printed on it for the sheet. White paper on white paper is still hard.
+- **To change in your code:** what says where the sheet of paper lies in a photo is now called a sheet, because files have pages too: `PhotoPage` is `PhotoSheet`, `Photo.FindPage` is `Photo.FindSheet`, `PhotoDocument.Page` and `PhotoResult.Done.Page` are `Sheet`. It works as before. The third argument of `FindSheet` is the page of a TIFF, so write `cancellationToken: ct` where a token stood there.
+- `PhotoDocument.Upright` turns a page photographed sideways or upside down so that its text is upright. When that is not clear the page stays as it was. It is off unless asked for. `PhotoResult.Done.Turned` tells what was done. Of 363 photos of printed documents 96% were put right, of 180 blurred frames of video 27%, none wrongly, and none that was upright was turned. It knows Latin, Cyrillic and Greek letters.
+- PNG files are read in a sixth to three quarters less time and written in about a third less. Photos take 0.1% more room on average, a single one at most 2%. Lossless WebP is read in a quarter less time.
+- [docs/moving.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/moving.md): from ImageSharp and SkiaSharp to Kadr.
+
 ## 0.1.0-preview.5 (2026-12-31)
 
 AVIF photos, and documents with a sharp shadow on them.

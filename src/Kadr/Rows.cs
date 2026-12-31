@@ -67,6 +67,25 @@ internal sealed class Converted : Rows
     public override void Skip(int rows) => _source.Skip(rows);
 }
 
+/// <summary>The same picture, with a look at it on the way.</summary>
+internal sealed class Seen : Rows
+{
+    private readonly Rows _source;
+
+    public Seen(Rows source) => (_source, Look, Width, Height) = (source, new(source.Width, source.Height), source.Width, source.Height);
+
+    public Look Look { get; }
+
+    public override bool Next(ReadOnlySpan<byte> file, Span<byte> row)
+    {
+        if (!_source.Next(file, row)) return false;
+        Look.Add(row);
+        return true;
+    }
+
+    public override void Skip(int rows) => _source.Skip(rows);
+}
+
 /// <summary>The same picture with something laid over it.</summary>
 internal sealed class Covered : Rows
 {

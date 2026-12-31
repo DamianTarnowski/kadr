@@ -54,7 +54,7 @@ public sealed class DecoderTests
         Assert.NotNull(Colour.Of(With(gamma), PhotoFormat.Png));
         Assert.Null(Colour.Of(With(Chunk("sRGB", [0]), gamma), PhotoFormat.Png)); // sRGB beats bare gamma
         Assert.Null(Colour.Of(With(Chunk("gAMA", [0, 0, 0xB1, 0x8F])), PhotoFormat.Png)); // 1/2.2, the old way to say sRGB
-        Assert.Same(Colour.Unknown, Colour.Of(With(Chunk("cICP", [9, 16, 0, 1])), PhotoFormat.Png)); // HDR
+        Assert.IsType<HighRange>(Colour.Of(With(Chunk("cICP", [9, 16, 0, 1])), PhotoFormat.Png));
         Assert.Same(Colour.Unknown, Colour.Of(With(Chunk("iCCP", "name\0\0garbage"u8.ToArray())), PhotoFormat.Png));
         Assert.Null(Colour.Of([.. file, .. p3], PhotoFormat.Png)); // after the picture it means nothing
 
@@ -264,7 +264,7 @@ public sealed class DecoderTests
         Assert.Equal(CorpusTests.BySkia(file).Rgba, Gif.Decode(file)!.Rgba);
     }
 
-    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp), InlineData(PhotoFormat.Avif)]
+    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp), InlineData(PhotoFormat.Avif), InlineData(PhotoFormat.Tiff)]
     public void Broken_files_give_null_and_never_throw(PhotoFormat format)
     {
         // KADR_FUZZ is the number of seconds for a long run, each time with other damage. A format may follow: "60 WebP".
@@ -273,35 +273,59 @@ public sealed class DecoderTests
         var seconds = wanted.Length > 0 ? int.Parse(wanted[0]) : 0;
         var seed = seconds > 0 ? Random.Shared.Next() : 23;
         var random = new Random(seed);
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"seed {seed}"); // known also when the test fails
         List<byte[]> files = format switch
         {
             PhotoFormat.Gif => [Samples.Gif(200, 150)],
             PhotoFormat.WebP => [Samples.WebP(60, 40, 255, 80), Samples.WebP(60, 40, 90, 30), Samples.WebP(60, 40, 90, null)],
-            PhotoFormat.Avif => [.. AvifTests.Samples],
+            PhotoFormat.Avif => [.. AvifTests.Samples, .. HighRangeTests.Photos().Where(file => PhotoHeader.DetectFormat(file) == PhotoFormat.Avif)],
+            PhotoFormat.Tiff => TiffTests.Samples,
             _ => [Samples.File(format, 40, 30)],
         };
         if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Path.Combine(corpus, format.ToString().ToLowerInvariant()) is var folder && Directory.Exists(folder))
             files = [.. Directory.GetFiles(folder).Select(File.ReadAllBytes).OrderBy(f => f.Length).Take(format == PhotoFormat.WebP ? 90 : 24)];
+        // One in five of the others moves.
+        if (format is PhotoFormat.Gif or PhotoFormat.WebP)
+            for (var i = files.Count / 5 + 3; i > 0; i--) files.Add(format == PhotoFormat.Gif ? MotionTests.Gif(i, 40, 30, 5) : MotionTests.WebPOf(i, 40, 30, 4));
         var until = DateTime.UtcNow.AddSeconds(Math.Max(seconds, 4));
         var (round, read) = (0, 0);
         for (; (seconds > 0 || round < 12_000) && DateTime.UtcNow < until; round++)
         {
             var broken = format == PhotoFormat.Avif && round % 3 == 0 ? AvifTests.Mixed(random) : random.Next(5) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
-            for (var i = random.Next(format == PhotoFormat.Avif && round % 3 == 0 ? 0 : 1, 7); i > 0; i--) broken[random.Next(random.Next(2) == 0 ? broken.Length : Math.Min(800, broken.Length))] = (byte)random.Next(256);
+            for (var i = random.Next(format == PhotoFormat.Avif && round % 3 == 0 ? 0 : 1, 7); i > 0; i--) broken[Place()] = (byte)random.Next(256);
             var part = broken.AsSpan(0, random.Next(4) == 0 ? random.Next(broken.Length) : broken.Length);
             var picture = format switch
             {
                 PhotoFormat.Jpeg when round % 3 == 0 => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000, default, false, new(random.Next(-5, 700), random.Next(-5, 700), random.Next(1, 700), random.Next(1, 700)), out _),
                 PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
+                PhotoFormat.Gif or PhotoFormat.WebP when round % files.Count >= files.Count * 4 / 5 && round % 4 > 0 => Moving(part),
                 PhotoFormat.WebP => WebP.Decode(part, 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),
-                PhotoFormat.Avif => Avif.Decode(part, 400_000, out _),
+                PhotoFormat.Avif => Avif.Decode(part, 400_000, out _, default, Colour.Of(part, format) as HighRange),
+                PhotoFormat.Tiff => Tiff.Decode(part, random.Next(random.Next(4) + 1), random.Next(4) == 0, 400_000, out _),
                 _ => Bmp.Decode(part, 400_000),
             };
             if (picture is not null) read++;
             Colour.Of(part, format)?.Apply(new(1, 1, new byte[4]));
-            if (format == PhotoFormat.Avif) Photo.Inspect(part);
+            if (format is PhotoFormat.Avif or PhotoFormat.Tiff) Photo.Inspect(part);
+
+            // Half of the damage goes where the file describes itself: at its beginning, and in our TIFF files at the end.
+            int Place()
+            {
+                if (random.Next(2) == 0) return random.Next(broken.Length);
+                var place = random.Next(Math.Min(format == PhotoFormat.Tiff ? 260 : 800, broken.Length));
+                return format == PhotoFormat.Tiff ? broken.Length - 1 - place : place;
+            }
         }
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{format}: {round} files, {read} still readable, seed {seed}");
+
+        // All frames up to the first damaged one.
+        static Pixels? Moving(ReadOnlySpan<byte> file)
+        {
+            if (!PhotoHeader.TryRead(file, out var header) || header.Pixels > 100_000 || Reel.Of(file, header) is not { Frames: > 0 and var frames } || frames != Photo.Inspect(file)!.Frames) return null;
+            var animation = new Animation(header);
+            for (var i = 0; i < Math.Min(frames, 8); i++) if (!animation.Next(file, default)) return null;
+            return animation.Canvas;
+        }
     }
 }

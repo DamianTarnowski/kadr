@@ -17,15 +17,16 @@ internal static class Resizer
     /// <summary>
     /// The part of the picture at the given size. Nothing outside of it leaves a trace, not even at the edges. A picture that was shrunk while decoding may end
     /// within its last pixels, at <paramref name="right"/> and <paramref name="bottom"/>. All of these count from the corner of the whole picture, of which
-    /// <paramref name="source"/> may be only the piece described by <paramref name="frame"/>.
+    /// <paramref name="source"/> may be only the piece described by <paramref name="frame"/>. Without <paramref name="solid"/> the way for transparent pictures is taken
+    /// even when nothing is transparent.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static Pixels Resize(Pixels source, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame = default)
+    public static Pixels Resize(Pixels source, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame = default, bool solid = true)
     {
         if (Plain(source.Width, source.Height, part, width, height, frame) is var (left, top)) return Copy(source, left, top, width, height);
         var across = new Weights(part.Left, part.Width, width, frame.Left, source.Width, right);
         var down = new Weights(part.Top, part.Height, height, frame.Top, source.Height, bottom);
-        if (across.Tame && down.Tame && source.Width >= 8 && new Solid(source, null, source.Width, across, down, width, height, ct).Whole(default) is { } solid) return solid;
+        if (solid && across.Tame && down.Tame && source.Width >= 8 && new Solid(source, null, source.Width, across, down, width, height, ct).Whole(default) is { } made) return made;
         return new Exact(source, null, source.Width, across, down, width, height, ct).Whole(default)!;
     }
 
@@ -175,7 +176,7 @@ internal static class Resizer
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static bool Opaque(ReadOnlySpan<byte> row)
+    internal static bool Opaque(ReadOnlySpan<byte> row)
     {
         var pixels = MemoryMarshal.Cast<byte, uint>(row);
         var together = Vector<uint>.AllBitsSet;
