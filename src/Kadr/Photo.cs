@@ -16,7 +16,7 @@ public static class Photo
 
     /// <summary>
     /// Makes several results of one photo, for example a thumbnail, a card and a full view. They come in the order of the requests, each of them finished or
-    /// rejected on its own. The photo is read only once, which takes less time than one call for each; only a JPEG is read again for a <see cref="PhotoRequest.Document"/>. A small
+    /// rejected on its own. The photo is read only once, which takes less time than one call for each; only for a <see cref="PhotoRequest.Document"/> it is read again when it is a JPEG or when another result is large. A small
     /// result may differ from what it would be alone, though not visibly: then it is made from a photo that is already read smaller. The results wait in memory for each other.
     /// </summary>
     /// <inheritdoc cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)" path="/exception"/>
@@ -111,11 +111,15 @@ public static class Photo
     {
         if (pixels.Width == 0) throw new ArgumentException("There are no pixels.", nameof(pixels));
         ct.ThrowIfCancellationRequested();
-        if (requests.Length == 0) return [];
         var header = new PhotoHeader(PhotoFormat.Pixels, pixels.Width, pixels.Height);
-        var results = CheckSize(pixels.Width, pixels.Height, limits) is { } no ? All(no, requests)
-            : Engine.Process(default, header, 0, requests, limits, ct, ready: new(pixels.Width, pixels.Height, pixels.ToRgba(ct)));
-        for (var i = 0; i < results.Length; i++) if (requests[i].PageIndex > 0) results[i] = NoPage(requests[i].PageIndex, 1);
+        if (CheckSize(pixels.Width, pixels.Height, limits) is { } no) return From(header, All(no, requests));
+        var results = Array.ConvertAll(requests, request => (PhotoResult)NoPage(request.PageIndex, 1));
+        var some = Array.FindAll(requests, request => request.PageIndex == 0);
+        if (some.Length > 0)
+        {
+            var made = Engine.Process(default, header, 0, some, limits, ct, ready: new(pixels.Width, pixels.Height, pixels.ToRgba(ct)));
+            for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].PageIndex == 0) results[i] = made[next++];
+        }
         return From(header, results);
     }
 
@@ -180,15 +184,16 @@ public static class Photo
             if (format == PhotoFormat.Tiff) Codecs.Tiff.Size(data, 0, out missing);
             return NotSupported(format, missing) ?? new(PhotoRejection.Damaged, $"The {format} header is damaged.");
         }
-        if (page > 0)
+        if (page > 0 && format == PhotoFormat.Tiff)
         {
-            var pages = 1;
-            if (format == PhotoFormat.Tiff) Codecs.Tiff.Kind(data, out pages);
+            header = default; // that was the first page
+            Codecs.Tiff.Kind(data, out var pages);
             if (page >= pages) return NoPage(page, pages);
             if (Codecs.Tiff.Size(data, page, out _) is not var (width, height)) return new(PhotoRejection.Damaged, $"The page with the index {page} is damaged.");
             header = new(format, width, height);
         }
         if (CheckSize(header.Width, header.Height, limits) is { } no) return no;
+        if (page > 0 && format != PhotoFormat.Tiff) return NoPage(page, 1);
         if (format != PhotoFormat.Avif) return null;
         Codecs.Avif.Size(data, out var stored, out _);
         return CheckSize(stored.Width, stored.Height, limits);

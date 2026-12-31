@@ -85,7 +85,6 @@ internal static class Engine
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
         if (orientation == 1 && (colour is null || colour == Colour.Unknown) && orders.Exists(order => order.Request.KeepEncoded && order.Same(header)) && Bare.Of(data, header) is { } bare)
         {
-            data = bare.File; // so that whoever gets this file gets one that has been read in full
             var given = false;
             for (var i = 0; i < orders.Count; i++)
             {
@@ -93,10 +92,16 @@ internal static class Engine
                 orders[i] = orders[i] with { Kept = given ? bare with { File = [.. bare.File] } : bare }; // whoever changes the bytes of one result must not change another
                 given = true;
             }
+            if (given) data = bare.File; // so that whoever gets this file gets one that has been read in full
         }
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
         string? missing = null;
         var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, page, limits, ref colour, out missing, ct);
+        if (jpeg is null && picture is null)
+        {
+            if (left is not null) (left.Tried, left.Missing) = (true, missing);
+            return Damaged();
+        }
         var frame = jpeg?.Frame ?? new(0, 0, picture?.Width ?? 0, picture?.Height ?? 0);
         // The decoder must have seen the picture that was checked against the limits, not another one hidden in the same file.
         if (Shrunk(header, frame) is not { } shrunk) return Damaged();
@@ -108,22 +113,17 @@ internal static class Engine
         var early = colour is { LevelsFromSrgb: > 2 } ? colour : null;
         var late = early is null ? colour : null;
         if (jpeg is not null) return FromRows(data, jpeg);
-        if (picture is null)
-        {
-            if (left is not null) (left.Tried, left.Missing) = (true, missing);
-            return Damaged();
-        }
 
-        early?.Apply(picture, ct);
+        early?.Apply(picture!, ct);
         for (var i = 0; i < orders.Count; i++)
         {
-            var small = Resizer.Resize(picture, orders[i].Part.Scale(shrunk), right, bottom, orders[i].Across, orders[i].Down, ct, frame);
+            var small = Resizer.Resize(picture!, orders[i].Part.Scale(shrunk), right, bottom, orders[i].Across, orders[i].Down, ct, frame);
             // What comes next writes over the pixels, and the large picture is still needed until the last of the results.
             if (i == orders.Count - 1)
             {
                 if (left is not null && ready is not null && small == picture) small = small with { Rgba = [.. small.Rgba] }; // the document is made of the same pixels
                 // Next to a large result it would take too much memory.
-                if (left is not null && small.Rgba.Length <= picture.Rgba.Length / 4) (left.Tried, left.Picture, left.Colour) = (true, picture, late);
+                if (left is not null && small.Rgba.Length <= picture!.Rgba.Length / 4) (left.Tried, left.Picture, left.Colour) = (true, picture, late);
                 picture = null!;
             }
             else if (small == picture) small = small with { Rgba = [.. small.Rgba] };
