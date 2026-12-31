@@ -75,7 +75,7 @@ internal ref partial struct Av1Tile
             for (var i = 0; i < high; i++) above.Slice(Edge, wide).CopyTo(to[(i * stride)..]);
         else if (angle == 180)
             for (var i = 0; i < high; i++) to.Slice(i * stride, wide).Fill(left[Edge + i]);
-        else if (angle > 0) Slanted(plane, to, stride, above, left, hasLeft, hasAbove, endX, endY, wide, high, angle);
+        else if (angle > 0) Slanted(_room, _sequence.EdgeFilter, plane == 0 ? _smoothNear : _smoothNearUv, _depth, to, stride, hasLeft, hasAbove, endX, endY, wide, high, angle);
         else if (mode == Paeth) Nearest(to, stride, above[(Edge - 1)..], left[(Edge - 1)..], wide, high);
         else Fading(to, stride, above.Slice(Edge, wide), left.Slice(Edge, high), mode);
 
@@ -107,7 +107,7 @@ internal ref partial struct Av1Tile
 
     /// <summary>Whichever of the pixels to the left, above and in the corner is nearest to what they together point at.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static void Nearest(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int wide, int high)
+    public static void Nearest(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int wide, int high)
     {
         int corner = above[0];
         above = above.Slice(1, wide);
@@ -126,7 +126,7 @@ internal ref partial struct Av1Tile
 
     /// <summary>From the edges to the opposite corners, in one direction or in both.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static void Fading(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int mode)
+    public static void Fading(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int mode)
     {
         var acrossWeights = T.Smooth.Slice(above.Length - 4, above.Length);
         var downWeights = T.Smooth.Slice(left.Length - 4, left.Length);
@@ -150,7 +150,7 @@ internal ref partial struct Av1Tile
 
     /// <summary>Always 4×2 pixels from the 7 around them, which may be predicted themselves.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static void FromPixelToPixel(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int wide, int high, ReadOnlySpan<sbyte> taps, int most)
+    public static void FromPixelToPixel(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int wide, int high, ReadOnlySpan<sbyte> taps, int most)
     {
         for (var y = 0; y < high; y += 2)
             for (var x = 0; x < wide; x += 4)
@@ -170,33 +170,16 @@ internal ref partial struct Av1Tile
 
     /// <summary>The edges go on at an angle. Before that they are smoothed, or get twice as many pixels when the block is small.</summary>
     [MethodImpl(Lanes.Hot)]
-    private void Slanted(int plane, Span<ushort> to, int stride, Span<ushort> above, Span<ushort> left, bool hasLeft, bool hasAbove, int endX, int endY, int wide, int high, int angle)
+    public static void Slanted(Av1Room room, bool smoothed, bool smooth, int depth, Span<ushort> to, int stride, bool hasLeft, bool hasAbove, int endX, int endY, int wide, int high, int angle)
     {
-        var (finerAbove, finerLeft) = (0, 0);
-        if (_sequence.EdgeFilter)
-        {
-            var sum = wide + high;
-            if (angle is > 90 and < 180 && sum >= 24)
-                above[Edge - 1] = left[Edge - 1] = (ushort)(left[Edge] * 5 + above[Edge - 1] * 6 + above[Edge] * 5 + 8 >> 4);
-            var smooth = plane == 0 ? _smoothNear : _smoothNearUv;
-            if (hasAbove) Soften(above, Math.Min(wide, endX) + (angle < 90 ? high : 0) + 1, Strength(sum, smooth, Math.Abs(angle - 90)));
-            if (hasLeft) Soften(left, Math.Min(high, endY) + (angle > 180 ? wide : 0) + 1, Strength(sum, smooth, Math.Abs(angle - 180)));
-            if (Math.Abs(angle - 90) < 40 && sum <= (smooth ? 8 : 16))
-            {
-                finerAbove = 1;
-                Refine(above, wide + (angle < 90 ? high : 0));
-            }
-            if (Math.Abs(angle - 180) < 40 && sum <= (smooth ? 8 : 16))
-            {
-                finerLeft = 1;
-                Refine(left, high + (angle > 180 ? wide : 0));
-            }
-        }
+        var (finerAbove, finerLeft) = smoothed ? PrepareEdges(room, smooth, depth, hasLeft, hasAbove, endX, endY, wide, high, angle) : (0, 0);
+        var above = room.Above.AsSpan();
+        var left = room.Side.AsSpan();
         if (angle < 90) FromAbove(to, stride, above[Edge..], wide, high, T.Steps[angle], finerAbove);
         else if (angle > 180)
         {
             // The same as from above with both directions exchanged.
-            var turned = _room.Turned.AsSpan(0, wide * high);
+            var turned = room.Turned.AsSpan(0, wide * high);
             FromAbove(turned, high, left[Edge..], high, wide, T.Steps[270 - angle], finerLeft);
             for (var y = 0; y < high; y++)
             {
@@ -205,6 +188,31 @@ internal ref partial struct Av1Tile
             }
         }
         else FromBoth(to, stride, above, left, wide, high, T.Steps[180 - angle], T.Steps[angle - 90], finerAbove, finerLeft);
+    }
+
+    /// <summary>Smooths the edges for an angle, or puts pixels between theirs, and tells where that was done.</summary>
+    [MethodImpl(Lanes.Hot)]
+    public static (int Above, int Left) PrepareEdges(Av1Room room, bool smooth, int depth, bool hasLeft, bool hasAbove, int endX, int endY, int wide, int high, int angle)
+    {
+        var above = room.Above.AsSpan();
+        var left = room.Side.AsSpan();
+        var (finerAbove, finerLeft) = (0, 0);
+        var sum = wide + high;
+        if (angle is > 90 and < 180 && sum >= 24)
+            above[Edge - 1] = left[Edge - 1] = (ushort)(left[Edge] * 5 + above[Edge - 1] * 6 + above[Edge] * 5 + 8 >> 4);
+        if (hasAbove) Soften(above, Math.Min(wide, endX) + (angle < 90 ? high : 0) + 1, Strength(sum, smooth, Math.Abs(angle - 90)));
+        if (hasLeft) Soften(left, Math.Min(high, endY) + (angle > 180 ? wide : 0) + 1, Strength(sum, smooth, Math.Abs(angle - 180)));
+        if (Math.Abs(angle - 90) < 40 && sum <= (smooth ? 8 : 16))
+        {
+            finerAbove = 1;
+            Refine(above, wide + (angle < 90 ? high : 0), depth);
+        }
+        if (Math.Abs(angle - 180) < 40 && sum <= (smooth ? 8 : 16))
+        {
+            finerLeft = 1;
+            Refine(left, high + (angle > 180 ? wide : 0), depth);
+        }
+        return (finerAbove, finerLeft);
     }
 
     [MethodImpl(Lanes.Hot)]
@@ -274,7 +282,7 @@ internal ref partial struct Av1Tile
 
     /// <summary>Puts a pixel between every two of the edge.</summary>
     [MethodImpl(Lanes.Hot)]
-    private readonly void Refine(Span<ushort> edge, int count)
+    private static void Refine(Span<ushort> edge, int count, int depth)
     {
         Span<ushort> before = stackalloc ushort[35];
         before[0] = edge[Edge - 1];
@@ -284,7 +292,7 @@ internal ref partial struct Av1Tile
         for (var i = 0; i < count; i++)
         {
             var between = 9 * (before[i + 1] + before[i + 2]) - before[i] - before[i + 3] + 8 >> 4;
-            edge[Edge + 2 * i - 1] = (ushort)Math.Clamp(between, 0, (1 << _depth) - 1);
+            edge[Edge + 2 * i - 1] = (ushort)Math.Clamp(between, 0, (1 << depth) - 1);
             edge[Edge + 2 * i] = before[i + 2];
         }
     }

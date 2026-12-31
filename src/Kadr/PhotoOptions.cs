@@ -61,6 +61,9 @@ public enum PhotoOutput
     /// where that would have to lose quality to keep to <see cref="PhotoRequest.MaxOutputBytes"/>, and lossy for everything else. The result tells which it was.
     /// </summary>
     Auto,
+
+    /// <summary>AVIF, smaller than WebP at the same look and much slower to write. Without transparency.</summary>
+    Avif,
 }
 
 /// <summary>How the photo meets the requested size. None of the ways enlarges it.</summary>

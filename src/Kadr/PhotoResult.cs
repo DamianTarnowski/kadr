@@ -74,6 +74,7 @@ public abstract class PhotoResult
         {
             PhotoOutput.Jpeg => "image/jpeg",
             PhotoOutput.Png => "image/png",
+            PhotoOutput.Avif => "image/avif",
             _ => "image/webp",
         };
 

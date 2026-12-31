@@ -124,7 +124,7 @@ internal ref partial struct Av1Tile
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Learn(Span<ushort> odds, int value, int values)
+    public static void Learn(Span<ushort> odds, int value, int values)
     {
         var used = odds[^1];
         var rate = 3 + (used > 15 ? 1 : 0) + (used > 31 ? 1 : 0) + (values > 3 ? 2 : 1);

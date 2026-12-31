@@ -184,7 +184,7 @@ internal static class Engine
         if (request.Fit == PhotoFit.Pad) picture = Pad(picture, order.Width, order.Height);
         if (picture.Width > order.Width || picture.Height > order.Height) picture = Cut(picture, order.Width, order.Height, ct);
         if (request.Background is { } background) Flatten(picture, background);
-        else if (request.Output == PhotoOutput.Jpeg) Flatten(picture, PhotoColor.White);
+        else if (request.Output is PhotoOutput.Jpeg or PhotoOutput.Avif) Flatten(picture, PhotoColor.White);
         else Erase(picture);
         request.Overlay?.For(picture.Width, picture.Height, ct).Cover(picture);
         ct.ThrowIfCancellationRequested();
@@ -221,6 +221,7 @@ internal static class Engine
             PhotoOutput.Png => (Png.Encode(picture, ct: ct), null),
             PhotoOutput.WebPLossless => (WebP.EncodeLossless(picture, ct), null),
             PhotoOutput.Jpeg => Fitting(quality => JpegWriter.Encode(picture, quality, FullChroma(quality, request.Document is not null), ct), JpegWriter.Percent, request),
+            PhotoOutput.Avif => Fitting(quality => AvifWriter.Encode(picture, quality, ct), AvifWriter.Step, request),
             _ => Fitting(quality => WebP.EncodeLossy(picture, quality, ref alpha, ct), Vp8Writer.Step, request),
         };
     }

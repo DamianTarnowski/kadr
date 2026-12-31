@@ -295,6 +295,17 @@ internal sealed class Av1Header
         return bits.Ended || h.Grain is { Broken: true } ? null : h;
     }
 
+    /// <summary>For the encoder: as few tiles as the format allows, all of the same size, and whether it would allow more.</summary>
+    public (bool Columns, bool Rows) LayTiles()
+    {
+        var shift = Sequence.Big ? 5 : 4;
+        var (across, down) = (Columns + (1 << shift) - 1 >> shift, Rows + (1 << shift) - 1 >> shift);
+        TileColumnsLog = Log(4096 >> shift + 2, across);
+        TileRowsLog = Math.Max(Log(4096 * 2304 >> 2 * (shift + 2), across * down) - TileColumnsLog, 0);
+        (TileColumns, TileRows) = (Even(across, TileColumnsLog, shift, Columns), Even(down, TileRowsLog, shift, Rows));
+        return (TileColumnsLog < Log(1, Math.Min(across, MaxTiles)), TileRowsLog < Log(1, Math.Min(down, MaxTiles)));
+    }
+
     private bool Tiles(ref Av1Bits bits)
     {
         var shift = Sequence.Big ? 5 : 4;
