@@ -38,7 +38,7 @@ public sealed record Work(string Name, string Input, int[] Sides, Format Format)
     private int Quality(string name) => Format switch
     {
         Format.WebPLossless => 75,
-        Format.Avif => name switch { "NetVips" => 60, "Magick.NET" => 60, _ => 80 },
+        Format.Avif => name switch { "NetVips" => 61, "Magick.NET" => 62, _ => 80 },
         _ => 80,
     };
 }
@@ -77,7 +77,7 @@ public class Speed
 
     public static IEnumerable<Result> Measure(string name, ILibrary library, string folder, string mode, bool precise, string only)
     {
-        (_name, _library, _folder, _warm) = (name, library, folder, precise ? 25 : 10);
+        (_name, _library, _folder, _warm) = (name, library, folder, precise ? 15 : 10);
         foreach (var work in Work.All.Where(w => w.Name.Contains(only, StringComparison.OrdinalIgnoreCase)))
             try { work.Run(library, name, File.ReadAllBytes(Path.Combine(folder, work.Input))); Processor[work] = []; }
             catch (NotSupportedException) { }

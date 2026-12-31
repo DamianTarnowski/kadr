@@ -12,7 +12,7 @@ public sealed class WithNetVips : ILibrary
 
     public byte[] Make(byte[] photo, int side, Format format, int quality)
     {
-        using var image = side == 0 ? Image.NewFromBuffer(photo, access: Enums.Access.Sequential) : Small(photo, side);
+        using var image = side == 0 ? Image.NewFromBuffer(photo, access: Enums.Access.Sequential, failOn: Enums.FailOn.Truncated) : Small(photo, side);
         return Save(image, format, quality);
     }
 
@@ -33,7 +33,8 @@ public sealed class WithNetVips : ILibrary
         return image.JpegsaveBuffer();
     }
 
-    private static Image Small(byte[] photo, int side) => Image.ThumbnailBuffer(photo, side, height: side, size: Enums.Size.Down, outputProfile: "srgb");
+    // In libvips 8.18.8 failOn changes nothing here: a photo that was cut off still becomes a thumbnail. NewFromBuffer respects it, but does not decode small.
+    private static Image Small(byte[] photo, int side) => Image.ThumbnailBuffer(photo, side, height: side, size: Enums.Size.Down, outputProfile: "srgb", failOn: Enums.FailOn.Truncated);
 
     private static byte[] Save(Image image, Format format, int quality) => format switch
     {

@@ -122,7 +122,18 @@ public static class Judge
         }
         return sum / meanA.Length;
 
-        static double[] Times(double[] a, double[] b) => [.. a.Zip(b, (x, y) => x * y)];
+        static void Add(Span<double> to, ReadOnlySpan<double> from, double weight)
+        {
+            for (var i = 0; i < to.Length; i++) to[i] += weight * from[i];
+        }
+
+        static double[] Times(double[] a, double[] b)
+        {
+            var result = new double[a.Length];
+            for (var i = 0; i < a.Length; i++) result[i] = a[i] * b[i];
+            return result;
+        }
+
         double[] Blur(double[] from)
         {
             var window = new double[11];
@@ -130,8 +141,8 @@ public static class Judge
             var total = window.Sum();
             var (w, h) = (width - 10, height - 10);
             var (across, result) = (new double[w * height], new double[w * h]);
-            for (var y = 0; y < height; y++) for (var x = 0; x < w; x++) for (var k = 0; k < 11; k++) across[y * w + x] += window[k] / total * from[y * width + x + k];
-            for (var y = 0; y < h; y++) for (var k = 0; k < 11; k++) for (var x = 0; x < w; x++) result[y * w + x] += window[k] / total * across[(y + k) * w + x];
+            for (var y = 0; y < height; y++) for (var k = 0; k < 11; k++) Add(across.AsSpan(y * w, w), from.AsSpan(y * width + k, w), window[k] / total);
+            for (var y = 0; y < h; y++) for (var k = 0; k < 11; k++) Add(result.AsSpan(y * w, w), across.AsSpan((y + k) * w, w), window[k] / total);
             return result;
         }
     }

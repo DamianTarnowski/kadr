@@ -5,7 +5,7 @@ using PhotoSauce.NativeCodecs.Libwebp;
 
 namespace Kadr.Compare;
 
-/// <summary>Its default settings, which resize in linear light, turn the photo and convert it to sRGB, but without the sharpening, as nobody else sharpens here.</summary>
+/// <summary>Its default settings, which resize in linear light, and turn the photo, but without the sharpening, as nobody else sharpens here.</summary>
 public sealed class WithMagicScaler : ILibrary
 {
     public WithMagicScaler() => CodecManager.Configure(codecs =>
@@ -19,7 +19,7 @@ public sealed class WithMagicScaler : ILibrary
 
     public byte[] Make(byte[] photo, int side, Format format, int quality)
     {
-        var settings = new ProcessImageSettings { Width = side, Height = side, ResizeMode = CropScaleMode.Max, Sharpen = false };
+        var settings = new ProcessImageSettings { Width = side, Height = side, ResizeMode = CropScaleMode.Max, ColorProfileMode = ColorProfileMode.ConvertToSrgb, Sharpen = false };
         SetFormat(settings, format switch
         {
             Format.Jpeg => ImageMimeTypes.Jpeg,

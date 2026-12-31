@@ -167,7 +167,7 @@ public static class Pictures
         }
     }
 
-    /// <summary>A JPEG of a few kilobytes whose header says 400 million pixels.</summary>
+    /// <summary>A JPEG of less than a kilobyte whose header says 400 million pixels.</summary>
     public static byte[] LyingJpeg()
     {
         using var bitmap = new SKBitmap(new SKImageInfo(256, 256, SKColorType.Rgba8888, SKAlphaType.Opaque));

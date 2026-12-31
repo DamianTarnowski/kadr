@@ -20,6 +20,7 @@ public sealed class WithMagick : ILibrary
     public byte[][] MakeMany(byte[] photo, int[] sides, int quality)
     {
         using var largest = Read(photo, sides[0]);
+        largest.Thumbnail(Inside(sides[0]));
         return [.. sides.Select(side =>
         {
             using var image = largest.Clone();
@@ -38,12 +39,18 @@ public sealed class WithMagick : ILibrary
     {
         var settings = new MagickReadSettings();
         if (side > 0) settings.SetDefines(new JpegReadDefines { Size = new MagickGeometry((uint)side * 2, (uint)side * 2) });
-        return new(photo, settings);
+        // A photo that was cut off is only a warning: https://github.com/dlemstra/Magick.NET/blob/main/docs/ExceptionHandling.md.
+        var image = new MagickImage();
+        image.Warning += (_, e) => throw new InvalidDataException(e.Message);
+        image.Read(photo, settings);
+        return image;
     }
+
+    private static MagickGeometry Inside(int side) => new((uint)side, (uint)side) { Greater = true };
 
     private static byte[] Save(IMagickImage<byte> image, int side, Format format, int quality)
     {
-        if (side > 0) image.Thumbnail(new MagickGeometry((uint)side, (uint)side) { Greater = true });
+        if (side > 0) image.Thumbnail(Inside(side));
         image.AutoOrient();
         if (image.GetColorProfile() is not null) image.TransformColorSpace(ColorProfiles.SRGB);
         image.Strip();

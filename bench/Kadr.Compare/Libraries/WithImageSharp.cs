@@ -9,7 +9,7 @@ namespace Kadr.Compare;
 
 /// <summary>
 /// DecoderOptions.TargetSize lets a JPEG be decoded small: https://docs.sixlabors.com/articles/imagesharp/resize.html. The filter is the library's default for resizing, because the one
-/// for decoding, Box, is coarser. Version 3 cannot convert a colour profile, so that step is missing; the photo measured has none.
+/// for decoding, Box, is coarser. Version 3 cannot convert a colour profile, so a photo that has one keeps it.
 /// </summary>
 public sealed class WithImageSharp : ILibrary
 {
@@ -44,6 +44,8 @@ public sealed class WithImageSharp : ILibrary
     {
         var image = Image.Load(new DecoderOptions { TargetSize = side == 0 ? null : new Size(side, side), Sampler = KnownResamplers.Bicubic }, photo);
         image.Mutate(x => x.AutoOrient());
+        // In 3.1.12 the encoder for JPEG keeps EXIF even with SkipMetadata.
+        (image.Metadata.ExifProfile, image.Metadata.XmpProfile, image.Metadata.IptcProfile) = (null, null, null);
         return image;
     }
 

@@ -58,7 +58,7 @@ if (chosen.Contains("speed"))
 {
     var results = new List<Speed.Result>();
     // On a machine with other work the libraries take turns, so that a quiet moment does not fall to one of them only.
-    for (var round = 0; round < (precise ? 3 : 1); round++)
+    for (var round = 0; round < (precise ? 2 : 1); round++)
         foreach (var mode in new[] { "one", "default" }.Where(m => Option("mode", m) == m))
             foreach (var name in names)
             {
@@ -76,7 +76,7 @@ if (chosen.Contains("speed"))
         }.Select(t => $"| {t.Title} | {string.Join(" | ", names)} |\n|---|{string.Concat(names.Select(_ => "---|"))}\n" + string.Concat(mode.GroupBy(r => r.Work)
             .Select(w => $"| {w.Key} | {string.Join(" | ", names.Select(n => w.Where(r => r.Library == n).ToArray() is { Length: > 0 } r ? t.Value(r) : "–"))} |\n")))));
 }
-if (chosen.Contains("published")) Write("published", Published.Table(names, Option("rid", RuntimeInformation.RuntimeIdentifier), Path.Combine(output, "published"), Path.Combine(input, "small.jpg")));
+if (chosen.Contains("published")) Write("published", Published.Table(names, Option("rid", Published.Here), Path.Combine(output, "published"), Path.Combine(input, "small.jpg")));
 
 void Write(string name, string text)
 {

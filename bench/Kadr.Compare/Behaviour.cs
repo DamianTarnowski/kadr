@@ -25,7 +25,7 @@ public static class Behaviour
             ("half.jpg", photo[..(photo.Length * 6 / 10)], [("JPEG cut off at 60%", Damaged)]),
             ("half.png", screenshot[..(screenshot.Length * 6 / 10)], [("PNG cut off at 60%", Damaged)]),
             ("huge.png", Pictures.HugePng(), [("PNG of 50 KB with 400 million pixels", Cost)]),
-            ("lying.jpg", Pictures.LyingJpeg(), [("JPEG of 2 KB that claims 400 million pixels", Cost)]),
+            ("lying.jpg", Pictures.LyingJpeg(), [("JPEG of 1 KB that claims 400 million pixels", Cost)]),
         ];
         var text = new StringBuilder();
         foreach (var careful in new[] { false, true })

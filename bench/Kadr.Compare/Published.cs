@@ -14,6 +14,9 @@ public static class Published
         ["MagicScaler"] = ("WithMagicScaler", ["PhotoSauce.MagicScaler", "PhotoSauce.NativeCodecs.Libjpeg", "PhotoSauce.NativeCodecs.Libpng", "PhotoSauce.NativeCodecs.Libwebp"]),
     };
 
+    /// <summary>This system as packages name it. RuntimeInformation may name the distribution, which they do not know.</summary>
+    public static string Here => $"{(OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : "linux")}-{RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()}";
+
     public static string Table(string[] names, string rid, string folder, string photo)
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
@@ -49,7 +52,6 @@ public static class Published
                     <CopyDebugSymbolFilesFromPackages>false</CopyDebugSymbolFilesFromPackages>
                     <StripSymbols>true</StripSymbols>
                     <InvariantGlobalization>true</InvariantGlobalization>
-                    <DirectoryPackagesPropsPath>{Path.Combine(root.FullName, "Directory.Packages.props")}</DirectoryPackagesPropsPath>
                     <NoWarn>$(NoWarn);NU1901;NU1902;NU1903;NU1904</NoWarn>
                   </PropertyGroup>
                   <ItemGroup>
@@ -59,8 +61,8 @@ public static class Published
                   </ItemGroup>
                 </Project>
                 """);
-            // The generated projects stand alone, whatever folder they are made in.
-            File.WriteAllText(Path.Combine(project, "Directory.Build.props"), "<Project />");
+            // The generated projects have the versions of this one and nothing else of the folder they are made in.
+            File.WriteAllText(Path.Combine(project, "Directory.Build.props"), $"<Project><PropertyGroup><DirectoryPackagesPropsPath>{Path.Combine(root.FullName, "Directory.Packages.props")}</DirectoryPackagesPropsPath></PropertyGroup></Project>");
             File.WriteAllText(Path.Combine(project, "Program.cs"), use == "" ? "Console.WriteLine(File.ReadAllBytes(args[0]).Length);"
                 : $"File.WriteAllBytes(args[1], new Kadr.Compare.{use}().Make(File.ReadAllBytes(args[0]), 480, Kadr.Compare.Format.WebP, 80));");
             var start = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true, WorkingDirectory = project };
@@ -80,7 +82,7 @@ public static class Published
 
         string Works(string published)
         {
-            if (rid != RuntimeInformation.RuntimeIdentifier) return "not tried here";
+            if (rid != Here) return "not tried here";
             var (program, result) = (Path.Combine(published, OperatingSystem.IsWindows() ? "App.exe" : "App"), Path.Combine(folder, "result.webp"));
             File.Delete(result);
             using var run = Process.Start(new ProcessStartInfo(program, [photo, result]) { RedirectStandardError = true })!;

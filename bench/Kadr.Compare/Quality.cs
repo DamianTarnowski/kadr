@@ -65,15 +65,17 @@ public static class Quality
             foreach (var name in names)
             {
                 var library = makers.Single(m => m.Name == name).Create();
+                library.OneThread(); // the photos are already spread over the cores
                 var points = new (double Size, double Ssim)[photos.Length, qualities.Length];
                 try { library.Make(photos[0], 0, format, 80); }
                 catch (NotSupportedException) { text.Append($"| {name} | cannot write it |{string.Concat(Enumerable.Repeat(" |", 2 + targets.Length))}\n"); continue; }
-                Parallel.For(0, photos.Length * qualities.Length, i =>
+                Parallel.For(0, photos.Length * qualities.Length, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, i =>
                 {
                     var (p, q) = (i / qualities.Length, i % qualities.Length);
                     var file = library.Make(photos[p], 0, format, qualities[q]);
                     points[p, q] = (Math.Log(file.Length), Judge.Ssim(exact[p].Values, Shown.Of(file).Rgba, exact[p].Width, exact[p].Height));
                 });
+                Console.Error.WriteLine($"{format} by {name}: done");
                 var all = Enumerable.Range(0, photos.Length).ToArray();
                 var at80 = Array.IndexOf(qualities, 80);
                 var mean = qualities.Select((_, q) => all.Average(p => points[p, q].Ssim)).ToArray();
