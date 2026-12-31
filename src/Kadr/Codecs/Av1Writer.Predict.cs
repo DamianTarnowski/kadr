@@ -87,7 +87,7 @@ internal sealed partial class Av1Writer
         ReadOnlySpan<ushort> above = _edgeAbove, left = _edgeLeft;
         if (filter >= 0)
         {
-            Av1Tile.FromPixelToPixel(to, stride, above[(Edge - 1)..], left[(Edge - 1)..], wide, high, T.FilterTaps.Slice(filter * 56, 56), 255);
+            FromPixelToPixel(to, stride, above[(Edge - 1)..], left[(Edge - 1)..], wide, high, s_taps.AsSpan(filter * 56, 56));
             return;
         }
         switch (mode)
@@ -125,23 +125,22 @@ internal sealed partial class Av1Writer
         }
     }
 
-    /// <summary>At an angle. The decoder prepares the edges, and does all of the work where there are finer steps.</summary>
+    /// <summary>At an angle. The decoder prepares the edges.</summary>
     [MethodImpl(Lanes.Hot)]
     private void Slanted(bool smooth, Span<ushort> to, int stride, int wide, int high, int angle)
     {
-        if (wide + high <= 16 || Math.Min(wide, high) < 8)
-        {
-            Av1Tile.Slanted(_room, true, smooth, 8, to, stride, _edgeHasLeft, _edgeHasAbove, _endX, _endY, wide, high, angle);
-            return;
-        }
-        Av1Tile.PrepareEdges(_room, smooth, 8, _edgeHasLeft, _edgeHasAbove, _endX, _endY, wide, high, angle);
-        if (angle < 90) FromAbove(to, stride, _room.Above.AsSpan(Edge), wide, high, T.Steps[angle]);
+        var (finerAbove, finerLeft) = Av1Tile.PrepareEdges(_room, smooth, 8, _edgeHasLeft, _edgeHasAbove, _endX, _endY, wide, high, angle);
+        if (angle < 90) FromAbove(to, stride, _room.Above.AsSpan(Edge), wide, high, T.Steps[angle], finerAbove);
         else if (angle > 180)
         {
             var turned = _room.Turned.AsSpan(0, wide * high);
-            FromAbove(turned, high, _room.Side.AsSpan(Edge), high, wide, T.Steps[270 - angle]);
-            for (var y = 0; y < high; y += 8)
-                for (var x = 0; x < wide; x += 8) Turn(turned[(x * high + y)..], high, to[(y * stride + x)..], stride);
+            FromAbove(turned, high, _room.Side.AsSpan(Edge), high, wide, T.Steps[270 - angle], finerLeft);
+            if (Math.Min(wide, high) >= 8)
+                for (var y = 0; y < high; y += 8)
+                    for (var x = 0; x < wide; x += 8) Turn(turned[(x * high + y)..], high, to[(y * stride + x)..], stride);
+            else
+                for (var y = 0; y < high; y++)
+                    for (var x = 0; x < wide; x++) to[y * stride + x] = turned[x * high + y];
         }
         else
         {
@@ -150,33 +149,91 @@ internal sealed partial class Av1Writer
             for (var y = 0; y < high; y++)
             {
                 var along = -(y + 1) * stepX;
-                var (at, part) = (along >> 6, along >> 1 & 31);
+                var at = along >> 6 - finerAbove;
                 var line = to.Slice(y * stride, wide);
                 // The first pixels come from the left edge, the others from the one above.
-                var first = Math.Clamp(-1 - at, 0, wide);
-                for (var x = first & ~7; x < wide; x += 8)
-                    (Vector128.Create(above.Slice(Edge + at + x, 8)) * (ushort)(32 - part) + Vector128.Create(above.Slice(Edge + at + x + 1, 8)) * (ushort)part + Vector128.Create((ushort)16) >> 5).CopyTo(line[x..]);
+                var first = Math.Clamp(-at - 1 >> finerAbove, 0, wide);
+                for (var x = first & ~7; x < wide; x += 8) Store(Between(above[(Edge + at + (x << finerAbove))..], finerAbove, (along << finerAbove) >> 1 & 31), line[x..]);
                 along = (y << 6) - stepY;
                 for (var x = 0; x < first; x++, along -= stepY)
                 {
-                    (at, part) = (along >> 6, along >> 1 & 31);
-                    line[x] = (ushort)(left[Edge + at] * (32 - part) + left[Edge + at + 1] * part + 16 >> 5);
+                    var place = Edge + (along >> 6 - finerLeft);
+                    var part = (along << finerLeft) >> 1 & 31;
+                    line[x] = (ushort)(left[place] * (32 - part) + left[place + 1] * part + 16 >> 5);
                 }
             }
         }
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static void FromAbove(Span<ushort> to, int stride, Span<ushort> above, int wide, int high, int step)
+    private static void FromAbove(Span<ushort> to, int stride, Span<ushort> above, int wide, int high, int step, int finer)
     {
-        var most = wide + high - 1;
-        above.Slice(most + 1, wide + 1).Fill(above[most]);
+        var most = wide + high - 1 << finer;
+        above.Slice(most + 1, Math.Max(wide, 8) + 1 << finer).Fill(above[most]);
         for (var (y, along) = (0, step); y < high; y++, along += step)
         {
-            var (at, part) = (Math.Min(along >> 6, most), along >> 1 & 31);
+            var at = Math.Min(along >> 6 - finer, most);
             var line = to.Slice(y * stride, wide);
-            for (var x = 0; x < wide; x += 8)
-                (Vector128.Create<ushort>(above.Slice(at + x, 8)) * (ushort)(32 - part) + Vector128.Create<ushort>(above.Slice(at + x + 1, 8)) * (ushort)part + Vector128.Create((ushort)16) >> 5).CopyTo(line[x..]);
+            for (var x = 0; x < wide; x += 8) Store(Between(above[(at + (x << finer))..], finer, (along << finer) >> 1 & 31), line[x..]);
+        }
+    }
+
+    /// <summary>Eight pixels, each so many of 32 parts of the way from one of the edge to the next. On a finer edge every second one is taken.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<ushort> Between(ReadOnlySpan<ushort> edge, int finer, int part)
+    {
+        var a = Vector128.Create(edge[..8]);
+        Vector128<ushort> b;
+        if (finer == 0) b = Vector128.Create(edge.Slice(1, 8));
+        else
+        {
+            var (one, two) = (a.AsUInt32(), Vector128.Create(edge.Slice(8, 8)).AsUInt32());
+            var low = Vector128.Create(0xFFFFu);
+            a = Vector128.Narrow(one & low, two & low);
+            b = Vector128.Narrow(one >> 16, two >> 16);
+        }
+        return a * (ushort)(32 - part) + b * (ushort)part + Vector128.Create((ushort)16) >> 5;
+    }
+
+    /// <summary>Eight pixels, or only the first four where a row has no more.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Store(Vector128<ushort> pixels, Span<ushort> line)
+    {
+        if (line.Length >= 8) pixels.CopyTo(line);
+        else pixels.GetLower().CopyTo(line);
+    }
+
+    /// <summary>The weights of the ways from pixel to pixel, for each of the seven pixels around those of all eight pixels of a step.</summary>
+    private static readonly short[] s_taps = Taps();
+
+    private static short[] Taps()
+    {
+        var all = new short[5 * 56];
+        for (var i = 0; i < all.Length; i++) all[i / 56 * 56 + i % 7 * 8 + i % 56 / 7] = T.FilterTaps[i];
+        return all;
+    }
+
+    [MethodImpl(Lanes.Hot)]
+    private static void FromPixelToPixel(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int wide, int high, ReadOnlySpan<short> taps)
+    {
+        var (t0, t1, t2, t3) = (Vector128.Create(taps[..8]), Vector128.Create(taps.Slice(8, 8)), Vector128.Create(taps.Slice(16, 8)), Vector128.Create(taps.Slice(24, 8)));
+        var (t4, t5, t6) = (Vector128.Create(taps.Slice(32, 8)), Vector128.Create(taps.Slice(40, 8)), Vector128.Create(taps.Slice(48, 8)));
+        for (var y = 0; y < high; y += 2)
+        {
+            int corner = y == 0 ? above[0] : left[y], first = left[y + 1], second = left[y + 2];
+            var one = to.Slice(y * stride, wide);
+            var two = to.Slice((y + 1) * stride, wide);
+            var before = y == 0 ? above.Slice(1, wide) : to.Slice((y - 1) * stride, wide);
+            for (var x = 0; x <= wide - 4; x += 4)
+            {
+                var top = before.Slice(x, 4);
+                var sum = t0 * (short)corner + t1 * (short)top[0] + t2 * (short)top[1] + t3 * (short)top[2] + t4 * (short)top[3] + t5 * (short)first + t6 * (short)second;
+                var eight = Vector128.Min(Vector128.Max(sum + Vector128.Create((short)8) >> 4, default), Vector128.Create((short)255)).AsUInt16();
+                corner = top[3];
+                eight.GetLower().CopyTo(one[x..]);
+                eight.GetUpper().CopyTo(two[x..]);
+                (first, second) = (one[x + 3], two[x + 3]);
+            }
         }
     }
 
@@ -250,16 +307,11 @@ internal sealed partial class Av1Writer
         }
     }
 
-    // The same as in the decoder, for pixels of 8 bits, eight at a time. Blocks of 4 pixels are left to the decoder's.
+    // The same as in the decoder, for pixels of 8 bits, eight at a time.
 
     [MethodImpl(Lanes.Hot)]
     private static void Nearest(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int wide, int high)
     {
-        if (wide < 8)
-        {
-            Av1Tile.Nearest(to, stride, above, left, wide, high);
-            return;
-        }
         var corner = Vector128.Create((short)above[0]);
         for (var x = 0; x < wide; x += 8)
         {
@@ -272,23 +324,28 @@ internal sealed partial class Av1Writer
                 var toCorner = Vector128.Abs(top + side - corner - corner);
                 var takeSide = Vector128.LessThanOrEqual(toSide, toTop) & Vector128.LessThanOrEqual(toSide, toCorner);
                 var other = Vector128.ConditionalSelect(Vector128.LessThanOrEqual(toTop, toCorner), top, corner);
-                Vector128.ConditionalSelect(takeSide, side, other).AsUInt16().CopyTo(to.Slice(y * stride + x, 8));
+                Store(Vector128.ConditionalSelect(takeSide, side, other).AsUInt16(), to.Slice(y * stride + x, Math.Min(wide, 8)));
             }
         }
     }
 
     [MethodImpl(Lanes.Hot)]
-    private static void Fading(Span<ushort> to, int stride, ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int mode)
+    private static void Fading(Span<ushort> to, int stride, scoped ReadOnlySpan<ushort> above, ReadOnlySpan<ushort> left, int mode)
     {
-        if (above.Length < 8)
+        var wide = above.Length;
+        Span<ushort> few = stackalloc ushort[8];
+        Span<byte> fewWeights = stackalloc byte[8];
+        if (wide < 8)
         {
-            Av1Tile.Fading(to, stride, above, left, mode);
-            return;
+            above.CopyTo(few);
+            T.Smooth.Slice(0, 4).CopyTo(fewWeights);
         }
-        var acrossWeights = T.Smooth.Slice(above.Length - 4, above.Length);
+        scoped ReadOnlySpan<byte> acrossWeights = T.Smooth.Slice(wide - 4, wide);
+        if (wide < 8) acrossWeights = fewWeights;
         var downWeights = T.Smooth.Slice(left.Length - 4, left.Length);
         int last = above[^1], bottom = left[^1];
-        for (var x = 0; x < above.Length; x += 8)
+        if (wide < 8) above = few;
+        for (var x = 0; x < wide; x += 8)
         {
             var top = Vector128.Create(above.Slice(x, 8));
             var weights = Vector128.WidenLower(Vector128.CreateScalar(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(acrossWeights[x..])).AsByte());
@@ -298,7 +355,7 @@ internal sealed partial class Av1Writer
                 var down = top * downWeights[y] + Vector128.Create((ushort)((256 - downWeights[y]) * bottom));
                 var across = weights * left[y] + rest;
                 var sum = mode switch { Smooth => (down & across) + ((down ^ across) >> 1), SmoothHorizontal => across, _ => down };
-                (sum + Vector128.Create((ushort)128) >> 8).CopyTo(to.Slice(y * stride + x, 8));
+                Store(sum + Vector128.Create((ushort)128) >> 8, to.Slice(y * stride + x, Math.Min(wide, 8)));
             }
         }
     }

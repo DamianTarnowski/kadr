@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using T = Kadr.Codecs.Av1Tables;
 
 namespace Kadr.Codecs;
@@ -7,7 +8,11 @@ namespace Kadr.Codecs;
 // The numbers of a transform: which of them are worth their bits, what they cost, and how they are written.
 internal sealed partial class Av1Writer
 {
-    private readonly float[] _numbers = new float[32 * 32], _turning = new float[2 * 64 * 64];
+    internal static float DownLimit = 1f;
+    private readonly float[][] _ofKinds = Enumerable.Range(0, 16).Select(_ => new float[32 * 32]).ToArray();
+    private readonly float[] _turning = new float[64 * 64];
+    private readonly float[][] _halfway = [new float[32 * 64], new float[32 * 64], new float[32 * 64]];
+    private static readonly ushort[]?[] s_lasts = new ushort[3 * 19][];
     private readonly int[] _rounded = new int[32 * 32];
     private readonly byte[] _small = new byte[36 * 36 + 80];
 
@@ -84,19 +89,38 @@ internal sealed partial class Av1Writer
         return price + (2 * BitOperations.Log2((uint)rest + 1) + 1) * Av1Coder.Bit;
     }
 
+    /// <summary>What the numbers would roughly cost, error and price together: the square of those that stay out, and for the others a little more the larger they are.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static float Estimate(ReadOnlySpan<float> numbers, Scale scale)
+    {
+        var steps = scale.Step.AsSpan(0, numbers.Length);
+        ReadOnlySpan<float> bys = scale.By.AsSpan(0, numbers.Length);
+        // Always eight sums, so that every processor rounds them in the same way.
+        var sums = Vector256<float>.Zero;
+        for (var i = 0; i < numbers.Length; i += 8)
+        {
+            var ratio = Vector256.Abs(Vector256.Create(numbers.Slice(i, 8))) * Vector256.Create(bys.Slice(i, 8));
+            // The exponent of a number with its fraction behind it is close to its logarithm.
+            var log = Vector256.ConvertToSingle(Vector256.Max(ratio, Vector256.Create(0.5f)).AsInt32() - Vector256.Create(127 << 23)) * (1f / (1 << 23));
+            sums += Vector256.Min(ratio * ratio, log * 0.26f + Vector256.Create(0.6f));
+        }
+        var four = sums.GetLower() + sums.GetUpper();
+        return (four[0] + four[1] + (four[2] + four[3])) * steps[^1] * steps[^1];
+    }
+
     /// <summary>
-    /// Rounds the numbers in <see cref="_numbers"/> so that error and price together are least, and returns how much that is above the error of having none.
+    /// Rounds the numbers in <paramref name="all"/> so that error and price together are least, and returns how much that is above the error of having none.
     /// <paramref name="end"/> is how many there are in the order of the scan.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private float Round(int plane, int tx, int kind, int noneContext, int signContext, int kindPrice, Span<short> levels, out int end)
+    private float Round(ReadOnlySpan<float> all, int plane, int tx, int kind, int noneContext, int signContext, int kindPrice, Span<short> levels, out int end)
     {
         var p = new Places(plane, tx, kind, noneContext, signContext);
         ReadOnlySpan<int> prices = _coder.Prices;
         var worth = _steps.Worth;
         var nothing = worth * prices[p.None + 1];
         var count = 1 << p.LogWide + p.LogHigh;
-        var numbers = _numbers.AsSpan(0, count);
+        var numbers = all[..count];
         var rounded = _rounded.AsSpan(0, count);
         var scale = _steps.For(plane, tx, kind);
         var steps = scale.Step.AsSpan(0, count);
@@ -104,20 +128,20 @@ internal sealed partial class Av1Writer
         end = 0;
 
         // To the nearest step at first.
-        var any = Vector<int>.Zero;
+        var last = -1;
+        var lasts = Lasts(tx, kind, p.Order);
         var half = new Vector<float>(0.5f);
         for (var i = 0; i < count; i += Vector<int>.Count)
         {
             var some = Vector.ConvertToInt32(Vector.Abs(new Vector<float>(numbers[i..])) * new Vector<float>(bys[i..]) + half);
             some.CopyTo(rounded[i..]);
-            any |= some;
+            if (some == Vector<int>.Zero) continue;
+            foreach (var place in lasts.Slice(i >> 2, Vector<int>.Count >> 2)) last = Math.Max(last, place);
         }
-        if (any == Vector<int>.Zero) return nothing;
+        if (last < 0) return nothing;
 
         var order = p.Order;
-        var last = count - 1;
-        while (last >= 0 && rounded[order[last]] == 0) last--;
-        if (last < 0) return nothing;
+        while (rounded[order[last]] == 0) last--;
         var small = _small.AsSpan(0, p.Stride * ((1 << p.LogHigh) + 4));
         small.Clear();
         var total = 0f;
@@ -139,8 +163,12 @@ internal sealed partial class Av1Writer
                 var more = level > 2 ? p.MoreSet(place, near) : 0;
                 go = Cost(level, set, more);
                 goLevel = level;
-                var less = level == 1 ? worth * set[0] : Cost(level - 1, set, more);
-                if (less < go) (go, goLevel) = (less, level - 1);
+                // Down is only worth a look from where the number was rounded up, or little down.
+                if (size * scale.By[place] < level + DownLimit)
+                {
+                    var less = level == 1 ? worth * set[0] : Cost(level - 1, set, more);
+                    if (less < go) (go, goLevel) = (less, level - 1);
+                }
                 go += total;
 
                 float Cost(int value, ReadOnlySpan<int> set, int more) =>
@@ -153,7 +181,7 @@ internal sealed partial class Av1Writer
                 var set = prices.Slice(p.BaseEnd + p.EndContext(i + 1) * 4, 4);
                 var more = p.More + (p.Contexts[place] >> 6) * 7 * 4;
                 var (fresh, freshLevel) = (First(level, set, more), level);
-                if (level > 1 && First(level - 1, set, more) is var less && less < fresh) (fresh, freshLevel) = (less, level - 1);
+                if (level > 1 && size * scale.By[place] < level + DownLimit && First(level - 1, set, more) is var less && less < fresh) (fresh, freshLevel) = (less, level - 1);
                 fresh += worth * EndPrice(prices, p, i + 1);
                 if (fresh < go)
                 {
@@ -182,6 +210,19 @@ internal sealed partial class Av1Writer
             levels[place] = (short)(numbers[place] < 0 ? -level : level);
         }
         return total;
+    }
+
+    /// <summary>For every four numbers beside each other how far the last of them is in the order of the scan.</summary>
+    private static ReadOnlySpan<ushort> Lasts(int tx, int kind, ReadOnlySpan<ushort> order)
+    {
+        ref var known = ref s_lasts[T.Scan(tx, kind).Direction * 19 + tx];
+        if (known is null)
+        {
+            var all = new ushort[order.Length >> 2];
+            for (var i = 0; i < order.Length; i++) all[order[i] >> 2] = (ushort)i;
+            known = all;
+        }
+        return known;
     }
 
     /// <summary>What a transform leaves for those beside it: the sum of its numbers, up to 63, and the sign of the first.</summary>

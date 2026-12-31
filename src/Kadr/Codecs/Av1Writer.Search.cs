@@ -92,8 +92,9 @@ internal sealed partial class Av1Writer
     private bool _hasUv, _hasAbove, _hasLeft, _hasAboveUv, _hasLeftUv, _smoothNear, _smoothNearUv;
 
     // Limits of the search, found by trying.
-    internal static int LightTries = 3, ColourTries = 2;
-    internal static float StopError = 1.0f;
+    internal static int LightTries = 4, ColourTries = 2, ColourWays = 0xFFFF;
+    internal static float StopError = 1.0f, SplitBits = 0f, FilterGate = 99f, TurnGate = 99f, RectMargin = 1f, BigMargin = 99f, GuessMargin = 1f, KindMargin = 1f, Doubt = 9f, SplitMargin = 0f;
+    internal static int RectTries = 4, KindTries = 2, Deep = 2, DeepKinds = 1, LastKinds = 1;
 
     // ---- Division. Errors are counted here in what a bit is worth where they are, as the steps differ from block to block. ----
 
@@ -110,14 +111,17 @@ internal sealed partial class Av1Writer
         var (best, last, clean) = (limit, -1, true);
         node.Way = -1;
 
-        if (prices[0] < best)
+        var (whole, divided) = (float.PositiveInfinity, float.PositiveInfinity);
+        if (prices[0] < best && !(log >= 3 && down && across && TooBusy(row, column, 2 * half)))
         {
             var block = node.Block(0);
             Begin(0);
             var cost = prices[0] + Try(block, row, column, T.Parts[log - 1], best - prices[0]);
             Take(0, cost);
+            whole = cost;
             // When nothing is left to say, smaller blocks would not say it better.
             if (block.Skip && node.Way == 0 && cost < StopError * Av1Coder.Bit * (4 << log)) return best;
+            if (node.Way == 0 && cost < SplitBits * Av1Coder.Bit * (1 << 2 * log)) return best;
         }
         if (prices[3] < best)
         {
@@ -129,10 +133,11 @@ internal sealed partial class Av1Writer
                 cost += log == 1 ? Try(node.Block(5 + i), y, x, 0, best - cost) : Divide(node.Parts[i], y, x, best - cost);
             }
             Take(3, cost);
+            divided = cost;
         }
         for (var way = 1; way < 3; way++)
         {
-            if (!(prices[way] < best)) continue;
+            if (!(prices[way] < best) || divided < whole * (1 - RectMargin) || whole < divided * (1 - SplitMargin) && SplitMargin > 0) continue;
             Begin(way);
             var (size, first) = (T.Parts[way * 5 + log - 1], way * 2 - 1);
             var cost = prices[way] + Try(node.Block(first), row, column, size, best - prices[way]);
@@ -162,6 +167,16 @@ internal sealed partial class Av1Writer
         {
             if (cost < best) (best, node.Way) = (cost, way);
         }
+    }
+
+    /// <summary>Whether a large square varies so much that it is not worth trying as one block.</summary>
+    private bool TooBusy(int row, int column, int size)
+    {
+        if (_calm.Length == 0) return false;
+        var (wide, sum, count) = (_columns >> 1, 0f, 0);
+        for (var y = row >> 1; y < row + size >> 1; y++)
+            for (var x = column >> 1; x < column + size >> 1; x++, count++) sum += _calm[y * wide + x];
+        return sum / count > 2 * MathF.Log2(T.Ac[_header.Quantizer] / 8f) + BigMargin;
     }
 
     private void WayPrices(int row, int column, int log, bool down, bool across, Span<float> to)
@@ -373,11 +388,14 @@ internal sealed partial class Av1Writer
         Span<(float Cost, int Mode, int Angle, int Filter)> found = stackalloc (float, int, int, int)[Most];
         var count = 0;
         for (var mode = 0; mode <= Paeth; mode++) Look(source, differences, found, mode, 0, -1);
+        var lead = float.PositiveInfinity;
+        foreach (var one in found[..count]) lead = Math.Min(lead, one.Cost);
         if (mayTurn)
             for (var i = 0; i < 2; i++)
             {
                 var (best, at) = (float.PositiveInfinity, -1);
                 for (var j = Vertical; j <= Steep; j++) if (found[j].Cost < best && (i == 0 || j != _turned)) (best, at) = (found[j].Cost, j);
+                if (best > lead * (1 + TurnGate)) break;
                 _turned = at;
                 Look(source, differences, found, at, -2, -1);
                 Look(source, differences, found, at, 2, -1);
@@ -386,30 +404,35 @@ internal sealed partial class Av1Writer
                 Look(source, differences, found, at, middle - 1, -1);
                 Look(source, differences, found, at, middle + 1, -1);
             }
-        if (mayFilter) for (var filter = 0; filter < 5; filter++) Look(source, differences, found, 0, 0, filter);
+        if (mayFilter && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, differences, found, 0, 0, filter);
 
-        var result = limit;
-        for (var i = 0; i < LightTries; i++)
+        var (result, least) = (limit, float.PositiveInfinity);
+        var tries = _wide == _high ? LightTries : RectTries;
+        for (var i = 0; i < tries; i++)
         {
             var at = 0;
             for (var j = 1; j < count; j++) if (found[j].Cost < found[at].Cost) at = j;
             var (rough, mode, angle, filter) = found[at];
             found[at].Cost = float.PositiveInfinity;
-            var cost = TryLight(mode, angle, filter, tx, _steps.Worth * ModePrice(mode, angle, filter), result, all: false);
+            least = Math.Min(least, rough);
+            if (rough > least * (1 + Doubt)) break;
+            var cost = TryLight(mode, angle, filter, tx, _steps.Worth * ModePrice(mode, angle, filter), result, 1 | 1 << T.ModeTx[mode]);
             if (cost < result) result = Take(block, cost);
         }
         if (result >= limit) return float.PositiveInfinity;
         {
             var price = _steps.Worth * ModePrice(block.Mode, block.Angle, block.Filter);
-            if (Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5)
+            if (Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5 && LastKinds > 0 && block.Ends[0] > 0)
             {
-                var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, all: true);
+                var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, AllKinds & ~(1 | 1 << T.ModeTx[block.Mode]));
                 if (cost < result) result = Take(block, cost);
             }
-            for (var depth = 0; depth < 2 && tx != T.Tx4; depth++)
+            var kinds = DeepKinds > 0 ? AllKinds : 1 | 1 << T.ModeTx[block.Mode] | 1 << block.Kinds[0];
+            var most = block.Ends[0] > 0 ? Deep : 0;
+            for (var depth = 0; depth < most && tx != T.Tx4; depth++)
             {
                 tx = T.SmallerTx[tx];
-                var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, all: true);
+                var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, kinds);
                 if (cost >= result) break;
                 result = Take(block, cost);
             }
@@ -446,11 +469,13 @@ internal sealed partial class Av1Writer
         }
     }
 
+    internal static int AllKinds = 0xFFFF;
+    private readonly float[] _ratios = Enumerable.Repeat(1f, 19).ToArray();
     private int _turned, _tryNone, _tryNoneNow;
 
     /// <summary>Works out the brightness of the block in one way, into <see cref="_try"/>. Only with several transforms are the pixels in the frame afterwards.</summary>
     [MethodImpl(Lanes.Hot)]
-    private float TryLight(int mode, int angle, int filter, int tx, float price, float limit, bool all)
+    private float TryLight(int mode, int angle, int filter, int tx, float price, float limit, int mask)
     {
         var (t, worth, prices) = (_try, _steps.Worth, _coder.Prices);
         (t.Mode, t.Angle, t.Filter, t.Tx) = (mode, angle, filter, tx);
@@ -465,10 +490,11 @@ internal sealed partial class Av1Writer
         t.Ends.AsSpan(0, 16).Clear();
         t.Traces.AsSpan(0, 16).Clear();
         var set = KindSet(tx, mode, filter, out var kinds);
-        var usual = T.ModeTx[mode];
         var source = AreaOf(_source, 0, out var stride, out _, out _);
         var to = AreaOf(_frame.Planes, 0, out _, out _, out _);
         var differences = _differences.AsSpan(0, wide * high);
+        Span<float> guesses = stackalloc float[16];
+        guesses.Fill(float.PositiveInfinity);
         _tryNoneNow = 0;
         if (several) Decoded(0, _row, _column, _wide, _high, false);
         for (var (y, i) = (0, 0); y < _high; y += high4)
@@ -482,19 +508,38 @@ internal sealed partial class Av1Writer
                 var none = NoneContext(0, tx, above.Slice(x, wide4), left.Slice(y, high4));
                 var sign = SignContext(above.Slice(x, wide4), left.Slice(y, high4));
                 var best = float.PositiveInfinity;
+                var error = 64f * Av1Forward.Squares(differences);
+                var (ready, open) = (0, 0);
                 for (var k = 0; k < kinds.Length; k++)
                 {
                     int kind = kinds[k];
-                    if (!all && kind != 0 && kind != usual) continue;
-                    Av1Forward.Transform(differences, tx, kind, _numbers, _turning);
-                    var one = Round(0, tx, kind, none, sign, set == 0 ? 0 : prices[set + k], _some, out var end);
+                    if ((mask >> kind & 1) == 0) continue;
+                    open++;
+                    var columns = Av1Forward.OfColumns(kind);
+                    if ((ready >> columns & 1) == 0) Av1Forward.Columns(differences, tx, columns, _halfway[columns], _turning);
+                    ready |= 1 << columns;
+                    Av1Forward.Rows(_halfway[columns], tx, Av1Forward.OfRows(kind), _ofKinds[k], _turning);
+                    guesses[k] = Estimate(_ofKinds[k].AsSpan(0, numbers), _steps.For(0, tx, kind)) + worth * (set == 0 ? 0 : prices[set + k]);
+                }
+                for (var n = Math.Min(open, KindTries); n > 0; n--)
+                {
+                    var k = 0;
+                    for (var j = 1; j < kinds.Length; j++) if (guesses[j] < guesses[k]) k = j;
+                    // Most ways can be left out by what they would roughly cost, against what blocks of this size cost lately.
+                    var (guess, expected) = (guesses[k], guesses[k] * _ratios[tx]);
+                    if (cost + expected > limit * GuessMargin || expected > (best + error) * KindMargin) break;
+                    guesses[k] = float.PositiveInfinity;
+                    int kind = kinds[k];
+                    var one = Round(_ofKinds[k], 0, tx, kind, none, sign, set == 0 ? 0 : prices[set + k], _some, out var end);
+                    _ratios[tx] += ((one + error) / (guess + 1) - _ratios[tx]) * 0.02f;
                     if (one >= best) continue;
                     best = one;
                     (t.Kinds[i], t.Ends[i]) = ((byte)(end == 0 ? 0 : kind), (short)end);
                     if (end > 0) _some.AsSpan(0, numbers).CopyTo(levels);
                 }
+                if (best == float.PositiveInfinity) return best;
                 if (t.Ends[i] == 0) _tryNoneNow += prices[T.NoneLeft + ((T.TxWide[tx] + T.TxHigh[tx] - 3 >> 1) * 13 + none) * 2 + 1];
-                cost += best + 64f * Av1Forward.Squares(differences);
+                cost += best + error;
                 if (cost >= limit) return float.PositiveInfinity;
                 t.Traces[i] = Trace(levels, tx, t.Kinds[i], t.Ends[i]);
                 if (!several) return cost;
@@ -577,6 +622,7 @@ internal sealed partial class Av1Writer
             var (lastX, lastY) = ((Math.Min(_wide, _columns - _column) + txWide - 1) / txWide * txWide, (Math.Min(_high, _rows - _row) + txHigh - 1) / txHigh * txHigh);
             TakeLight(column * 4, row * 4, wide, high, (_column + lastX) * 4, (_row + lastY) * 4);
         }
+        var open = ColourWays | 1 << block.Mode;
         for (var plane = 1; plane < 3; plane++)
         {
             var source = plane == 1 ? sources.First : sources.Second;
@@ -584,7 +630,7 @@ internal sealed partial class Av1Writer
             for (var i = 0; i < 15; i++)
             {
                 var (mode, angle) = i < 13 ? (i, 0) : i == 13 ? (FromLight, 0) : (block.Mode, block.Angle);
-                if (i == 13 && !mayUseLight || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
+                if ((open >> i & 1) == 0 || i == 13 && !mayUseLight || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
                 Predict(plane, mode, angle, -1, wide, high, _guess, wide);
                 if (mode == FromLight)
                 {
@@ -600,7 +646,7 @@ internal sealed partial class Av1Writer
         for (var i = 0; i < 15; i++)
         {
             var (mode, angle) = i < 13 ? (i, 0) : i == 13 ? (FromLight, 0) : (block.Mode, block.Angle);
-            if (i == 13 && (!mayUseLight || (lightU | lightV) == 0) || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
+            if ((open >> i & 1) == 0 || i == 13 && (!mayUseLight || (lightU | lightV) == 0) || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
             found[count++] = (rough[i] + _steps.WorthRough * ModePrice(mode, angle), mode, angle);
         }
 
@@ -621,11 +667,12 @@ internal sealed partial class Av1Writer
                 if (mode == FromLight) AddLight(plane == 1 ? lightU : lightV, wide, high, _guess, wide);
                 var differences = _differences.AsSpan(0, area);
                 Av1Forward.Differences(plane == 1 ? sources.First : sources.Second, stride, _guess, wide, wide, high, differences);
-                Av1Forward.Transform(differences, tx, kind, _numbers, _turning);
+                Av1Forward.Columns(differences, tx, Av1Forward.OfColumns(kind), _halfway[0], _turning);
+                Av1Forward.Rows(_halfway[0], tx, Av1Forward.OfRows(kind), _ofKinds[0], _turning);
                 var above = _above.Levels[plane].AsSpan(column, wide >> 2);
                 var left = _left.Levels[plane].AsSpan(row & 15, high >> 2);
                 var noneContext = NoneContext(plane, tx, above, left);
-                cost += Round(plane, tx, kind, noneContext, SignContext(above, left), 0, _some, out var end) + 64f * Av1Forward.Squares(differences);
+                cost += Round(_ofKinds[0], plane, tx, kind, noneContext, SignContext(above, left), 0, _some, out var end) + 64f * Av1Forward.Squares(differences);
                 (_try.Ends[15 + plane], _try.Kinds[15 + plane]) = ((short)end, (byte)(end == 0 ? 0 : kind));
                 if (end > 0) _some.AsSpan(0, area).CopyTo(_try.Levels.AsSpan(area * (plane - 1)));
                 else none += prices[T.NoneLeft + ((T.TxWide[tx] + T.TxHigh[tx] - 3 >> 1) * 13 + noneContext) * 2 + 1];

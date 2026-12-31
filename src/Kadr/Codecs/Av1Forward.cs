@@ -42,32 +42,45 @@ internal static class Av1Forward
         return all;
     }
 
+    /// <summary>Which transform the columns take in each kind, and which the rows: 0 cosines, 1 sines, 2 nothing but a factor.</summary>
+    public static int OfColumns(int kind) => kind switch { 0 or 2 or 10 => 0, 1 or 3 => 1, _ => 2 };
+
+    /// <inheritdoc cref="OfColumns"/>
+    public static int OfRows(int kind) => kind switch { 0 or 1 or 11 => 0, 2 or 3 => 1, _ => 2 };
+
     /// <summary>
-    /// The numbers of a block of differences, eight times as large as those of a transform that keeps lengths. Of 64 in a row or column only the first 32 are
-    /// given, row by row. <paramref name="room"/> holds twice as many as the block has.
+    /// The first half of the way: the columns of a block of differences, of 64 in each only the first 32, turned into rows. <paramref name="room"/> holds as
+    /// many as the block has.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static void Transform(ReadOnlySpan<short> from, int tx, int kind, Span<float> to, Span<float> room)
+    public static void Columns(ReadOnlySpan<short> from, int tx, int kind, Span<float> to, Span<float> room)
     {
         int logWide = T.TxWide[tx], logHigh = T.TxHigh[tx];
-        var (wide, high) = (1 << logWide, 1 << logHigh);
-        var (keptWide, keptHigh) = (Math.Min(wide, 32), Math.Min(high, 32));
-        var (columnKind, rowKind) = kind switch { 0 => (0, 0), 1 => (1, 0), 2 => (0, 1), 3 => (1, 1), 9 => (2, 2), 10 => (0, 2), _ => (2, 0) };
-        var block = room[..(wide * high)];
-        var turned = room.Slice(wide * high, wide * high);
+        var block = room[..(1 << logWide + logHigh)];
         from = from[..block.Length];
         var i = 0;
         for (; i <= from.Length - Vector<short>.Count; i += Vector<short>.Count)
         {
-            Vector.Widen(new Vector<short>(from[i..]), out var low, out var high2);
+            Vector.Widen(new Vector<short>(from[i..]), out var low, out var high);
             Vector.ConvertToSingle(low).CopyTo(block[i..]);
-            Vector.ConvertToSingle(high2).CopyTo(block[(i + V.Count)..]);
+            Vector.ConvertToSingle(high).CopyTo(block[(i + V.Count)..]);
         }
         for (; i < from.Length; i++) block[i] = from[i];
-        Columns(block, wide, logHigh, columnKind);
-        Turn(block, wide, keptHigh, turned);
-        Columns(turned[..(keptHigh * wide)], keptHigh, logWide, rowKind);
-        Turn(turned, keptHigh, keptWide, to);
+        Columns(block, 1 << logWide, logHigh, kind);
+        Turn(block, 1 << logWide, Math.Min(1 << logHigh, 32), to);
+    }
+
+    /// <summary>
+    /// The second half: the rows. The numbers are eight times as large as those of a transform that keeps lengths, and of 64 in a row only the first 32 are given.
+    /// </summary>
+    [MethodImpl(Lanes.Hot)]
+    public static void Rows(ReadOnlySpan<float> from, int tx, int kind, Span<float> to, Span<float> room)
+    {
+        var (logWide, high) = ((int)T.TxWide[tx], Math.Min(1 << T.TxHigh[tx], 32));
+        var turned = room[..(high << logWide)];
+        from[..turned.Length].CopyTo(turned);
+        Columns(turned, high, logWide, kind);
+        Turn(turned, high, Math.Min(1 << logWide, 32), to);
     }
 
     /// <summary>Exchanges rows and columns.</summary>

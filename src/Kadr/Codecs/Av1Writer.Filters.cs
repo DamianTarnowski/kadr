@@ -8,7 +8,7 @@ namespace Kadr.Codecs;
 internal sealed partial class Av1Writer
 {
     internal static float ChoiceWorth = 1f;
-    internal static int Filtered = 3;
+    internal static int Filtered = 3, CdefSet = 0;
 
     private void Finish(CancellationToken ct)
     {
@@ -84,7 +84,7 @@ internal sealed partial class Av1Writer
     }
 
     /// <summary>Strengths of the filter for contours that are tried: four times the first, and the second.</summary>
-    private static ReadOnlySpan<byte> Strengths => [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 13, 16, 17, 21, 24, 29, 36, 47, 63];
+    private static ReadOnlySpan<byte> Strengths => CdefSet == 1 ? [0, 1, 2, 4, 6, 9, 13, 21, 36, 63] : CdefSet == 2 ? [0, 1, 4, 9, 21, 47] : [0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 13, 16, 17, 21, 24, 29, 36, 47, 63];
 
     /// <summary>Up to eight pairs of strengths, for the brightness and the colours, and for every 64×64 pixels the one that suits them best.</summary>
     private void SmoothContours(CancellationToken ct)
