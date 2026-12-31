@@ -406,6 +406,59 @@ public sealed class DocumentTests
         Assert.Equal(plain.Bytes, done.Bytes);
     }
 
+    [Fact]
+    public void The_last_digit_of_a_corner_does_not_change_the_shape_of_the_scan()
+    {
+        // Two sides are parallel, which tells nothing about the lens.
+        using var photo = Samples.Quarters(512, 512);
+        var file = Samples.Encode(photo, SKEncodedImageFormat.Png);
+        var expected = Size(0.1);
+        foreach (var top in new[] { Math.BitIncrement(0.1), Math.BitDecrement(0.1), 0.1f, 0.1 + 1e-8, 0.1 - 1e-8 }) Assert.Equal(expected, Size(top));
+        foreach (var top in new[] { 0.1001, 0.0999 })
+        {
+            var (width, height) = Size(top);
+            Assert.InRange(width, expected.Width - 1, expected.Width + 1);
+            Assert.InRange(height, expected.Height - 1, expected.Height + 1);
+        }
+
+        (int Width, int Height) Size(double top)
+        {
+            var scan = Done(file, new() { Output = PhotoOutput.Png, Document = new() { Page = new(new(0.15, top), new(0.85, 0.1), new(1, 0.9), new(0, 0.9)), EvenLight = false, Sharpen = false } });
+            return (scan.Width, scan.Height);
+        }
+    }
+
+    [Theory, InlineData(0.1), InlineData(0.1001), InlineData(0.1004), InlineData(0.1006), InlineData(0.101)]
+    public void A_sheet_turned_by_a_quarter_keeps_its_shape(double top)
+    {
+        Quad quad = new(new(150, top * 1000), new(850, 100), new(1000, 900), new(0, 900));
+        var (width, height) = Sheet.Size(quad, 500, 500, 1000);
+        for (var i = 0; i < 4; i++)
+        {
+            quad = new(Turn(quad.D), Turn(quad.A), Turn(quad.B), Turn(quad.C));
+            (width, height) = (height, width);
+            var (w, h) = Sheet.Size(quad, 500, 500, 1000);
+            Assert.InRange(w / h - width / height, -1e-8, 1e-8);
+        }
+
+        static Spot Turn(Spot s) => new(1000 - s.Y, s.X);
+    }
+
+    [Theory, InlineData(0.6), InlineData(0.01)]
+    public void The_lens_is_measured_where_both_pairs_of_sides_run_together(double sine)
+    {
+        // A sheet of 2 by 3 turned round two axes, seen through a long lens.
+        var (w, h) = Sheet.Size(new(Seen(-1, -1.5), Seen(1, -1.5), Seen(1, 1.5), Seen(-1, 1.5)), 500, 500, 1000);
+        Assert.InRange(w / h, 2d / 3 - 1e-8, 2d / 3 + 1e-8);
+
+        Spot Seen(double x, double y)
+        {
+            var cosine = Math.Sqrt(1 - sine * sine);
+            var away = 6 - sine * x + cosine * 0.6 * y;
+            return new(500 + 1200 * (cosine * x + sine * 0.6 * y) / away, 500 + 1200 * 0.8 * y / away);
+        }
+    }
+
     private static SKColor At(SKBitmap picture, double x, double y) => picture.GetPixel((int)(x * picture.Width), (int)(y * picture.Height));
 
     private static bool White(SKColor c) => Math.Min(c.Red, Math.Min(c.Green, c.Blue)) >= 245;
