@@ -225,7 +225,7 @@ public sealed class TiffTests
         Assert.Equal((20, 26), (Done(results[2]).Width, Done(results[2]).Height));
         var no = Assert.IsType<PhotoResult.Rejected>(results[3]);
         Assert.Equal(PhotoRejection.NoSuchPage, no.Reason);
-        Assert.Contains("has 3,", no.Message);
+        Assert.Contains("There are 3,", no.Message);
         Assert.Equal(Turn.Upright(new(second.Width, second.Height, second.Expected()), 6).Rgba, Png.Decode(Done(results[4]).Bytes)!.Rgba);
         Assert.Equal(new(PhotoFormat.Tiff, second.Width, second.Height), Done(results[4]).Source);
         Assert.Equal(PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(results[5]).Reason); // it is 47 wide, and the first page is wider

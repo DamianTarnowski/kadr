@@ -287,11 +287,11 @@ public sealed class MotionTests
     [Fact]
     public void Work_can_be_cancelled_between_frames()
     {
-        var file = GifOf(700, 700, 0, [.. Enumerable.Range(0, 400).Select(i => (new Step(0, 0, 700, 1, 100, Leaves.Everything, true, false, 0), Enumerable.Repeat((byte)(i % 4), 700).ToArray()))]);
-        using var stop = new CancellationTokenSource(150);
+        var file = GifOf(700, 700, 0, [.. Enumerable.Range(0, 5000).Select(i => (new Step(0, 0, 700, 1, 100, Leaves.Everything, true, false, 0), Enumerable.Repeat((byte)(i % 4), 700).ToArray()))]);
+        using var stop = new CancellationTokenSource(100);
         var clock = System.Diagnostics.Stopwatch.StartNew();
-        Assert.Throws<OperationCanceledException>(() => Photo.Process(file, new() { KeepAnimation = true, Width = 650, Output = PhotoOutput.WebPLossless }, cancellationToken: stop.Token));
-        Assert.InRange(clock.ElapsedMilliseconds, 100, 1500);
+        Assert.Throws<OperationCanceledException>(() => Photo.Process(file, new() { KeepAnimation = true, Width = 650, Output = PhotoOutput.WebPLossless }, new() { MaxFrames = 5000, MaxAnimationPixels = 3_000_000_000 }, stop.Token));
+        Assert.InRange(clock.ElapsedMilliseconds, 80, 1500);
     }
 
     // ---- Samples ----

@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A newer commit of a pull request makes the older run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     strategy:
@@ -28,14 +33,17 @@ jobs:
         with:
           dotnet-version: 10.0.x
           global-json-file: global.json
-      - run: dotnet build Kadr.slnx -c Release
+      - id: build
+        run: dotnet build Kadr.slnx -c Release
+      # Each of these runs even if the one before it fails.
       - name: Tests on .NET 11
         run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
       - name: Tests on .NET 10
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: dotnet tests/Kadr.Tests/bin/Release/net10.0/Kadr.Tests.dll
       # Older processors take another path through the decoders.
       - name: Tests without AVX2
-        if: runner.arch == 'X64'
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && runner.arch == 'X64' }}
         run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
         env:
           DOTNET_EnableAVX2: 0
