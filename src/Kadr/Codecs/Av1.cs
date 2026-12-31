@@ -8,6 +8,7 @@ namespace Kadr.Codecs;
 /// </summary>
 internal static class Av1
 {
+    private const int MostUnits = 10_000; // there can be 4,096 tiles, and few of the others
     private const int SequenceHeader = 1, FrameHeader = 3, TileGroup = 4, Frame = 6, RepeatedHeader = 7;
 
     /// <summary>
@@ -20,8 +21,8 @@ internal static class Av1
         Av1Sequence? sequence = null;
         Av1Header? header = null;
         var tiles = new List<(int At, int Length)>();
-        var at = 0;
-        while (Next(data, ref at, out var type, out var temporal, out var spatial, out var start, out var length))
+        var (at, units) = (0, 0);
+        while (units++ < MostUnits && Next(data, ref at, out var type, out var temporal, out var spatial, out var start, out var length))
         {
             var body = data.Slice(start, length);
             if (type == SequenceHeader && header is null)
@@ -43,20 +44,21 @@ internal static class Av1
                 }
                 header = Av1Header.Read(sequence, ref bits, Math.Max(temporal, 0), Math.Max(spatial, 0), out var other);
                 if (header is null || !header.Shown) missing = other || header is not null ? "a picture made from other frames" : null;
-                if (header is null || !header.Shown || header.Width != width || header.Height != height) return null;
+                if (header is null || !header.Shown) return null;
                 if (type == FrameHeader) continue;
                 bits.Align();
             }
             if (header is null || !Tiles(header, body, start, ref bits, tiles)) return null;
         }
-        if (header is null || !Whole(header, tiles)) return null;
+        // Only now, because the first of several layers may be smaller than the whole.
+        if (header is null || !Whole(header, tiles) || header.Width != width || header.Height != height) return null;
         return Decode(data, header, tiles, ct);
     }
 
     /// <summary>What the first sequence header says. Null when there is none.</summary>
     public static Av1Sequence? Sequence(ReadOnlySpan<byte> data)
     {
-        for (var at = 0; Next(data, ref at, out var type, out _, out _, out var start, out var length);)
+        for (int at = 0, units = 0; units < MostUnits && Next(data, ref at, out var type, out _, out _, out var start, out var length); units++)
             if (type == SequenceHeader) return Av1Sequence.Read(data.Slice(start, length));
         return null;
     }

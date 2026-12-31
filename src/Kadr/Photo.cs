@@ -5,7 +5,7 @@ namespace Kadr;
 /// <summary>Turns an uploaded file into a photo that is safe to store and show.</summary>
 public static class Photo
 {
-    private const int HeaderBytes = 64; // enough to recognise every format and to size all of them except JPEG
+    private const int HeaderBytes = 64; // enough to recognise every format and to size all of them except JPEG and AVIF
 
     /// <summary>Checks the file against the limits, then orients, crops, resizes and encodes it.</summary>
     /// <exception cref="ArgumentException">The request or the limits make no sense. A bad file never throws.</exception>
@@ -77,7 +77,7 @@ public static class Photo
         try
         {
             int read;
-            long look = HeaderBytes; // a JPEG may hide its size behind a long EXIF, so look again each time the data has doubled
+            long look = HeaderBytes; // a JPEG may hide its size behind a long EXIF, and an AVIF has it at the end of a list, so look again each time the data has doubled
             // One byte over the limit is enough to know, so no more is asked for.
             while ((read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, limits.MaxBytes + 1L - buffer.Length)), ct).ConfigureAwait(false)) > 0)
             {
@@ -108,9 +108,14 @@ public static class Photo
         if (data.IsEmpty) return new(PhotoRejection.Empty, "The file is empty.");
         if (data.Length > limits.MaxBytes) return TooManyBytes(limits);
         if (PhotoHeader.DetectFormat(data) is not { } format)
-            return PhotoHeader.Other(data) is { } other ? new(PhotoRejection.NotSupported, $"{other} files cannot be read. JPEG, PNG, WebP, GIF and BMP can.") : new(PhotoRejection.UnknownFormat, "Not a JPEG, PNG, WebP, GIF or BMP file.");
+            return PhotoHeader.Other(data) is { } other ? new(PhotoRejection.NotSupported, $"{other} files cannot be read. JPEG, PNG, WebP, AVIF, GIF and BMP can.") : new(PhotoRejection.UnknownFormat, "Not a JPEG, PNG, WebP, AVIF, GIF or BMP file.");
         if (!limits.Formats.Contains(format)) return new(PhotoRejection.FormatNotAllowed, $"{format} files are not accepted here.");
-        if (!PhotoHeader.TryRead(data, out header)) return new(PhotoRejection.Damaged, $"The {format} header is damaged.");
+        if (!PhotoHeader.TryRead(data, out header))
+        {
+            string? missing = null;
+            if (format == PhotoFormat.Avif) Codecs.Avif.Size(data, out missing);
+            return NotSupported(missing) ?? new(PhotoRejection.Damaged, $"The {format} header is damaged.");
+        }
         return CheckSize(header.Width, header.Height, limits);
     }
 
@@ -120,6 +125,9 @@ public static class Photo
         if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header.Width, header.Height, limits);
         return Check(start, limits, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
     }
+
+    /// <summary>For an AVIF that holds what cannot be read here. That is not the fault of the file.</summary>
+    internal static PhotoResult.Rejected? NotSupported(string? missing) => missing is null ? null : new(PhotoRejection.NotSupported, $"The AVIF file has {missing}, which cannot be read.");
 
     /// <summary>Whether a picture of this size may be made at all.</summary>
     internal static PhotoResult.Rejected? CheckSize(int width, int height, PhotoLimits limits) =>

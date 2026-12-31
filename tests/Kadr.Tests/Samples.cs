@@ -59,6 +59,7 @@ internal static class Samples
             PhotoFormat.Png => Encode(bitmap, SKEncodedImageFormat.Png),
             PhotoFormat.WebP => Encode(bitmap, SKEncodedImageFormat.Webp),
             PhotoFormat.Gif => Gif(),
+            PhotoFormat.Avif => AvifTests.Sample("plain"), // always this one, because Skia cannot write any
             _ => Bmp(bitmap),
         };
     }

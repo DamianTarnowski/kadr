@@ -9,6 +9,7 @@ internal readonly ref struct Exif
 {
     private readonly ReadOnlySpan<byte> _block;
     private readonly bool _little;
+    private readonly int _turned;
 
     public Exif(ReadOnlySpan<byte> file, PhotoFormat format)
     {
@@ -17,15 +18,17 @@ internal readonly ref struct Exif
             PhotoFormat.Jpeg => InJpeg(file),
             PhotoFormat.Png => InPng(file),
             PhotoFormat.WebP => Codecs.WebP.Find(file, "EXIF"u8),
+            PhotoFormat.Avif => Codecs.Avif.Exif(file),
             _ => default,
         };
+        if (format == PhotoFormat.Avif) _turned = Codecs.Avif.Orientation(file);
         if (block.StartsWith("Exif\0\0"u8)) block = block[6..];
         _little = block.StartsWith("II*\0"u8);
         if (block.Length >= 8 && (_little || block.StartsWith("MM\0*"u8))) _block = block;
     }
 
-    /// <summary>EXIF orientation from 1 to 8.</summary>
-    public int Orientation => Find(Main, 0x0112) is { IsEmpty: false } entry && Short(entry[2..]) == 3 && Long(entry[4..]) == 1 && Short(entry[8..]) is >= 1 and <= 8 and var found ? found : 1;
+    /// <summary>EXIF orientation from 1 to 8. AVIF has its own way to say it, and there that of EXIF does not count.</summary>
+    public int Orientation => _turned > 0 ? _turned : Find(Main, 0x0112) is { IsEmpty: false } entry && Short(entry[2..]) == 3 && Long(entry[4..]) == 1 && Short(entry[8..]) is >= 1 and <= 8 and var found ? found : 1;
 
     public DateTime? Taken => DateTime.TryParseExact(Text(Find(Table(0x8769), 0x9003)), "yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var when) ? when : null;
 

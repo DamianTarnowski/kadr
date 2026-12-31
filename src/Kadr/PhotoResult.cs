@@ -13,7 +13,7 @@ public enum PhotoRejection
     UnknownFormat,
 
     /// <summary>
-    /// A picture in a format that Kadr recognises but does not read: HEIC, AVIF, JPEG XL or TIFF. The message names it. HEIC is what iPhones take by default, so
+    /// A picture in a format that Kadr recognises but does not read: HEIC, JPEG XL or TIFF, or a rare kind of AVIF. The message names it. HEIC is what iPhones take by default, so
     /// it is worth telling people to send a JPEG.
     /// </summary>
     NotSupported,

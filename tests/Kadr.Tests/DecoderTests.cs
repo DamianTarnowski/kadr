@@ -254,7 +254,7 @@ public sealed class DecoderTests
         Assert.Equal(CorpusTests.BySkia(file).Rgba, Gif.Decode(file)!.Rgba);
     }
 
-    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp)]
+    [Theory, InlineData(PhotoFormat.Jpeg), InlineData(PhotoFormat.WebP), InlineData(PhotoFormat.Gif), InlineData(PhotoFormat.Bmp), InlineData(PhotoFormat.Avif)]
     public void Broken_files_give_null_and_never_throw(PhotoFormat format)
     {
         // KADR_FUZZ is the number of seconds for a long run, each time with other damage. A format may follow: "60 WebP".
@@ -267,6 +267,7 @@ public sealed class DecoderTests
         {
             PhotoFormat.Gif => [Samples.Gif(200, 150)],
             PhotoFormat.WebP => [Samples.WebP(60, 40, 255, 80), Samples.WebP(60, 40, 90, 30), Samples.WebP(60, 40, 90, null)],
+            PhotoFormat.Avif => [.. AvifTests.Samples],
             _ => [Samples.File(format, 40, 30)],
         };
         if (Environment.GetEnvironmentVariable("KADR_CORPUS") is { } corpus && Path.Combine(corpus, format.ToString().ToLowerInvariant()) is var folder && Directory.Exists(folder))
@@ -284,10 +285,12 @@ public sealed class DecoderTests
                 PhotoFormat.Jpeg => Jpeg.Decode(part, 1 / (double)(1 << random.Next(4)), 400_000),
                 PhotoFormat.WebP => WebP.Decode(part, 400_000),
                 PhotoFormat.Gif => Gif.Decode(part, 400_000),
+                PhotoFormat.Avif => Avif.Decode(part, 400_000, out _),
                 _ => Bmp.Decode(part, 400_000),
             };
             if (picture is not null) read++;
             Colour.Of(part, format)?.Apply(new(1, 1, new byte[4]));
+            if (format == PhotoFormat.Avif) Photo.Inspect(part);
         }
         if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{format}: {round} files, {read} still readable, seed {seed}");
     }
