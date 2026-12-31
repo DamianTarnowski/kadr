@@ -8,13 +8,13 @@ Goal: no dependencies, and better than ImageSharp at the one thing Kadr does. Th
 | EXIF orientation, crop, resize, background under transparency | ours |
 | PNG, read and write | ours |
 | JPEG, read (baseline, progressive, CMYK, YCCK, restart markers, 1/2, 1/4 and 1/8 size) | ours |
-| GIF (first frame) and BMP, read | ours |
+| GIF (one frame or all) and BMP, read | ours |
 | Colours: ICC with primaries and curves, `cICP`, `gAMA`, `cHRM` | ours |
 | Colours: HDR (PQ and HLG, in `nclx`, `cICP` and ICC profiles with `cicp`) to sRGB | ours |
 | Colours: ICC with tables, mostly print profiles (`mft1`, `mft2`, `mAB`; three channels and four inks) | ours |
 | JPEG, write (4:2:0, from quality 90 up and for documents 4:4:4, fitted Huffman tables, coefficients chosen by their cost) | ours |
-| WebP, read (lossy, lossless, transparency, first frame of an animation) | ours |
-| WebP, write (lossy, lossless, transparency) | ours |
+| WebP, read (lossy, lossless, transparency, one frame of an animation or all) | ours |
+| WebP, write (lossy, lossless, transparency, animations) | ours |
 | Photos of documents: finding the sheet, laying it flat, even light | ours |
 | AVIF, read (one picture or a grid, all depths and samplings, transparency) | ours |
 | TIFF, read when asked for (scans and faxes, several pages) | ours |
@@ -121,6 +121,30 @@ A network of 38,000 numbers, trained the same way, was 0.1 points better after a
 | Kodak photos | 1 to 25% | 4.8 to 10.8 | – | 5.2 to 10.6 |
 
 So it pays mostly in full size. Shrinking blends the edges of letters and lines, and lossless files grow with every new colour.
+
+## Animations
+
+With `KeepAnimation` an animated GIF or WebP becomes an animated WebP. The canvas is put together once, frame by frame, and every frame goes the way of a photo: crop, resize, colours, frame around it, logo. Never more than one frame is in memory for each result.
+
+- **What stands still stays still.** The same arithmetic is used for all frames, also when only some of them are transparent. A frame holds only the rectangle that has changed, and in it holes for what has not, so those pixels are never written again. The holes follow either single pixels or squares of 8×8; both are tried on the first frames and on every eighth later, and the smaller file wins.
+- **Errors do not add up.** Changes are looked for between the pictures that go in, not in what was saved. In a lossy file a square of 8×8 whose pixels differ by at most 5 levels at quality 80 or less, and by fewer above it, from what was last written there counts as unchanged. It is always compared with that and not with the frame before, so a slow change comes in small steps and none is lost.
+- **Times.** What asks for 10 ms or less is shown for 100, as browsers do. Frames that repeat the one before make it last longer. The number of repeats is that of the original.
+- **Choices for the whole file:** `Smart` looks at the first frame, `MaxOutputBytes` finds one quality for all frames, `Auto` one kind of WebP. JPEG, PNG and `Document` cannot move and are refused as a mistake in the program.
+
+**Agreement.** Every frame of 60 random GIFs (all ways to leave a frame, transparency, small frames, palettes of their own, interlaced rows) is the same as in Skia, and of 60 random WebP animations as well, up to rounding where half transparent pixels are blended. Of 80 such files saved lossless, Skia shows the same pixels, times and repeats as in the original. So does libwebp, called by Pillow, for the six GIFs below in their own size, 675 frames.
+
+**Size.** Six GIFs from Wikimedia Commons, 9.0 MB together: line art, three rendered in 3D, a photo and a map of a factory, reduced to at most 320 px, quality 80. libwebp 1.6.0 got the pictures that Kadr had already read and resized, so its time is for saving only. Processor time on a laptop with other work, so good only for comparing.
+
+@@TABLE@@
+
+**Where it is weak**
+
+- An ordinary lossy file of line art with few changes is much larger than a lossless one, 1.4 MB against 0.2 in the first GIF. `Auto` finds that out, and makes both for it.
+- When something that was visible becomes transparent, nothing can be laid over it, so the whole rectangle is written again. In a lossy file of a picture with a transparent background, what stands still inside of that rectangle can therefore tremble slightly.
+- Next to something that moves, in the same square of 8×8, still pixels may tremble too when the file is smaller that way.
+- `MaxOutputBytes` makes the whole animation again for every try, two to four times as a rule.
+- There are no frames to begin from in the middle, so a player that jumps has to go through all of them from the start. Browsers do not jump.
+- A frame that is cut short makes the file `Damaged`, where a browser shows the frames before it.
 
 ## Agreement with Skia
 
@@ -343,6 +367,7 @@ Tried and left out:
 - A GIF, BMP, AVIF or lossless WebP can still describe a large empty picture in few bytes. `PhotoLimits.MaxPixels` is the bound there, and the caller decides how many photos run at once. What an AVIF hides behind its crop counts as well.
 - The most memory for a photo at the default limit is in the table under Speed: about 380 MB for a thumbnail, which is a GIF, and 910 MB when an ordinary photo is saved in its full size. The worst found is a PNG with soft transparency saved whole as a WebP: 1.6 GB.
 - Code tables of a lossless WebP take at most 64 MB.
+- A GIF of 60 KB can have thousands of frames of 4000×4000. An animation is therefore counted before the first frame is decoded: at most 1000 frames and 250 million pixels in all of them by default, whatever little of each changes. The same holds for the frames of the result. Between the frames work can be cancelled.
 - The decoder has to see a picture of the size that was checked. A file that shows one size to the header reader and another to the decoder is damaged.
 - The tables of a TIFF may not be longer together than the file, so a chain of pages that leads in a circle ends. A page has at most 100,000 strips and tiles, all of them together take at most four times the bytes of the file, and each has to be large enough for its rows at the best its packing can do. That is checked before memory is taken for the picture.
 - A JPEG may have at most 100 scans. Work can be cancelled at every row of the long loops; between them the largest photo took at most 0.4 s as a JPEG, 1.1 s as a lossy WebP and 1.7 s as a lossless one, on a busy old processor.
