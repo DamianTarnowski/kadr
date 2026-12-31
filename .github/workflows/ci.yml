@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+          global-json-file: global.json
+      - run: dotnet build Kadr.slnx -c Release
+      - name: Tests on .NET 11
+        run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
+      - name: Tests on .NET 10
+        run: dotnet tests/Kadr.Tests/bin/Release/net10.0/Kadr.Tests.dll
+      # Older processors take another path through the decoders.
+      - name: Tests without AVX2
+        if: runner.arch == 'X64'
+        run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
+        env:
+          DOTNET_EnableAVX2: 0
