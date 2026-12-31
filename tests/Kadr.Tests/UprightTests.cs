@@ -279,6 +279,18 @@ public sealed class UprightTests
         return page;
     });
 
+    [Fact]
+    public void A_small_page_will_do() =>
+        Assert.Equal([0, 0, 270, 180, 90], Small().Select(file => Done(file, new() { Width = 50, Document = new() { Upright = true } }).Turned));
+
+    /// <summary>A page that is just large enough to be read, lying each of the four ways, in four formats.</summary>
+    internal static byte[][] Small()
+    {
+        var page = Page(Text);
+        using var small = page.Resize(new SKImageInfo(page.Width * 2 / 5, page.Height * 2 / 5, page.ColorType, page.AlphaType), new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear));
+        return [Samples.Encode(small, SKEncodedImageFormat.Png), File(Stored(small, 6), 6), Samples.Encode(Turned(small, 1), SKEncodedImageFormat.Jpeg), Samples.Encode(Turned(small, 2), SKEncodedImageFormat.Webp), Samples.Encode(Turned(small, 3), SKEncodedImageFormat.Png)];
+    }
+
     private static SKBitmap Paper()
     {
         var page = new SKBitmap(new SKImageInfo(900, 1100, SKColorType.Rgba8888, SKAlphaType.Unpremul));

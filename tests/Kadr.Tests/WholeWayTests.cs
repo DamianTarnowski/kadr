@@ -298,19 +298,23 @@ public sealed class WholeWayTests
             .. AvifTests.Samples, .. ColourTableTests.Photos(), .. HighRangeTests.Photos(), .. TiffTests.Samples, .. Enumerable.Range(0, 6).SelectMany(i => (byte[][])[MotionTests.Gif(i, 40, 30, 5), MotionTests.WebPOf(i, 40, 30, 4)])];
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
+        var pages = UprightTests.Small();
         var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 }.Accepting(PhotoFormat.Tiff);
-        var (round, done) = (0, 0);
+        var (round, done, turned) = (0, 0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
-            var broken = random.Next(6) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
+            var page = round % 20 == 0; // of text, and to be turned
+            var broken = page ? (byte[])pages[random.Next(pages.Length)].Clone() : random.Next(6) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
             for (var i = random.Next(1, 6); i > 0; i--) broken[Place(broken)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
             if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
             var requests = new PhotoRequest[random.Next(3) == 0 ? random.Next(2, 5) : 1];
-            for (var i = 0; i < requests.Length; i++) requests[i] = Any();
+            for (var i = 0; i < requests.Length; i++) requests[i] = page ? Still() with { Document = Paper() with { Upright = true } } : Any();
             var file = broken.AsMemory(0, random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length);
             try
             {
-                if (Photo.ProcessMany(file.Span, requests, limits, TestContext.Current.CancellationToken).Any(result => result is PhotoResult.Done)) done++;
+                var results = Photo.ProcessMany(file.Span, requests, limits, TestContext.Current.CancellationToken);
+                if (results.Any(result => result is PhotoResult.Done)) done++;
+                if (results.Any(result => result is PhotoResult.Done { Turned: > 0 })) turned++;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -318,7 +322,8 @@ public sealed class WholeWayTests
             }
         }
         Assert.InRange(done, round / 10, round);
-        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, seed {seed}");
+        Assert.True(turned > 0, "No page was turned.");
+        if (seconds > 0) TestContext.Current.TestOutputHelper?.WriteLine($"{round} photos, {done} still readable, {turned} turned, seed {seed}");
 
         // Mostly where the photo is described: at the beginning, and in our TIFF files at the end.
         int Place(byte[] file)
@@ -338,9 +343,10 @@ public sealed class WholeWayTests
             Fit = (PhotoFit)random.Next(4), Crop = random.Next(3) == 0 ? new(random.Next(9), random.Next(9), random.Next(1, 30), random.Next(1, 30)) : null,
             Focus = random.Next(4) == 0 ? new(random.NextDouble(), random.NextDouble()) : null,
             Background = random.Next(4) == 0 ? new(200, 100, 50) : null, MaxOutputBytes = random.Next(4) == 0 ? random.Next(1, 1500) : null,
-            Document = random.Next(4) == 0 ? new() { Sharpen = random.Next(2) == 0, Sheet = random.Next(3) switch { 0 => new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)), 1 => Steep(), _ => null } } : null,
+            Document = random.Next(4) == 0 ? Paper() : null,
             Overlay = random.Next(4) == 0 ? new(logo) { Size = 1 - random.NextDouble(), Place = new(random.NextDouble(), random.NextDouble()), Margin = random.NextDouble() / 2, Opacity = 1 - random.NextDouble() } : null,
         };
+        PhotoDocument Paper() => new() { Sharpen = random.Next(2) == 0, Upright = random.Next(2) == 0, Sheet = random.Next(3) switch { 0 => new(Near(0, 0), Near(1, 0), Near(1, 1), Near(0, 1)), 1 => Steep(), _ => null } };
         PhotoPoint Near(int x, int y) => new(x + random.NextDouble() * 0.4 - 0.2, y + random.NextDouble() * 0.4 - 0.2);
         // A sheet seen nearly from its edge: one side is much shorter than the other.
         PhotoSheet Steep()
