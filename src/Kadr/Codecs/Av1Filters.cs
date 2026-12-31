@@ -1,7 +1,9 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using T = Kadr.Codecs.Av1Tables;
+using V = System.Runtime.Intrinsics.Vector128<int>;
 
 namespace Kadr.Codecs;
 
@@ -39,7 +41,6 @@ internal static class Av1Filters
         ReadOnlySpan<uint> levels = frame.Edges;
         var pixels = frame.Planes[plane].AsSpan();
         var (stride, columns) = (frame.Strides[plane], header.Columns >> subX);
-        var (step, along) = upright ? (1, stride) : (stride, 1);
         var shift = plane == 0 ? upright ? 0 : 8 : 8 + plane * 8;
         // A transform and a place before this one, in the direction that is smoothed.
         var (before, beforeLevel) = upright ? (1, 1 << subX) : (columns, header.Columns << subY);
@@ -59,75 +60,137 @@ internal static class Av1Filters
                 if (level == 0) level = (int)(levels[levelAt - beforeLevel] >> shift & 63);
                 if (level == 0) continue;
                 var taps = log == 2 ? 4 : plane > 0 ? 6 : log == 3 ? 8 : 14;
-                Edge(pixels, (y * stride + x) * 4, step, along, taps, level, header.Sharpness, header.Sequence.Depth);
+                Edge(pixels, (y * stride + x) * 4, stride, upright, taps, level, header.Sharpness, header.Sequence.Depth);
             }
     }
 
     /// <summary>Four pixels along an edge. What is on both sides of it is only smoothed when it differs little.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static void Edge(Span<ushort> pixels, int at, int step, int along, int taps, int level, int sharpness, int depth)
+    private static void Edge(Span<ushort> pixels, int at, int stride, bool upright, int taps, int level, int sharpness, int depth)
     {
         var limit = level >> (sharpness > 4 ? 2 : sharpness > 0 ? 1 : 0);
         if (sharpness > 0) limit = Math.Min(limit, 9 - sharpness);
         limit = Math.Max(limit, 1);
-        var (outer, steep) = (2 * (level + 2) + limit << depth - 8, level >> 4 << depth - 8);
-        limit <<= depth - 8;
-        var flat = 1 << depth - 8;
-        Span<int> v = stackalloc int[14];
-        for (var i = 0; i < 4; i++, at += along)
+        var outer = Vector128.Create(2 * (level + 2) + limit << depth - 8);
+        var (inner, steep, flat) = (Vector128.Create(limit << depth - 8), Vector128.Create(level >> 4 << depth - 8), Vector128.Create(1 << depth - 8));
+
+        // Each vector has the four pixels that are equally far from the edge. The first after it is number 8.
+        Span<V> v = stackalloc V[16];
+        var reach = taps == 14 ? 8 : 4;
+        Load(pixels, at, stride, upright, reach, v);
+        var (p2, p1, p0, q0, q1, q2) = (v[5], v[6], v[7], v[8], v[9], v[10]);
+        var (stepP, stepQ) = (Vector128.Abs(p1 - p0), Vector128.Abs(q1 - q0));
+        var most = Vector128.Max(stepP, stepQ);
+        var fine = Vector128.LessThanOrEqual(Vector128.Abs(p0 - q0) * 2 + (Vector128.Abs(p1 - q1) >> 1), outer);
+        var rough = Vector128.GreaterThan(most, steep);
+        var (even, wide) = (V.Zero, V.Zero);
+        if (taps >= 6)
         {
-            int p1 = pixels[at - 2 * step], p0 = pixels[at - step], q0 = pixels[at], q1 = pixels[at + step];
-            if (Math.Abs(p1 - p0) > limit || Math.Abs(q1 - q0) > limit || Math.Abs(p0 - q0) * 2 + Math.Abs(p1 - q1) / 2 > outer) continue;
-            if (taps >= 6)
+            most = Vector128.Max(most, Vector128.Max(Vector128.Abs(p2 - p1), Vector128.Abs(q2 - q1)));
+            var far = Vector128.Max(Vector128.Max(stepP, stepQ), Vector128.Max(Vector128.Abs(p2 - p0), Vector128.Abs(q2 - q0)));
+            if (taps > 6)
             {
-                int p2 = pixels[at - 3 * step], q2 = pixels[at + 2 * step];
-                if (Math.Abs(p2 - p1) > limit || Math.Abs(q2 - q1) > limit) continue;
-                var even = Math.Abs(p1 - p0) <= flat && Math.Abs(q1 - q0) <= flat && Math.Abs(p2 - p0) <= flat && Math.Abs(q2 - q0) <= flat;
-                if (taps == 6)
-                {
-                    if (even)
-                    {
-                        pixels[at - 2 * step] = (ushort)(p2 * 3 + p1 * 2 + p0 * 2 + q0 + 4 >> 3);
-                        pixels[at - step] = (ushort)(p2 + p1 * 2 + p0 * 2 + q0 * 2 + q1 + 4 >> 3);
-                        pixels[at] = (ushort)(p1 + p0 * 2 + q0 * 2 + q1 * 2 + q2 + 4 >> 3);
-                        pixels[at + step] = (ushort)(p0 + q0 * 2 + q1 * 2 + q2 * 3 + 4 >> 3);
-                        continue;
-                    }
-                }
-                else
-                {
-                    int p3 = pixels[at - 4 * step], q3 = pixels[at + 3 * step];
-                    if (Math.Abs(p3 - p2) > limit || Math.Abs(q3 - q2) > limit) continue;
-                    if (even && Math.Abs(p3 - p0) <= flat && Math.Abs(q3 - q0) <= flat)
-                    {
-                        var (n, wide) = (3, taps == 14);
-                        for (var j = 4; wide && j < 7; j++) wide = Math.Abs(pixels[at - (j + 1) * step] - p0) <= flat && Math.Abs(pixels[at + j * step] - q0) <= flat;
-                        if (wide) n = 6;
-                        for (var j = 0; j < 2 * n + 2; j++) v[j] = pixels[at + (j - n - 1) * step];
-                        for (var j = 1; j <= 2 * n; j++)
-                        {
-                            var sum = v[j];
-                            for (var k = -n; k <= n; k++) sum += v[Math.Clamp(j + k, 0, 2 * n + 1)];
-                            if (wide) sum += v[j - 1] + v[j + 1];
-                            pixels[at + (j - n - 1) * step] = (ushort)(wide ? sum + 8 >> 4 : sum + 4 >> 3);
-                        }
-                        continue;
-                    }
-                }
+                most = Vector128.Max(most, Vector128.Max(Vector128.Abs(v[4] - p2), Vector128.Abs(v[11] - q2)));
+                far = Vector128.Max(far, Vector128.Max(Vector128.Abs(v[4] - p0), Vector128.Abs(v[11] - q0)));
             }
-            var (low, high) = (-(128 << depth - 8), (128 << depth - 8) - 1);
-            var rough = Math.Abs(p1 - p0) > steep || Math.Abs(q1 - q0) > steep;
-            var change = Math.Clamp((rough ? Math.Clamp(p1 - q1, low, high) : 0) + 3 * (q0 - p0), low, high);
-            var (first, second) = (Math.Min(change + 4, high) >> 3, Math.Min(change + 3, high) >> 3);
-            var most = (1 << depth) - 1;
-            pixels[at] = (ushort)Math.Clamp(q0 - first, 0, most);
-            pixels[at - step] = (ushort)Math.Clamp(p0 + second, 0, most);
-            if (rough) continue;
-            first = first + 1 >> 1;
-            pixels[at + step] = (ushort)Math.Clamp(q1 - first, 0, most);
-            pixels[at - 2 * step] = (ushort)Math.Clamp(p1 + first, 0, most);
+            even = Vector128.LessThanOrEqual(far, flat);
+        }
+        fine &= Vector128.LessThanOrEqual(most, inner);
+        if (fine == V.Zero) return;
+        even &= fine;
+        if (taps == 14 && even != V.Zero)
+        {
+            var far = V.Zero;
+            for (var i = 1; i < 4; i++) far = Vector128.Max(far, Vector128.Max(Vector128.Abs(v[i] - p0), Vector128.Abs(v[15 - i] - q0)));
+            wide = Vector128.LessThanOrEqual(far, flat) & even;
+        }
+
+        Span<V> smooth = stackalloc V[16];
+        if (wide != V.Zero) Average(v, smooth, 6);
+        if (wide != Vector128<int>.AllBitsSet)
+        {
+            if (even != V.Zero && taps == 6)
+            {
+                var four = Vector128.Create(4);
+                var middle = p1 + p0 + q0 + q1 + four;
+                v[6] = Vector128.ConditionalSelect(even, p2 * 3 + p1 * 2 + p0 * 2 + q0 + four >> 3, p1);
+                v[7] = Vector128.ConditionalSelect(even, middle + p2 + p1 + p0 + q0 >> 3, p0);
+                v[8] = Vector128.ConditionalSelect(even, middle + p0 + q0 + q1 + q2 >> 3, q0);
+                v[9] = Vector128.ConditionalSelect(even, p0 + q0 * 2 + q1 * 2 + q2 * 3 + four >> 3, q1);
+            }
+            else if (even != V.Zero)
+            {
+                Span<V> less = stackalloc V[16];
+                Average(v, less, 3);
+                for (var i = 5; i < 11; i++) v[i] = Vector128.ConditionalSelect(even, less[i], v[i]);
+            }
+            var narrow = fine & ~even;
+            if (narrow != V.Zero)
+            {
+                var high = Vector128.Create((128 << depth - 8) - 1);
+                var low = ~high;
+                var change = Vector128.Min(Vector128.Max((Vector128.Min(Vector128.Max(p1 - q1, low), high) & rough) + (q0 - p0) * 3, low), high);
+                var (first, second) = (Vector128.Min(change + Vector128.Create(4), high) >> 3, Vector128.Min(change + Vector128.Create(3), high) >> 3);
+                var top = Vector128.Create((1 << depth) - 1);
+                v[8] = Vector128.ConditionalSelect(narrow, Vector128.Min(Vector128.Max(q0 - first, V.Zero), top), v[8]);
+                v[7] = Vector128.ConditionalSelect(narrow, Vector128.Min(Vector128.Max(p0 + second, V.Zero), top), v[7]);
+                narrow &= ~rough;
+                first = first + V.One >> 1;
+                v[9] = Vector128.ConditionalSelect(narrow, Vector128.Min(Vector128.Max(q1 - first, V.Zero), top), v[9]);
+                v[6] = Vector128.ConditionalSelect(narrow, Vector128.Min(Vector128.Max(p1 + first, V.Zero), top), v[6]);
+            }
+        }
+        if (wide != V.Zero) for (var i = 2; i < 14; i++) v[i] = Vector128.ConditionalSelect(wide, smooth[i], v[i]);
+        Store(pixels, at, stride, upright, wide != V.Zero ? 8 : upright || even != V.Zero ? 4 : 2, v);
+    }
+
+    /// <summary>The average of 7 or 13 pixels around each, with the middle ones counted twice.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Average(Span<V> v, Span<V> to, int reach)
+    {
+        var (first, last) = (7 - reach, 8 + reach);
+        var sum = v[first] * (reach + 1);
+        for (var i = 1; i <= reach; i++) sum += v[first + i];
+        for (var i = first + 1; i < last; i++)
+        {
+            sum += v[Math.Min(i + reach, last)] - v[Math.Max(i - reach - 1, first)];
+            to[i] = reach == 3 ? sum + v[i] + Vector128.Create(4) >> 3 : sum + v[i] + v[i - 1] + v[i + 1] + Vector128.Create(8) >> 4;
         }
     }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Load(ReadOnlySpan<ushort> pixels, int at, int stride, bool upright, int reach, Span<V> v)
+    {
+        if (upright)
+            for (var i = 8 - reach; i < 8 + reach; i += 4)
+            {
+                var from = at + i - 8;
+                (v[i], v[i + 1], v[i + 2], v[i + 3]) = (Four(pixels, from), Four(pixels, from + stride), Four(pixels, from + 2 * stride), Four(pixels, from + 3 * stride));
+                Av1Transform.Turn(ref v[i], ref v[i + 1], ref v[i + 2], ref v[i + 3]);
+            }
+        else
+            for (var i = 8 - reach; i < 8 + reach; i++) v[i] = Four(pixels, at + (i - 8) * stride);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Store(Span<ushort> pixels, int at, int stride, bool upright, int reach, Span<V> v)
+    {
+        for (var i = 8 - reach; i < 8 + reach; i += upright ? 4 : 1)
+        {
+            if (!upright) Four(pixels, at + (i - 8) * stride, v[i]);
+            else
+            {
+                Av1Transform.Turn(ref v[i], ref v[i + 1], ref v[i + 2], ref v[i + 3]);
+                for (var j = 0; j < 4; j++) Four(pixels, at + i - 8 + j * stride, v[i + j]);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static V Four(ReadOnlySpan<ushort> pixels, int at) => Vector128.WidenLower(Vector128.CreateScalar(MemoryMarshal.Read<ulong>(MemoryMarshal.AsBytes(pixels.Slice(at, 4)))).AsUInt16()).AsInt32();
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Four(Span<ushort> pixels, int at, V values) => MemoryMarshal.Write(MemoryMarshal.AsBytes(pixels.Slice(at, 4)), Lanes.Pack(values, values).AsUInt64().ToScalar());
 
     // The noise around contours, along the direction that each 8×8 pixels have.
 
@@ -208,49 +271,72 @@ internal static class Av1Filters
     [MethodImpl(Lanes.Hot)]
     private static (int Direction, int Variance) Direction(ReadOnlySpan<ushort> pixels, int stride, int shift)
     {
-        Span<int> sums = stackalloc int[8 * 16], costs = stackalloc int[8];
-        sums.Clear();
+        // The lines with zeros around them, so that slanted sums are straight sums of lines read from a little further to the left. The same for every two
+        // pixels of a line added, and for every two lines added.
+        const int Line = 24;
+        Span<short> lines = stackalloc short[8 * Line], pairs = stackalloc short[8 * Line], twos = stackalloc short[4 * Line];
+        lines.Clear();
+        pairs.Clear();
+        twos.Clear();
+        var (columns, before, rows) = (Vector128<short>.Zero, Vector128<short>.Zero, 0);
         for (var y = 0; y < 8; y++)
         {
-            var line = pixels.Slice(y * stride, 8);
-            for (var x = 0; x < 8; x++)
-            {
-                var value = (line[x] >> shift) - 128;
-                sums[y + x] += value;
-                sums[16 + y + x / 2] += value;
-                sums[32 + y] += value;
-                sums[48 + 3 + y - x / 2] += value;
-                sums[64 + 7 + y - x] += value;
-                sums[80 + 3 - y / 2 + x] += value;
-                sums[96 + x] += value;
-                sums[112 + y / 2 + x] += value;
-            }
+            var line = (Vector128.Create(pixels.Slice(y * stride, 8)) >>> shift).AsInt16() - Vector128.Create((short)128);
+            line.CopyTo(lines.Slice(y * Line + 8, 8));
+            columns += line;
+            if ((y & 1) == 1) (line + before).CopyTo(twos.Slice((y >> 1) * Line + 8, 8));
+            before = line;
+            var two = Lanes.SumPairs(line, Vector128<short>.One);
+            Lanes.Pack(two, V.Zero).CopyTo(pairs.Slice(y * Line + 8, 8));
+            var row = Vector128.Sum(two);
+            rows += row * row;
         }
-        ReadOnlySpan<int> parts = [0, 840, 420, 280, 210, 168, 140, 120, 105];
-        for (var i = 0; i < 8; i++)
-        {
-            costs[2] += sums[32 + i] * sums[32 + i] * 105;
-            costs[6] += sums[96 + i] * sums[96 + i] * 105;
-        }
-        for (var i = 0; i < 4; i++)
-        {
-            var sum = sums.Slice(i * 32 + 16, 16);
-            var cost = 0;
-            for (var j = 3; j < 8; j++) cost += sum[j] * sum[j];
-            cost *= 105;
-            for (var j = 0; j < 3; j++) cost += (sum[j] * sum[j] + sum[10 - j] * sum[10 - j]) * parts[2 * j + 2];
-            costs[i * 2 + 1] = cost;
-        }
-        for (var i = 0; i < 8; i += 4)
-        {
-            var sum = sums.Slice(i * 16, 16);
-            costs[i] = sum[7] * sum[7] * 105;
-            for (var j = 0; j < 7; j++) costs[i] += (sum[j] * sum[j] + sum[14 - j] * sum[14 - j]) * parts[j + 1];
-        }
+        Span<int> costs = stackalloc int[8];
+        // Some of the sums are in the opposite order, which makes no difference for what follows.
+        costs[0] = Long(lines, 0, -1);
+        costs[4] = Long(lines, -7, 1);
+        costs[1] = Short(pairs, 8, 0, -1);
+        costs[3] = Short(pairs, 8, -7, 1);
+        costs[5] = Short(twos, 4, -3, 1);
+        costs[7] = Short(twos, 4, 0, -1);
+        costs[2] = rows * 105;
+        costs[6] = Vector128.Sum(Lanes.SumPairs(columns, columns)) * 105;
         var (best, most) = (0, 0);
         for (var i = 0; i < 8; i++)
             if (costs[i] > most) (best, most) = (i, costs[i]);
         return (best, most - costs[best + 4 & 7] >> 10);
+
+        // Of 15 sums the outer ones have fewer pixels and count more.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static int Long(ReadOnlySpan<short> of, int from, int step)
+        {
+            var (first, last) = (Vector128<short>.Zero, Vector128<short>.Zero);
+            for (var y = 0; y < 8; y++)
+            {
+                var at = y * Line + 8 + from + y * step;
+                first += Vector128.Create(of.Slice(at, 8));
+                last += Vector128.Create(of.Slice(at + 7, 8));
+            }
+            last = Vector128.Shuffle(last, Vector128.Create(7, 6, 5, 4, 3, 2, 1, 0)) & Vector128.Create(-1, -1, -1, -1, -1, -1, -1, 0);
+            var (outer, inner) = (Lanes.Low(first, last), Lanes.High(first, last));
+            return Vector128.Sum(Lanes.SumPairs(outer, outer) * Vector128.Create(840, 420, 280, 210) + Lanes.SumPairs(inner, inner) * Vector128.Create(168, 140, 120, 105));
+        }
+
+        // Of 11 sums three on both sides have fewer.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static int Short(ReadOnlySpan<short> of, int count, int from, int step)
+        {
+            var (first, last) = (Vector128<short>.Zero, Vector128<short>.Zero);
+            for (var y = 0; y < count; y++)
+            {
+                var at = y * Line + 8 + from + y * step;
+                first += Vector128.Create(of.Slice(at, 8));
+                last += Vector128.Create(of.Slice(at + 3, 8));
+            }
+            last = Vector128.Shuffle(last, Vector128.Create(7, 6, 5, 4, 3, 2, 1, 0)) & Vector128.Create(-1, -1, -1, 0, 0, 0, 0, 0);
+            var (outer, inner) = (Lanes.Low(first, last), Lanes.High(first, last));
+            return Vector128.Sum(Lanes.SumPairs(outer, outer) * Vector128.Create(420, 210, 140, 105) + Lanes.SumPairs(inner, inner) * Vector128.Create(105));
+        }
     }
 
     /// <summary>

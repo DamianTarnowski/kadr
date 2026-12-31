@@ -120,8 +120,9 @@ internal static class Av1Transform
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static V Limit(V value, V most) => Vector128.Min(Vector128.Max(value, ~most), most);
 
+    /// <summary>Makes four columns of four rows, and the other way round.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Turn(ref V a, ref V b, ref V c, ref V d)
+    public static void Turn(ref V a, ref V b, ref V c, ref V d)
     {
         var (ab, cd) = (Lanes.Low(a, b), Lanes.Low(c, d));
         var (abHigh, cdHigh) = (Lanes.High(a, b), Lanes.High(c, d));
