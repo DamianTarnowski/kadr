@@ -4,7 +4,7 @@
 
 **Pure C# image processing for photos uploaded by users.** .NET 10 and 11. No dependencies, no native libraries, no `unsafe` code. Works with NativeAOT.
 
-*Kadr* is Polish for "frame".
+*Kadr* is Polish for "frame". It makes the thumbnails of HomelabBlob, the author's own photo and file store, and is built into [SportRental](https://github.com/DamianTarnowski/SportRental), a platform for rentals whose code is public.
 
 ```
 dotnet add package Kadr --prerelease
@@ -35,82 +35,27 @@ app.MapPost("/photo", async (IFormFile file, CancellationToken ct) =>
 });
 ```
 
-## Several sizes
-
-```csharp
-// From one read of the photo, faster than one after another. Each result is finished or refused on its own.
-var results = Photo.ProcessMany(bytes, [new() { Width = 96, Height = 96, Fit = PhotoFit.Cover }, new() { Width = 480 }, new() { Width = 1920 }]);
-```
+A whole page that takes a photo and shows it in three sizes is in [samples](https://github.com/DamianTarnowski/kadr/tree/main/samples).
 
 ## What to ask for
 
-```csharp
-// The best quality that fits in 300 kB.
-new PhotoRequest { Width = 1920, MaxOutputBytes = 300_000 }
+| | `PhotoRequest` |
+|---|---|
+| The best quality that fits in 300 kB | `Width = 1920, MaxOutputBytes = 300_000` |
+| A square around whatever the photo is of | `Width = 400, Height = 400, Fit = PhotoFit.Smart` |
+| A product in a white frame | `Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White` |
+| A logo in the corner | `Width = 1600, Overlay = logo` |
+| Lossless for screenshots, lossy for photos | `Width = 1200, Output = PhotoOutput.Auto` |
+| AVIF, a fifth to a quarter smaller than WebP and ten times slower to write | `Width = 480, Output = PhotoOutput.Avif` |
+| A GIF as a small animated WebP | `Width = 480, KeepAnimation = true` |
+| Only the metadata gone, the picture untouched | `Output = PhotoOutput.Jpeg, KeepEncoded = true` |
+| A photo of an invoice, laid flat, white and easy to read | `Width = 2000, Document = new()` |
 
-// A square around whatever the photo is of, or around a place that you know.
-new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Smart }
-new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(0.7, 0.3) }
-
-// A product in a white frame.
-new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
-
-// A logo in the lower right corner. The overlay is decoded once; keep it for all photos.
-var logo = new PhotoOverlay(File.ReadAllBytes("logo.png")) { Size = 0.2, Opacity = 0.7 };
-new PhotoRequest { Width = 1600, Overlay = logo }
-
-// Lossless WebP for screenshots and drawings, lossy for photos.
-new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto }
-
-// AVIF: a fifth to a quarter smaller than WebP for a photo, but ten times slower to write. Worth it for what is written once and read often.
-new PhotoRequest { Width = 480, Output = PhotoOutput.Avif }
-
-// An animated GIF as a small animated WebP. Without KeepAnimation the result is its first frame.
-new PhotoRequest { Width = 480, KeepAnimation = true }
-
-// Without the place where it was taken and all other metadata. A photo that is upright and in sRGB loses nothing, others are saved anew.
-new PhotoRequest { Output = PhotoOutput.Jpeg, Quality = 90, KeepEncoded = true }
-
-// About a hundred bytes to show blurred while the photo loads: "data:image/webp;base64," + Convert.ToBase64String(photo.Bytes)
-new PhotoRequest { Width = 16, Quality = 50 }
-```
-
-## Documents and scans
-
-```csharp
-// A photo of an invoice: the sheet is found, laid flat, made white and saved in at most 150 kB.
-new PhotoRequest { Width = 2000, Height = 2000, Output = PhotoOutput.Jpeg, MaxOutputBytes = 150_000, Document = new() }
-
-// A page photographed sideways or upside down is also turned so that its print can be read. When that is not clear it stays as it was.
-new PhotoRequest { Width = 2000, Document = new() { Upright = true } }
-
-// The corners of the sheet, for a person to correct before they go into PhotoDocument.Sheet.
-PhotoSheet? sheet = Photo.FindSheet(bytes);
-
-// Scans and faxes in TIFF, up to 50 pages. Browsers do not show TIFF, so it is let in only when asked for. A small file can have thousands of large pages, so set a limit.
-var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
-var pages = Photo.ProcessMany(bytes, [.. Enumerable.Range(0, Math.Min(Photo.Inspect(bytes)?.Pages ?? 1, 50)).Select(i => new PhotoRequest { Width = 1600, PageIndex = i })], limits);
-
-// A page that a PDF library has drawn, straight from its memory.
-var page = Photo.Process(new PhotoPixels(bgra, width, height, PhotoPixelFormat.Bgra), new PhotoRequest { Width = 800 });
-```
+`Photo.ProcessMany` makes several sizes from one read of the photo, `Photo.Inspect` tells format, size, date and place without decoding it, and `PhotoResult.Done` also has an average colour for the time until the photo is there and a fingerprint by which it is known again. All of it with examples, scans in TIFF and advice for servers: [docs/guide.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/guide.md).
 
 ![A photo of an invoice on a table, yellow and in half shadow, and next to it the same invoice laid flat, on white paper](https://raw.githubusercontent.com/DamianTarnowski/kadr/main/docs/document.jpg)
 
 *`Document`: the photo and what comes out, with nothing set by hand. The photo is drawn, so that the names on it are nobody's.*
-
-## About a photo
-
-```csharp
-// What the file says, without decoding it: format, size as people see it, pages, transparency, frames, when and where the photo was taken.
-PhotoInfo? info = Photo.Inspect(bytes);
-
-// Something to show in its place until it loads.
-var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {photo.Height}";
-
-// The same photo again, even if a messenger made it smaller. Store photo.Fingerprint.Bits. Two invoices on the same form can look the same as well.
-var again = photo.Fingerprint?.DistanceTo(stored) <= 10;
-```
 
 ## What it does not do
 
@@ -136,7 +81,7 @@ Milliseconds on one thread, Kadr / ImageSharp 3.1.12. Lower is better. The Xeon 
 
 At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). At equal quality our JPEG files are 6% smaller than those of Skia (libjpeg-turbo), on the same photos. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
 
-It is not first everywhere: Skia, which is native code, reads JPEG and lossy WebP faster on ARM. All the numbers, for better and for worse, are in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
+It is not first everywhere: Skia, which is native code, reads JPEG and lossy WebP faster on ARM. All the numbers, for better and for worse, are listed in [docs/roadmap.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md).
 
 ## Formats
 
@@ -160,4 +105,6 @@ It runs wherever .NET does, and works with trimming and NativeAOT: a whole nativ
 
 ## Status
 
-A preview: it works in one application in production so far, and the API may still change. Every change is tested on Linux, Windows and macOS, on x64 and ARM. Packages are built and sent by [a workflow in this repository](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/release.yml), and `gh attestation verify` shows for a package of [a release](https://github.com/DamianTarnowski/kadr/releases) from which commit it was built. Changes are in [CHANGELOG.md](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md); how to report a file that breaks it, in [SECURITY.md](https://github.com/DamianTarnowski/kadr/blob/main/SECURITY.md).
+A preview: the API may still change. Every change is tested on Linux, Windows and macOS, on x64 and ARM. Packages are built and sent by [a workflow in this repository](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/release.yml), and `gh attestation verify` shows for a package of [a release](https://github.com/DamianTarnowski/kadr/releases) from which commit it was built. Changes are in [CHANGELOG.md](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md); how to report a file that breaks it, in [SECURITY.md](https://github.com/DamianTarnowski/kadr/blob/main/SECURITY.md).
+
+Something wrong or missing? [Open an issue](https://github.com/DamianTarnowski/kadr/issues), or read [CONTRIBUTING.md](https://github.com/DamianTarnowski/kadr/blob/main/CONTRIBUTING.md) first.

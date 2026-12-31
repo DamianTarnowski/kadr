@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kadr: a photo in three sizes</title>
+<style>
+  :root { color-scheme: light dark; --line: light-dark(#d5d9de, #3a4048); --quiet: light-dark(#5b6470, #a0a9b4); --accent: light-dark(#0b6b57, #5fd0b5); }
+  body { margin: 0 auto; max-width: 1080px; padding: 32px 16px 64px; font: 16px/1.5 system-ui, sans-serif; background: light-dark(#fafbfc, #14171a); }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  p { margin: 0 0 20px; color: var(--quiet); }
+  .drop { display: block; padding: 40px 16px; border: 2px dashed var(--line); border-radius: 12px; text-align: center; cursor: pointer; }
+  .drop:hover, .drop.over, .drop:focus-within { border-color: var(--accent); }
+  .drop b { color: var(--accent); }
+  input[type=file] { position: absolute; opacity: 0; }
+  .option { display: inline-flex; gap: 8px; margin: 14px 0; }
+  #said { min-height: 1.5em; }
+  #said.bad { color: light-dark(#a4262c, #ff9a9a); }
+  #photos { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 20px; align-items: start; }
+  figure { margin: 0; }
+  figure:last-child { grid-column: 1 / -1; }
+  img { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+  figcaption { margin-top: 6px; font-size: .875rem; color: var(--quiet); }
+  @media (max-width: 560px) { #photos { grid-template-columns: 1fr; } }
+</style>
+<h1>A photo in three sizes</h1>
+<p>Turned the right way up, without the place where it was taken, saved as WebP.</p>
+<label class="drop" id="drop"><input type="file" id="file" accept="image/jpeg,image/png,image/webp,image/avif,image/gif,image/bmp"><b>Choose a photo</b>, drop it here or paste it</label>
+<label class="option"><input type="checkbox" id="document"> It is a photo of a document: find the sheet and lay it flat</label>
+<p id="said" role="status"></p>
+<div id="photos"></div>
+<script type="module">
+  const [drop, file, paper, said, photos] = ['drop', 'file', 'document', 'said', 'photos'].map(id => document.getElementById(id));
+  const size = bytes => bytes < 1e6 ? `${(bytes / 1e3).toFixed(1)} kB` : `${(bytes / 1e6).toFixed(1)} MB`;
+  let last;
+
+  async function send(photo) {
+    if (!photo) return;
+    last = photo;
+    said.className = '';
+    said.textContent = 'Working…';
+    photos.replaceChildren();
+    try {
+      const response = await fetch('/photos?document=' + paper.checked, { method: 'POST', body: photo, headers: { 'Content-Type': 'application/octet-stream' } });
+      const answer = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(answer.detail ?? `The server answered ${response.status}.`);
+      said.textContent = `${answer.source.format}, ${answer.source.width} × ${answer.source.height}, ${size(photo.size)}. All three sizes took ${answer.milliseconds} ms.`;
+      photos.replaceChildren(...answer.sizes.map(one => {
+        const [figure, image, caption] = ['figure', 'img', 'figcaption'].map(name => document.createElement(name));
+        Object.assign(image, { src: one.url, width: one.width, height: one.height, alt: '' });
+        image.style.background = one.colour; // its average colour until it is there
+        caption.textContent = `${one.width} × ${one.height}, ${size(one.bytes)}`;
+        figure.append(image, caption);
+        return figure;
+      }));
+    } catch (error) {
+      said.className = 'bad';
+      said.textContent = error.message;
+    }
+  }
+
+  file.onchange = () => { send(file.files[0]); file.value = ''; };
+  paper.onchange = () => send(last);
+  addEventListener('paste', event => send(event.clipboardData.files[0]));
+  drop.ondragover = event => { event.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = event => { event.preventDefault(); drop.classList.remove('over'); send(event.dataTransfer.files[0]); };
+</script>
+</html>

@@ -8,7 +8,7 @@
     python eng/train_page.py second src/Kadr/Documents/Page.bin a.2 b.2 …
 
 A list has a line for each photo: its name, its path and the corners from the upper left one round, as eight shares of width and height with commas between them, or "-" without a sheet;
-tabs lie between the three. After "first" the program has to be built again, because the networks are part of the library. Needs torch, numpy and pillow. See docs/roadmap.md for the photos used.
+tabs lie between the three. After "first" the program has to be built again, because the networks are part of the library. Needs torch, numpy and pillow. See docs/documents.md for the photos used.
 """
 import argparse, math, multiprocessing, pathlib, struct
 import numpy as np

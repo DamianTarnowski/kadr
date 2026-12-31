@@ -1,0 +1,25 @@
+# The library has no dependencies. These are the actions that build it and the packages of the tests and benchmarks.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    ignore:
+      # From version 4 on ImageSharp needs a licence key to build.
+      - dependency-name: SixLabors.ImageSharp
+        update-types: ['version-update:semver-major']
+    groups:
+      tests:
+        patterns: ['*']
