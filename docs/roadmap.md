@@ -38,6 +38,25 @@ The small results differ a little from those made alone. Against resizing the wh
 
 `MaxOutputBytes` saves the picture again until it fits, and foresees each size from those before. On 27 pictures with every quality from 1 to 100 written out beforehand, 60,000 random limits took 3 to 5 files on average, and the quality found was 0.1 to 0.2 lower than the best that fits (at most 3). No limit that could be met was refused. On the Kodak photos at quality 85 with a limit of 80% of the file, a WebP takes 105 ms instead of 35 on the M2, a JPEG 12 instead of 8. When the first file fits, there is no second one.
 
+## Finding the subject
+
+`PhotoFit.Smart` cuts off what matters least. The whole photo is first resized so that it covers the size asked for, and a copy of about 7,000 pixels goes through a convolutional network of NUMBERS numbers that gives every place a weight. The part that holds the most of it stays, with some preference for the middle. It takes about TIME ms.
+
+The network was trained by `eng/train_subject.py` on 30,000 photos of COCO 2017 and is checked on 2,500 others. In them people have marked persons, animals, vehicles, food and other things, and the places of eyes, noses and ears. Every photo is cut to 1:1, 9:16 and 3:1. Things count by the square root of their area, persons half as much again:
+
+| | Things kept | The main one kept | Half of it lost | Faces whole |
+|---|---|---|---|---|
+| The middle, as `Cover` does | 76.0% | 81.9% | 14.7% | 56.6% |
+| libvips 8.18, `entropy` | 75.6% | 80.0% | 16.2% | 58.3% |
+| libvips 8.18, `attention` | 70.9% | 75.5% | 20.9% | 57.3% |
+| Edges, saturation, skin and contrast, weighed by a random search | 78.8% | 83.9% | 12.2% | 60.6% |
+| `Smart` | SMARTROW |
+| The best place for things | 87.9% | 90.8% | 7.2% | 63.7% |
+
+The measure is close to what the network was trained for, and libvips was not made with it in mind; it also saw copies of 160 px. A photo of a kind that COCO does not have, such as a drawing or a product on white, mostly keeps its middle.
+
+The answer is the same on every processor: the arithmetic goes in the same order whatever the width of its registers, and uses nothing that is rounded differently.
+
 ## Choosing the kind of WebP
 
 `PhotoOutput.Auto` saves a lossy file, and also a lossless one when more than 60% of the pixels are equal to the one to the left or the one above. The lossless one is taken when it needs at most a quarter more room, or when the lossy one would have to go below `Quality` to keep to `MaxOutputBytes`. At quality 80, lossless size as a share of the lossy one:

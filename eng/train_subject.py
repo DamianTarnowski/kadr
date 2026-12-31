@@ -63,14 +63,14 @@ class Network(nn.Module):
         super().__init__()
         self.shape = (half, quarter, eighth, deep)
         self.first, self.even = nn.Conv2d(3, half, 3, 2, 1, bias=False), nn.BatchNorm2d(half)
-        self.half, self.fine, self.quarter = Block(half, quarter, 2), Block(quarter, quarter), Block(quarter, eighth, 2)
+        self.halve, self.fine, self.halve_again = Block(half, quarter, 2), Block(quarter, quarter), Block(quarter, eighth, 2)
         self.place = nn.Conv2d(2, eighth, 1, bias=False)
         self.deep = nn.ModuleList([Block(eighth, eighth) for _ in range(deep)])
         self.whole, self.back, self.last, self.head = nn.Linear(eighth, eighth), nn.Conv2d(eighth, quarter, 1), Block(quarter, quarter), nn.Conv2d(quarter, 1, 1)
 
     def forward(self, x):
-        fine = self.fine(self.half(F.relu(self.even(self.first(x)))))
-        y = self.quarter(fine)
+        fine = self.fine(self.halve(F.relu(self.even(self.first(x)))))
+        y = self.halve_again(fine)
         h, w = y.shape[2:]
         far = lambda n: ((torch.arange(n, device=x.device, dtype=x.dtype) + 0.5) / n * 2 - 1) ** 2
         y = y + self.place(torch.stack([far(w)[None].expand(h, w), far(h)[:, None].expand(h, w)])[None])
@@ -220,7 +220,7 @@ def export(a):
     def mixing(name): strengths(s[name + ".weight"]), numbers(s[name + ".bias"])
     by, plus = even("even")
     strengths(s["first.weight"] * by[:, None, None, None]), numbers(plus)
-    for name in ("half", "fine", "quarter"): block(name)
+    for name in ("halve", "fine", "halve_again"): block(name)
     strengths(s["place.weight"])
     for i in range(saved["shape"][3]): block(f"deep.{i}")
     for name in ("whole", "back"): mixing(name)

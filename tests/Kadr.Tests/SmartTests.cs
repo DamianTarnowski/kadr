@@ -97,6 +97,14 @@ public class SmartTests
             var (smart, cover) = (Done(file, request), Done(file, request with { Fit = PhotoFit.Cover }));
             Assert.Equal((cover.Width, cover.Height), (smart.Width, smart.Height));
         }
+        // Of a very long photo a shorter copy is looked at.
+        foreach (var (width, height) in new[] { (16_000, 30), (30, 16_000) })
+        {
+            using var bitmap = new SKBitmap(width, height);
+            bitmap.Erase(SKColors.Teal);
+            var strip = Done(Samples.Encode(bitmap, SKEncodedImageFormat.Png), Smart with { Width = 30, Height = 30 });
+            Assert.Equal((30, 30), (strip.Width, strip.Height));
+        }
     }
 
     [Fact]

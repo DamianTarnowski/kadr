@@ -35,8 +35,8 @@ internal static class Subject
         var weights = Loaded.Value.Weigh(small);
         return (Best(Along(weights, true), picture.Width, width), Best(Along(weights, false), picture.Height, height));
 
-        // The network halves the picture three times.
-        static int Side(double wanted, int most) => Math.Max(Least, Math.Min((int)Math.Round(wanted / 8) * 8, most / 8 * 8));
+        // The network halves the picture three times. Of a very long picture it sees a shorter one.
+        static int Side(double wanted, int most) => Math.Max(Least, Math.Min((int)Math.Round(Math.Min(wanted, Looked / Least) / 8) * 8, most / 8 * 8));
     }
 
     /// <summary>The weight of every column or row.</summary>

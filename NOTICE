@@ -7,6 +7,14 @@ This software is based in part on the work of the Independent JPEG Group.
 The inverse DCT and the chroma upsampling in src/Kadr/Codecs/Jpeg.cs follow the
 arithmetic of the IJG reference decoder, so that decoded pixels agree with it.
 
+Subject of a photo
+------------------
+The numbers in src/Kadr/Subject.bin were computed by eng/train_subject.py from
+photos and annotations of the COCO 2017 data set (https://cocodataset.org). The
+annotations belong to the COCO Consortium and are licensed under a Creative
+Commons Attribution 4.0 License. Neither photos nor annotations are part of this
+software.
+
 WebP
 ----
 The formats were implemented from RFC 6386 and RFC 9649. The tables in
