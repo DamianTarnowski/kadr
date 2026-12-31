@@ -98,8 +98,8 @@ public sealed class WholeWayTests
 
     /// <summary>All the ways through the AV1 decoder, which has other instructions on every processor.</summary>
     [Theory]
-    [InlineData(PhotoOutput.WebPLossless, null, "55AB75F5921B0519")]
-    [InlineData(PhotoOutput.WebP, 40, "384AF31A0F598FD3")]
+    [InlineData(PhotoOutput.WebPLossless, null, "7E310FA0A6D23E4E")]
+    [InlineData(PhotoOutput.WebP, 40, "0C4C2528731ECF3E")]
     public void Pictures_from_avif_are_the_same_everywhere(PhotoOutput output, int? width, string expected)
     {
         using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

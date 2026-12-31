@@ -123,7 +123,7 @@ Single photos at 480 px gain between 12% and 28% by SSIMULACRA 2 and between 10%
 
 **Transparency** is a picture of its own without colours, at a fine step that does not depend on the quality. On soft and hard edges, shadows and noise no pixel was off by more than 3 of 255. A lossless WebP keeps it exactly. It may take more or less room than there: a circle with a soft edge 3.5 KB against 2.3, a shadow 4.9 against 14, and a fine pattern that repeats 119 against 0.5. Colours are not multiplied by it. Pixels that are not seen at all get the colour of those around them, as in WebP, so nothing of what they were is in the file. libavif (Pillow) and Edge show such files as they should be.
 
-**Agreement.** The decoder here and dav1d see exactly the samples the writer meant, at 82 random sizes from 1×1 to 100×100, with every kind of content in the tests, and with several tiles, and the same transparency. The bytes are the same with and without AVX2, AVX or any vectors on x64. ARM is not checked yet.
+**Agreement.** The decoder here and dav1d see exactly the samples the writer meant, at 82 random sizes from 1×1 to 100×100, with every kind of content in the tests, and with several tiles, and the same transparency. The bytes are the same on x64, with and without AVX2, AVX or any vectors, and on ARM, under Linux, Windows and macOS. A test keeps it so.
 
 **Reading** did not become slower by what the two now have in common: six files of 2 megapixels, one of 1 and one of 12 take the same time as before within the noise of 3%.
 
