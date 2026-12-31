@@ -28,6 +28,24 @@ annotations belong to the COCO Consortium and are licensed under a Creative
 Commons Attribution 4.0 License. Neither photos nor annotations are part of this
 software.
 
+Sheets of paper in a photo
+--------------------------
+The numbers in src/Kadr/Documents/Page.bin were computed by eng/train_page.py
+from drawn photos and from photos and corners in two data sets, both under a
+Creative Commons Attribution 4.0 License (changed for learning: made smaller,
+turned, cut and lit in other ways):
+
+A labeled dataset of hand-captured images of restaurant receipts, 2024,
+https://doi.org/10.5281/zenodo.13688441, by Manoela Auad, Sarah Alves, Gabriel
+Kakizaki, Julio Reis and Michel Silva.
+
+SmartDoc 2015, challenge 1, by J.-C. Burie, J. Chazalon, M. Coustaty,
+S. Eskenazi, M. M. Luqman, M. Mehri, N. Nayef, J.-M. Ogier, S. Prum and
+M. Rusinol.
+
+Photos without a sheet are from COCO 2017 (https://cocodataset.org) and from
+Wikimedia Commons. None of these photos is part of this software.
+
 WebP
 ----
 The formats were implemented from RFC 6386 and RFC 9649. The tables in

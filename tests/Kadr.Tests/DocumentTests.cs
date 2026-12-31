@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using Kadr.Codecs;
 using Kadr.Documents;
 using SkiaSharp;
@@ -71,6 +72,59 @@ public sealed class DocumentTests
         var done = Done(file, new() { Width = 200, Output = PhotoOutput.Png, Document = new() });
         Assert.Null(done.Page);
         Assert.Equal(Done(file, new() { Width = 200, Output = PhotoOutput.Png }).Bytes, done.Bytes);
+    }
+
+    /// <summary>Part of a receipt lies in a shadow in which paper is almost as dark as the table: the shadow ends in a clear line, and the true end of the sheet can hardly be seen.</summary>
+    [Theory]
+    [InlineData(70, 68, 0.58), InlineData(70, 68, 0.72), InlineData(70, 68, 0.81)]
+    [InlineData(126, 128, 0.58), InlineData(126, 128, 0.72), InlineData(126, 128, 0.81)]
+    public void The_end_of_a_shadow_is_not_the_end_of_the_sheet(int table, int shaded, double at)
+    {
+        foreach (var narrower in new[] { 0, 0.05, 0.1 })
+            foreach (var soft in new[] { 0, 0.016 })
+            {
+                PhotoPoint[] corners = [new(0.19 + narrower, 0.11), new(0.81 - narrower, 0.11), new(0.84, 0.9), new(0.16, 0.9)];
+                var view = new Perspective(Corners(corners, 480, 640));
+                using var photo = new SKBitmap(new SKImageInfo(480, 640, SKColorType.Rgba8888, SKAlphaType.Opaque));
+                for (var y = 0; y < 640; y++)
+                    for (var x = 0; x < 480; x++)
+                    {
+                        var (u, v) = view.Back(x + 0.5, y + 0.5);
+                        double level = table;
+                        if (u is >= 0 and < 1 && v is >= 0 and < 1)
+                        {
+                            level = 232 + (shaded - 232) * Math.Clamp((v - at) / Math.Max(soft, 1e-6) + 0.5, 0, 1);
+                            var line = (int)(v * 32);
+                            if (v is > 0.08 and < 0.93 && u > 0.1 && u < 0.8 + 0.03 * (line % 4) && v * 32 - line < 0.41 && ((int)(u * 77) * 7 + line * 5) % 11 > 4) level *= 0.18;
+                        }
+                        var grey = (byte)Math.Round(level);
+                        photo.Put(x, y, new(grey, grey, grey));
+                    }
+                // Not to find it is no harm, and neither is a piece of the table. What must not happen is that part of the sheet is gone.
+                if (Photo.FindPage(Samples.Encode(photo, SKEncodedImageFormat.Png), cancellationToken: Token) is not { } page) continue;
+                var found = new Perspective(Corners([page.TopLeft, page.TopRight, page.BottomRight, page.BottomLeft], 480, 640));
+                foreach (var corner in corners)
+                {
+                    var (u, v) = found.Back(corner.X * 480, corner.Y * 640);
+                    Assert.True(u is > -0.03 and < 1.03 && v is > -0.03 and < 1.03, $"narrower by {narrower}, soft {soft}: {corner} is cut off, {page}");
+                }
+            }
+    }
+
+    /// <summary>A half-learned file finds nothing and says nothing about it.</summary>
+    [Fact]
+    public void The_numbers_that_know_a_sheet_are_all_there()
+    {
+        using var stream = typeof(Photo).Assembly.GetManifestResourceStream("Kadr.Page.bin")!;
+        var file = new byte[stream.Length];
+        stream.ReadExactly(file);
+        int first = PageFinder.Features + 12 * (PageFinder.Features + 1), sides = PageJudge.Mixed * PageJudge.Sides, second = PageJudge.Together + 24 * (PageJudge.Together + 1);
+        Assert.Equal(4 * (first + sides + second), file.Length);
+        var numbers = MemoryMarshal.Cast<byte, float>(file).ToArray();
+        Assert.All(numbers, n => Assert.InRange(n, -1000, 1000));
+        Assert.True(numbers[..first].Count(n => n != 0) > first * 0.9);
+        Assert.True(numbers[first..(first + sides)].Count(n => n != 0) > sides * 0.9);
+        Assert.True(numbers[(first + sides)..].Count(n => n != 0) > second * 0.9);
     }
 
     [Fact]
