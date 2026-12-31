@@ -152,6 +152,24 @@ The PNG written by all three: 738 / 768 / 762 KB on Windows. For CMYK our time i
 
 Resize quality, as distance from a Lanczos reference in dB (higher is closer), Skia / Kadr: to 75% 32.4 / 40.5, to 51% 30.0 / 40.6, to 20% 31.6 / 40.8.
 
+The table is from before the following changes, which have so far been measured only on the i7 with AVX2 switched off, old and new in turns:
+
+| ms, before and after | Before | After |
+|---|---|---|
+| PNG 12 Mpx, read | 168 | 141 |
+| PNG, 8 photos of 0.4 Mpx, read | 44 | 32 |
+| PNG with 16 bits, read | 95 | 24 |
+| Lossless WebP, 4 photos of 0.4 Mpx, read | 25 | 18 |
+| PNG 0.4 Mpx, write | 26 | 14 |
+| PNG, 24 photos of 0.4 Mpx, write | 651 | 438 |
+
+- PNG is now unpacked by our own code, which takes two bytes from one look into its table, and the filters work on whole vectors. Most of the time was in the unpacking, not in the filters.
+- The filter of each row is chosen by how many bits the differences have, not by their sum. By itself that makes a photo 0.3% smaller and one with soft transparency 6%.
+- Photos are packed by our own code as well. It looks at two earlier places for a repeat and leaves out those that would take more room than their bytes. The 24 Kodak photos come out 0.3% larger than before, single ones from 1.7% smaller to 3.5% larger. Looking at up to sixteen places made them 0.5% smaller, but took longer.
+- Flat pictures and palettes stay with the zlib of .NET: for a screenshot ours took three times as long, and the file was 7% larger.
+- A level of zlib below 6 was measured and left out: level 2 is 1.8 times as fast, but the photos come out 3% larger and a screenshot by half.
+- Millions of empty blocks in a PNG of 30 MB take 0.1 to 2.7 s, about what the zlib of .NET takes for them.
+
 Where there is work left: on ARM Skia reads everything in an eighth to a fifth less time, and on an old processor it reads and writes PNG and reads lossless WebP faster.
 
 The start is a weak side of plain C#: .NET compiles the code while the first photos are made. The hot loops are therefore marked to be compiled for good at once. Processor time for the first 18 photos of 0.4 Mpx turned into JPEG thumbnails, on the old Xeon: 2.3 s in 0.1.0-preview.1, 0.64 s now, and 0.19 s for each further 18. A NativeAOT program has no such start.
