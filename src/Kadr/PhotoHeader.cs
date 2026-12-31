@@ -14,7 +14,7 @@ public enum PhotoFormat
     /// <summary>WebP.</summary>
     WebP,
 
-    /// <summary>GIF; only the first frame is used.</summary>
+    /// <summary>GIF; only the first frame is used, unless <see cref="PhotoRequest.KeepAnimation"/> is set.</summary>
     Gif,
 
     /// <summary>Windows bitmap.</summary>

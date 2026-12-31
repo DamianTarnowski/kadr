@@ -10,7 +10,7 @@ public sealed record PhotoLimits
     // Written out, so that a new format is let in only by a decision, which the changelog then tells.
     private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif];
 
-    /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all six formats.</summary>
+    /// <summary>The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, all six formats, and animations of up to 1000 frames with 250 million pixels in all of them.</summary>
     public static PhotoLimits Default { get; } = new();
 
     /// <summary>Largest accepted file.</summary>
@@ -26,6 +26,15 @@ public sealed record PhotoLimits
     /// </summary>
     public long MaxPixels { get; init; } = 64_000_000;
 
+    /// <summary>Most frames of an animation that is kept with <see cref="PhotoRequest.KeepAnimation"/>. Without that only the first frame is used, and there may be any number.</summary>
+    public int MaxFrames { get; init; } = 1000;
+
+    /// <summary>
+    /// Most pixels in all frames of an animation that is kept, each frame counted as large as the whole picture, however little of it changes. The work grows with this number,
+    /// and a file of a few kilobytes can ask for a lot of it. The frames of a result may not have more either.
+    /// </summary>
+    public long MaxAnimationPixels { get; init; } = 250_000_000;
+
     /// <summary>Accepted formats.</summary>
     public IReadOnlySet<PhotoFormat> Formats { get; init; } = All;
 
@@ -37,6 +46,8 @@ public sealed record PhotoLimits
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxSide, MostSide);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxPixels);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPixels, Array.MaxLength / 4, nameof(MaxPixels)); // one array holds the whole picture
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxFrames);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxAnimationPixels);
         ArgumentNullException.ThrowIfNull(Formats);
     }
 }
@@ -179,6 +190,14 @@ public sealed record PhotoRequest
     /// </summary>
     public PhotoDocument? Document { get; init; }
 
+    /// <summary>
+    /// Whether an animated GIF or WebP stays animated; otherwise the result is its first frame. <see cref="Output"/> must be one of the kinds of WebP then, and there can be no
+    /// <see cref="Document"/>. A picture that does not move, and an animated PNG or AVIF, give an ordinary result. <see cref="PhotoResult.Done.Frames"/> tells which it was.
+    /// Every frame is treated alike: <see cref="Overlay"/> lies on all of them, <see cref="PhotoFit.Smart"/> looks at the first one, and <see cref="MaxOutputBytes"/> is
+    /// for the whole file, with one quality for all frames. For that the animation has to be made again for every try.
+    /// </summary>
+    public bool KeepAnimation { get; init; }
+
     /// <summary>A picture to lay over the result, such as a logo; null for none.</summary>
     public PhotoOverlay? Overlay { get; init; }
 
@@ -217,6 +236,8 @@ public sealed record PhotoRequest
             throw new ArgumentException("Crop must have a positive size and start inside the photo.");
         if (Focus is { } focus && !(focus is { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))
             throw new ArgumentOutOfRangeException(nameof(Focus), focus, "The place must lie between 0, 0 and 1, 1.");
+        if (KeepAnimation && Output is PhotoOutput.Jpeg or PhotoOutput.Png) throw new ArgumentException($"KeepAnimation needs WebP, WebPLossless or Auto as the output. {Output} cannot move.");
+        if (KeepAnimation && Document is not null) throw new ArgumentException("KeepAnimation makes no sense together with Document.");
         Document?.Validate();
         Overlay?.Validate();
     }
