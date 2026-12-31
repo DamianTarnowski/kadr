@@ -31,6 +31,9 @@ new PhotoRequest { Width = 400, Height = 400, Fit = PhotoFit.Cover, Focus = new(
 // Lossless WebP for screenshots and drawings, lossy for photos.
 new PhotoRequest { Width = 1200, Output = PhotoOutput.Auto }
 
+// About a hundred bytes to show blurred while the photo loads: "data:image/webp;base64," + Convert.ToBase64String(photo.Bytes)
+new PhotoRequest { Width = 16, Quality = 50 }
+
 // A product in a white frame.
 new PhotoRequest { Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White }
 

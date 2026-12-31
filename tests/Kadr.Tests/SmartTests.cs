@@ -5,7 +5,7 @@ using Xunit;
 namespace Kadr.Tests;
 
 /// <summary>Cutting off what matters least.</summary>
-public class SmartTests
+public sealed class SmartTests
 {
     private static readonly PhotoRequest Smart = new() { Fit = PhotoFit.Smart, Output = PhotoOutput.Png };
 
