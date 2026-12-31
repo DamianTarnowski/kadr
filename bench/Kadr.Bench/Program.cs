@@ -84,6 +84,7 @@ void Quality()
         {
             long bytes = 0;
             double noise = 0, time = 0;
+            for (var i = 0; i < Warm; i++) encode(photos[i % photos.Length]);
             foreach (var photo in photos)
             {
                 byte[] file = [];
@@ -227,9 +228,8 @@ void Row(string name, Action? kadr, Action? imageSharp, Action? skia)
 }
 double Best(Action run)
 {
-    // .NET compiles a method for good after thirty calls, and some are called once for a photo. With fewer runs the libraries in C# look slower than they are.
     var best = double.MaxValue;
-    for (var i = 0; i < 60; i++)
+    for (var i = 0; i < Warm; i++)
     {
         var from = Now();
         run();
@@ -242,6 +242,7 @@ double Best(Action run)
 {
     var (files, times) = (new byte[pictures.Length][], new double[pictures.Length]);
     times.AsSpan().Fill(double.MaxValue);
+    for (var i = 0; i < Warm; i++) encode(pictures[i % pictures.Length]);
     for (var round = 0; round < 3; round++)
         for (var i = 0; i < files.Length; i++)
         {
@@ -252,3 +253,6 @@ double Best(Action run)
     return (files, times.Sum());
 }
 double Now() => cpu ? Environment.CpuUsage.TotalTime.TotalMilliseconds : Stopwatch.GetElapsedTime(0).TotalMilliseconds;
+
+// .NET compiles a method for good after thirty calls, and some are called once for a photo. With fewer runs the libraries in C# look slower than they are.
+partial class Program { private const int Warm = 60; }
