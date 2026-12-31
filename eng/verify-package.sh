@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Run from the checkout after packing. Use a private cache, even on a developer machine.
 set -euo pipefail
-out=$(realpath "${1:?Pass the package directory}")
+if [[ $# != 1 && ( $# != 2 || ${2-} != --aot ) ]]; then
+  echo "Usage: bash eng/verify-package.sh <package-directory> [--aot]" >&2
+  exit 2
+fi
+out=$(realpath "$1")
 rm -f -- "$out/SHA256SUMS"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
