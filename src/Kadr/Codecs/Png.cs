@@ -389,7 +389,7 @@ internal static class Png
 
     /// <summary>Writes the smallest layout that loses nothing: a palette for up to 256 colours, RGB when nothing is transparent, RGBA otherwise.</summary>
     [MethodImpl(Lanes.Hot)]
-    public static byte[] Encode(Pixels picture, CompressionLevel level = CompressionLevel.Optimal, CancellationToken ct = default)
+    public static byte[] Encode(Pixels picture, CancellationToken ct = default)
     {
         var (width, height, rgba) = picture;
         ArgumentOutOfRangeException.ThrowIfNotEqual(rgba.Length, width * height * 4);
@@ -407,53 +407,78 @@ internal static class Png
         WriteChunk(file, "IHDR"u8, header);
         if (palette is not null) WritePalette(file, palette);
 
-        var start = (int)file.Length;
-        file.Write("\0\0\0\0IDAT"u8); // the length is filled in when it is known
-        using (var data = new ZLibStream(file, level, leaveOpen: true))
+        // Ours is made for photos. Flat pictures are what zlib is best at.
+        var ours = palette is null && !IsFlat(picture) ? new Deflate() : null;
+        using var packed = new MemoryStream();
+        using var theirs = new ZLibStream(packed, CompressionLevel.Optimal, leaveOpen: true);
+        // One pixel of zeros in front of each row stands for what lies left of the picture.
+        byte[] row = new byte[size + stride], above = new byte[size + stride], best = new byte[1 + stride], attempt = new byte[1 + stride];
+        for (var y = 0; y < height; y++)
         {
-            // One pixel of zeros in front of each row stands for what lies left of the picture.
-            byte[] row = new byte[size + stride], above = new byte[size + stride], best = new byte[1 + stride], attempt = new byte[1 + stride];
-            for (var y = 0; y < height; y++)
+            ct.ThrowIfCancellationRequested();
+            var source = rgba.AsSpan(y * width * 4, width * 4);
+            if (palette is not null)
             {
-                ct.ThrowIfCancellationRequested();
-                var source = rgba.AsSpan(y * width * 4, width * 4);
-                var now = row.AsSpan(size);
-                if (palette is not null)
-                {
-                    now.Clear();
-                    for (var x = 0; x < width; x++) now[x * depth >> 3] |= (byte)(palette[BinaryPrimitives.ReadUInt32LittleEndian(source[(x * 4)..])] << 8 - depth - (x * depth & 7));
-                    data.WriteByte(0); // neighbouring palette numbers mean nothing to each other, so filters only get in the way
-                    data.Write(now);
-                    continue;
-                }
-                if (opaque) for (int x = 0, to = 0; to + 2 < now.Length; x += 4, to += 3) (now[to], now[to + 1], now[to + 2]) = (source[x], source[x + 1], source[x + 2]);
-                else source.CopyTo(now);
-                // The filter whose output stays closest to zero packs best.
-                var lowest = long.MaxValue;
-                for (byte filter = 0; filter <= 4; filter++)
-                {
-                    attempt[0] = filter;
-                    var cost = filter switch
-                    {
-                        0 => Filter<None>(row, above, size, attempt.AsSpan(1)),
-                        1 => Filter<Sub>(row, above, size, attempt.AsSpan(1)),
-                        2 => Filter<Up>(row, above, size, attempt.AsSpan(1)),
-                        3 => Filter<Average>(row, above, size, attempt.AsSpan(1)),
-                        _ => Filter<PaethFilter>(row, above, size, attempt.AsSpan(1)),
-                    };
-                    if (cost < lowest) (lowest, best, attempt) = (cost, attempt, best);
-                }
-                data.Write(best);
-                (row, above) = (above, row);
+                // Neighbouring palette numbers mean nothing to each other, so filters only get in the way, and the first byte stays zero.
+                var now = best.AsSpan(1);
+                now.Clear();
+                for (var x = 0; x < width; x++) now[x * depth >> 3] |= (byte)(palette[BinaryPrimitives.ReadUInt32LittleEndian(source[(x * 4)..])] << 8 - depth - (x * depth & 7));
+                theirs.Write(best);
+                continue;
             }
+            if (opaque) Squeeze(source, row.AsSpan(size));
+            else source.CopyTo(row.AsSpan(size));
+            // The filter whose output stays closest to zero packs best.
+            var lowest = long.MaxValue;
+            for (byte filter = 0; filter <= 4; filter++)
+            {
+                attempt[0] = filter;
+                var cost = filter switch
+                {
+                    0 => Filter<None>(row, above, size, attempt.AsSpan(1)),
+                    1 => Filter<Sub>(row, above, size, attempt.AsSpan(1)),
+                    2 => Filter<Up>(row, above, size, attempt.AsSpan(1)),
+                    3 => Filter<Average>(row, above, size, attempt.AsSpan(1)),
+                    _ => Filter<PaethFilter>(row, above, size, attempt.AsSpan(1)),
+                };
+                if (cost < lowest) (lowest, best, attempt) = (cost, attempt, best);
+            }
+            if (ours is not null) ours.Write(best);
+            else theirs.Write(best);
+            (row, above) = (above, row);
         }
-        var written = file.GetBuffer().AsSpan(start, (int)file.Length - start);
-        BinaryPrimitives.WriteInt32BigEndian(written, written.Length - 8);
-        Span<byte> checksum = stackalloc byte[4];
-        BinaryPrimitives.WriteUInt32BigEndian(checksum, Crc(written[4..]));
-        file.Write(checksum);
+        theirs.Dispose();
+        WriteChunk(file, "IDAT"u8, ours is not null ? ours.Finish() : packed.GetBuffer().AsSpan(0, (int)packed.Length));
         WriteChunk(file, "IEND"u8, []);
         return file.ToArray();
+    }
+
+    /// <summary>Whether a quarter of the pixels are the same as the one to the left, as in screenshots and drawings. Every eighth row is looked at.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static bool IsFlat(Pixels picture)
+    {
+        var (width, height, rgba) = picture;
+        var (same, all) = (0L, 0L);
+        for (var y = 0; y < height; y += 8)
+        {
+            var row = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan(y * width * 4, width * 4));
+            for (var x = 1; x < row.Length; x++) if (row[x] == row[x - 1]) same++;
+            all += width;
+        }
+        return same * 4 >= all;
+    }
+
+    /// <summary>Leaves out every fourth byte.</summary>
+    [MethodImpl(Lanes.Hot)]
+    private static void Squeeze(ReadOnlySpan<byte> rgba, Span<byte> rgb)
+    {
+        var (from, to) = (0, 0);
+        if (Vector128.IsHardwareAccelerated)
+        {
+            var order = Vector128.Create(0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 255, 255, 255, (byte)255);
+            for (; to <= rgb.Length - 16; from += 16, to += 12) Vector128.Shuffle(Vector128.Create(rgba.Slice(from, 16)), order).CopyTo(rgb.Slice(to, 16));
+        }
+        for (; to + 2 < rgb.Length; from += 4, to += 3) (rgb[to], rgb[to + 1], rgb[to + 2]) = (rgba[from], rgba[from + 1], rgba[from + 2]);
     }
 
     /// <summary>What a filter expects a byte to be, given the bytes to the left, above, and above to the left.</summary>

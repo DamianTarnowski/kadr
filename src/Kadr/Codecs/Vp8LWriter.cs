@@ -1577,20 +1577,25 @@ internal static class Vp8LWriter
 
     /// <summary>Lengths of the best prefix code in which none is longer than <paramref name="most"/> bits. Huffman's method, with rare symbols counted as less rare until it fits.</summary>
     [MethodImpl(Lanes.Hot)]
-    private static byte[] Fit(ReadOnlySpan<int> given, int most)
+    internal static byte[] Fit(ReadOnlySpan<int> given, int most)
     {
-        var counts = given.ToArray();
-        var lengths = new byte[counts.Length];
-        var symbols = Enumerable.Range(0, counts.Length).Where(i => counts[i] > 0).ToArray();
-        if (symbols.Length == 1) lengths[symbols[0]] = 1;
-        if (symbols.Length < 2) return lengths;
+        var lengths = new byte[given.Length];
+        Span<long> leaves = stackalloc long[given.Length]; // count, then symbol
+        var count = 0;
+        for (var i = 0; i < given.Length; i++) if (given[i] > 0) leaves[count++] = (long)given[i] << 16 | (uint)i;
+        leaves = leaves[..count];
+        if (count == 1) lengths[(int)leaves[0] & 0xFFFF] = 1;
+        if (count < 2) return lengths;
+        Span<long> weight = stackalloc long[count * 2 - 1];
+        Span<int> parent = stackalloc int[count * 2 - 1], depth = stackalloc int[count * 2 - 1];
         for (var least = 1; ; least *= 2)
         {
-            var leaves = symbols.OrderBy(i => Math.Max(counts[i], least)).ToArray();
-            var count = leaves.Length;
+            // Those that now count the same go in the order of symbols.
+            foreach (ref var one in leaves) if (one >> 16 < least) one = (long)least << 16 | one & 0xFFFF;
+            leaves.Sort();
             // Leaves in order, then joined nodes, which come out in order by themselves.
-            var (weight, parent) = (new long[count * 2 - 1], new int[count * 2 - 1]);
-            for (var i = 0; i < count; i++) weight[i] = Math.Max(counts[leaves[i]], least);
+            for (var i = 0; i < count; i++) weight[i] = leaves[i] >> 16;
+            weight[count..].Clear();
             var (leaf, node) = (0, count);
             for (var next = count; next < weight.Length; next++)
                 for (var i = 0; i < 2; i++)
@@ -1599,10 +1604,11 @@ internal static class Vp8LWriter
                     weight[next] += weight[taken];
                     parent[taken] = next;
                 }
-            var (depth, deepest) = (new int[weight.Length], 0);
+            var deepest = 0;
+            depth[^1] = 0;
             for (var i = weight.Length - 2; i >= 0; i--) deepest = Math.Max(deepest, depth[i] = depth[parent[i]] + 1);
             if (deepest > most) continue;
-            for (var i = 0; i < count; i++) lengths[leaves[i]] = (byte)depth[i];
+            for (var i = 0; i < count; i++) lengths[(int)leaves[i] & 0xFFFF] = (byte)depth[i];
             return lengths;
         }
     }
