@@ -64,8 +64,8 @@ public enum PhotoFormats
 /// extension play no part, so a TIFF named <c>photo.png</c> is a TIFF. Of a file with several pages it is the size of the first.
 /// </summary>
 /// <param name="Format">Format found in the bytes.</param>
-/// <param name="Width">Width in pixels: <see cref="TryRead(ReadOnlySpan{byte}, out PhotoHeader)"/> gives the stored one, before the photo is turned the right way up, and a <see cref="PhotoResult"/> the one that people see.</param>
-/// <param name="Height">Height in pixels, in the same way. Of a fax in TIFF with half as many rows to the inch as columns, 204 × 98, every row counts twice, because it is read that way.</param>
+/// <param name="Width">Width in pixels as people see the photo, turned the right way up.</param>
+/// <param name="Height">Height in pixels as people see the photo. Of a fax in TIFF with half as many rows to the inch as columns, 204 × 98, every row counts twice, because it is read that way.</param>
 public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Height)
 {
     /// <summary>Total number of pixels.</summary>
@@ -102,15 +102,30 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
         return data[8..12].SequenceEqual("mif1"u8) || data[8..12].SequenceEqual("msf1"u8) ? "HEIF" : null;
     }
 
-    /// <summary>Reads the format and size. False for an unknown format and for a header that is cut short or has no size.</summary>
+    /// <summary>
+    /// Reads the format and size. False for an unknown format and for a header that is cut short or has no size. The first bytes of a file are enough, but a PNG or WebP may say only
+    /// at its end that it was stored on its side.
+    /// </summary>
     public static bool TryRead(ReadOnlySpan<byte> data, out PhotoHeader header)
     {
         Codecs.TiffPages? pages = null;
-        return TryRead(data, out header, ref pages);
+        var read = Stored(data, out header, ref pages);
+        if (read) header = header.Seen(data, pages?.First ?? 0);
+        return read;
+    }
+
+    /// <summary>The same size as people see it, when this one is as it is stored. The <paramref name="table"/> is that of the page of a TIFF.</summary>
+    internal PhotoHeader Seen(ReadOnlySpan<byte> data, int table) => Width > 0 && new Exif(data, Format, table).Orientation >= 5 ? new(Format, Height, Width) : this;
+
+    /// <summary>The format and the size as it is stored, before the photo is turned the right way up.</summary>
+    internal static bool Stored(ReadOnlySpan<byte> data, out PhotoHeader header)
+    {
+        Codecs.TiffPages? pages = null;
+        return Stored(data, out header, ref pages);
     }
 
     /// <summary>The same. The <paramref name="pages"/> of a TIFF are looked for when they are not known yet.</summary>
-    internal static bool TryRead(ReadOnlySpan<byte> data, out PhotoHeader header, ref Codecs.TiffPages? pages)
+    internal static bool Stored(ReadOnlySpan<byte> data, out PhotoHeader header, ref Codecs.TiffPages? pages)
     {
         header = default;
         if (DetectFormat(data) is not { } format) return false;

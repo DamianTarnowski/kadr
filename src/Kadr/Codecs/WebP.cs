@@ -17,7 +17,7 @@ internal static class WebP
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = long.MaxValue, CancellationToken ct = default)
     {
-        if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.WebP || header.Pixels > maxPixels || header.Pixels > Array.MaxLength / 4) return null;
+        if (!PhotoHeader.Stored(file, out var header) || header.Format != PhotoFormat.WebP || header.Pixels > maxPixels || header.Pixels > Array.MaxLength / 4) return null;
         ReadOnlySpan<byte> alpha = default;
         for (var rest = Content(file); Next(ref rest, out var type, out var body);)
         {
@@ -101,7 +101,7 @@ internal static class WebP
             if (type.SequenceEqual("ALPH"u8)) alpha = body;
             else if (type.SequenceEqual("VP8L"u8)) return new(File(("VP8L", body.ToArray())), PhotoOutput.WebPLossless);
             else if (type.SequenceEqual("VP8 "u8))
-                return new(alpha.IsEmpty || !PhotoHeader.TryRead(file, out var size) ? File(("VP8 ", body.ToArray())) : File(("VP8X", Extended(size.Width, size.Height)), ("ALPH", alpha.ToArray()), ("VP8 ", body.ToArray())), PhotoOutput.WebP);
+                return new(alpha.IsEmpty || !PhotoHeader.Stored(file, out var size) ? File(("VP8 ", body.ToArray())) : File(("VP8X", Extended(size.Width, size.Height)), ("ALPH", alpha.ToArray()), ("VP8 ", body.ToArray())), PhotoOutput.WebP);
         }
         return null;
     }

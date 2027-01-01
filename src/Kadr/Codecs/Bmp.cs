@@ -14,7 +14,7 @@ internal static class Bmp
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
-        if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Bmp || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
+        if (!PhotoHeader.Stored(file, out var header) || header.Format != PhotoFormat.Bmp || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
         var (width, height) = (header.Width, header.Height);
         var size = (int)BinaryPrimitives.ReadUInt32LittleEndian(file[14..]);
         if (file.Length < 14 + size) return null;

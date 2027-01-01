@@ -38,7 +38,7 @@ public sealed record PhotoLimits
     /// <summary>
     /// Most pixels in all pages of a TIFF that one call reads, each page counted once however many results are made of it. A file of a few kilobytes can have thousands of
     /// pages as large as <see cref="MaxPixels"/> lets each of them be. Pages are read in the order in which they are first asked for. One that no longer fits is refused with
-    /// <see cref="PhotoRejection.TooManyPages"/>, the others are not affected, and it can be asked for in another call. The default is enough for 114 pages of A4 at 300 dpi,
+    /// <see cref="PhotoRejection.TooManyPages"/>, the others are not affected, and it can be asked for in another call, unless it is larger than all of them together may be. The default is enough for 114 pages of A4 at 300 dpi,
     /// or 28 at 600.
     /// </summary>
     public long MaxTotalPagePixels { get; init; } = 1_000_000_000;

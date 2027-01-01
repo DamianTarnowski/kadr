@@ -21,7 +21,7 @@ internal sealed record Bare(byte[] File, PhotoOutput Output, bool Deep = false)
             PhotoFormat.WebP => WebP.Bare(file),
             _ => null,
         };
-        return bare is not null && PhotoHeader.TryRead(bare.File, out var same) && same == header ? bare : null;
+        return bare is not null && PhotoHeader.Stored(bare.File, out var same) && same == header ? bare : null;
     }
 
     [MethodImpl(Lanes.Hot)]
