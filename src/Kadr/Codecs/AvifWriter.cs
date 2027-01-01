@@ -29,7 +29,8 @@ internal static class AvifWriter
     internal static byte[] Encode(Pixels picture, int quantizer, ref byte[]? alpha, out Av1Writer writer, CancellationToken ct)
     {
         alpha ??= Alpha(picture, ct);
-        var data = Av1Writer.Encode(Planes(alpha.Length == 0 ? picture : Vp8Writer.Hide(picture, ct), ct), picture.Width, picture.Height, quantizer, out writer, ct);
+        var work = Av1Writer.MostPerPixel - (alpha.Length == 0 ? 0 : Av1Writer.ClearPerPixel);
+        var data = Av1Writer.Encode(Planes(alpha.Length == 0 ? picture : Vp8Writer.Hide(picture, ct), ct), picture.Width, picture.Height, quantizer, work, out writer, ct);
         return File(picture.Width, picture.Height, writer.SequenceUnit(), data, alpha);
     }
 
@@ -50,7 +51,7 @@ internal static class AvifWriter
             line[width..].Fill(line[width - 1]);
         }
         for (var y = height; y < lines; y++) plane.AsSpan((height - 1) * stride, stride).CopyTo(plane.AsSpan(y * stride));
-        return Av1Writer.Encode([plane], width, height, Clear, out _, ct);
+        return Av1Writer.Encode([plane], width, height, Clear, Av1Writer.ClearPerPixel, out _, ct);
     }
 
     /// <summary>

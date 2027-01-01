@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Kadr.Codecs;
 using SkiaSharp;
@@ -358,6 +359,35 @@ public sealed class AvifWriterTests
         Taken(Kind.Even); // what is made once
         var (even, noise) = (Taken(Kind.Even), Taken(Kind.Noise));
         Assert.InRange(noise, even, even + 800 * 600 * 9);
+    }
+
+    /// <summary>How long a large picture takes must not depend on what somebody has put into it. Work is counted, because a clock would fail on a busy computer.</summary>
+    [Theory, InlineData("black and white", "32AB44C8E1E9BBBE"), InlineData("squares", "85CEB36478765A35"), InlineData("colours", "CDBEE87BA332915C")]
+    public void Noise_is_no_more_work_than_a_large_picture_may_be(string noise, string hash)
+    {
+        const int Width = 1600, Height = 1300;
+        var (random, rgba) = (new Random(3), new byte[Width * Height * 4]);
+        for (var y = 0; y < Height; y++)
+            for (var x = 0; x < Width; x++)
+            {
+                var (at, value) = ((y * Width + x) * 4, random.Next(1 << 24));
+                if (noise == "black and white") value = (value & 1) * 0xFFFFFF;
+                // Every four pixels alike, so that it looks drawn and has all colours.
+                else if (noise == "squares" && (x | y) % 2 == 1) value = BinaryPrimitives.ReadInt32LittleEndian(rgba.AsSpan(((y & ~1) * Width + (x & ~1)) * 4));
+                BinaryPrimitives.WriteInt32LittleEndian(rgba.AsSpan(at), value | 255 << 24);
+            }
+        byte[]? alpha = null;
+        var file = AvifWriter.Encode(new(Width, Height, rgba), AvifWriter.Quantizer(80), ref alpha, out var writer, Ct);
+        Assert.InRange(writer.Work, Width * Height, writer.MostWork);
+
+        // As transparency, where the steps are finest.
+        var plane = new ushort[(Width + 63 & ~63) * (Height + 63 & ~63)];
+        for (var i = 0; i < plane.Length; i++) plane[i] = (ushort)(noise == "black and white" ? random.Next(2) * 255 : random.Next(256));
+        var data = Av1Writer.Encode([plane], Width, Height, 10, Av1Writer.ClearPerPixel, out writer, Ct);
+        Assert.InRange(writer.Work, Width * Height, writer.MostWork);
+
+        // What is left out must not depend on the processor either.
+        Assert.Equal(hash, Convert.ToHexString(SHA256.HashData([.. file, .. data]))[..16]);
     }
 
     private static Pixels Back(byte[] file) => Avif.Decode(file, 1_000_000, out _, Ct)!;
