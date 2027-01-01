@@ -396,7 +396,7 @@ public sealed class MotionTests
         Assert.Null(Reason(small, request, new() { MaxFrames = 10, MaxAnimationPixels = 1000 }));
         Assert.Equal(PhotoRejection.TooLarge, Reason(small, request, new() { MaxFrames = 9 }));
         Assert.Equal(PhotoRejection.TooLarge, Reason(small, request, new() { MaxAnimationPixels = 999 }));
-        Assert.Equal(PhotoRejection.TooLarge, Reason(small, request with { Width = 20, Height = 10, Fit = PhotoFit.Pad }, new() { MaxAnimationPixels = 1999 }));
+        Assert.Equal(PhotoRejection.OutputTooLarge, Reason(small, request with { Width = 20, Height = 10, Fit = PhotoFit.Pad }, new() { MaxAnimationPixels = 1999 }));
         Assert.Null(Reason(small, new(), new() { MaxFrames = 1, MaxAnimationPixels = 1 })); // the first frame may be used
         Assert.Throws<ArgumentOutOfRangeException>(() => Reason(small, request, new() { MaxFrames = 0 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => Reason(small, request, new() { MaxAnimationPixels = 0 }));

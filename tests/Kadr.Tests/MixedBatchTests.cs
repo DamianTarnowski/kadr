@@ -15,7 +15,7 @@ public sealed class MixedBatchTests
         var logo = new PhotoOverlay(Samples.File(PhotoFormat.Png));
         PhotoRequest marked = new() { Output = PhotoOutput.Png, Overlay = logo }, small = new() { Width = 12, Height = 12, Output = PhotoOutput.Png }, whole = Scan with { Document = new() { Straighten = false } };
         PhotoRequest kept = new() { Output = PhotoOutput.Auto, KeepEncoded = true }, moving = new() { Width = 20, KeepAnimation = true }, next = new() { Width = 30, PageIndex = 1 };
-        var limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
+        var limits = PhotoLimits.Default.Accepting(PhotoFormats.Tiff);
         // No JPEG: the size at which it is decoded depends on the largest result, so its small ones differ by a level here and there.
         byte[][] files = [.. AvifTests.Samples, .. HighRangeTests.Photos(), .. TiffTests.Samples, Samples.File(PhotoFormat.Png), Samples.File(PhotoFormat.Bmp), Samples.Gif(40, 30),
             Samples.WebP(60, 40, 90, 75), Samples.WebP(60, 40, 90, null), MotionTests.Gif(3, 40, 30, 5), MotionTests.WebPOf(4, 40, 30, 4)];

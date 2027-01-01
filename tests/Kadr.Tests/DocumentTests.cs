@@ -25,6 +25,46 @@ public sealed class DocumentTests
         return data;
     }
 
+    [Fact]
+    public void A_sheet_has_no_more_pixels_than_the_photo()
+    {
+        for (var width = 1; width <= 24; width++)
+            for (var height = 1; height <= 24; height++)
+            {
+                using var photo = new SKBitmap(new SKImageInfo(width, height));
+                var file = Samples.Encode(photo, SKEncodedImageFormat.Png);
+                foreach (var tall in new[] { 1.5, 1.3, 1 })
+                {
+                    var limits = new PhotoLimits { MaxPixels = width * height };
+                    var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, new() { Output = PhotoOutput.Png, Document = new() { Sheet = new(new(0, 0), new(1, 0), new(1, tall), new(0, tall)) } }, limits, Token));
+                    Assert.True(done.Width * done.Height <= width * height, $"{width}×{height} became {done.Width}×{done.Height}");
+                }
+            }
+    }
+
+    [Fact]
+    public void Paper_is_not_transparent_in_any_format()
+    {
+        // A BMP with one pixel, blue, green, red and opacity, and masks that say so.
+        var bmp = new byte[14 + 56 + 4];
+        "BM"u8.CopyTo(bmp);
+        foreach (var (at, value) in new[] { (2, (uint)bmp.Length), (10, 70u), (14, 56u), (18, 1u), (22, 1u), (26, 1u | 32u << 16), (30, 3u), (54, 0xFF0000u), (58, 0xFF00u), (62, 0xFFu), (66, 0xFF000000u) })
+            BitConverter.TryWriteBytes(bmp.AsSpan(at), value);
+        Assert.True(Photo.Inspect(bmp)!.MayBeTransparent);
+        foreach (var file in new[] { bmp, Samples.Encode(new SKBitmap(new SKImageInfo(1, 1)), SKEncodedImageFormat.Png) })
+        {
+            Assert.Equal(0, Pixel(new() { Output = PhotoOutput.Png }).Alpha);
+            Assert.Equal(new SKColor(255, 255, 255), Pixel(new() { Output = PhotoOutput.Png, Document = new() }));
+            Assert.Equal(new SKColor(200, 10, 20), Pixel(new() { Output = PhotoOutput.Png, Document = new() { EvenLight = false, Sharpen = false }, Background = new(200, 10, 20) }));
+
+            SKColor Pixel(PhotoRequest request)
+            {
+                using var picture = SKBitmap.Decode(Done(file, request).Bytes);
+                return picture.GetPixel(0, 0);
+            }
+        }
+    }
+
     [Theory, MemberData(nameof(Layouts))]
     public void The_sheet_is_found_and_laid_flat(string name, ushort orientation)
     {

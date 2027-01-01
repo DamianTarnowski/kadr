@@ -96,6 +96,7 @@ var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Height = 480, 
 
 - **Nothing is enlarged.** `ResizeMode.Max` enlarges a small photo to the requested size, and `SKBitmap.Resize` and `MagickImage.Resize` do so too. Here it keeps its size, except that `PhotoFit.Pad` puts it in a frame of the requested one. A page that relied on exact dimensions needs CSS for them.
 - **A bad file is not an exception.** A `catch` around the old call has to become a look at the result. The compiler does not remind you.
+- **`Photo` may be a name of yours as well.** Then `using KadrPhoto = Kadr.Photo;` at the top of the file tells them apart.
 - **Fewer files get in.** 30 MB, 64 million pixels and the formats in the table of the README. Set `PhotoLimits` when that is too little, or too much. `Rejected.Source` tells how large a photo that was refused is.
 - **An animation becomes its first frame**, unless `KeepAnimation` is set. ImageSharp keeps all frames by itself, SkiaSharp the first one.
 - **The files are not the same byte for byte.** Colours of a photo with a profile of its own (every iPhone writes Display P3) become right for every program, and may look different from before when the old code dropped the profile.

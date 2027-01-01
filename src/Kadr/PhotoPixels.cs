@@ -6,27 +6,27 @@ namespace Kadr;
 public enum PhotoPixelFormat
 {
     /// <summary>Red, green, blue, opacity.</summary>
-    Rgba,
+    Rgba = 0,
 
     /// <summary>Blue, green, red, opacity, as most Windows programs and PDF libraries have it.</summary>
-    Bgra,
+    Bgra = 1,
 
     /// <summary>Blue, green, red and a byte that means nothing.</summary>
-    Bgrx,
+    Bgrx = 2,
 
     /// <summary>Red, green, blue.</summary>
-    Rgb,
+    Rgb = 3,
 
     /// <summary>Blue, green, red.</summary>
-    Bgr,
+    Bgr = 4,
 
     /// <summary>One byte from black to white.</summary>
-    Gray,
+    Gray = 5,
 }
 
 /// <summary>
 /// A picture that the program already has in memory, for example a page that a PDF library has drawn, in sRGB, from the upper left corner. Colours are not multiplied by opacity.
-/// The pixels are copied, never changed.
+/// The pixels are read when the picture is processed and never changed, so leave them as they are until then.
 /// </summary>
 public readonly ref struct PhotoPixels
 {

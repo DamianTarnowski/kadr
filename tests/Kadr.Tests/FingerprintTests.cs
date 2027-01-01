@@ -62,7 +62,7 @@ public sealed class FingerprintTests
         Assert.Equal("00ff123456789abc", sign.ToString());
         Assert.True(PhotoFingerprint.TryParse(sign.ToString(), out var read) && read == sign);
         Assert.Equal(64, sign.DistanceTo(new(~sign.Bits)));
-        foreach (var wrong in new[] { null, "", "12", " 0ff123456789abc", "00ff123456789abcd", "00ff123456789abg" }) Assert.False(PhotoFingerprint.TryParse(wrong, out read) || read != default);
+        foreach (var wrong in new[] { null, "", "12", " 0ff123456789abc", "00ff123456789abcd", "00ff123456789abg", "00ff123456789ab\0" }) Assert.False(PhotoFingerprint.TryParse(wrong, out read) || read != default);
     }
 
     /// <summary>What stands in a database must still fit after the next version, on every processor.</summary>
