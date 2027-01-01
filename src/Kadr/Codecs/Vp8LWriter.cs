@@ -968,9 +968,9 @@ internal static class Vp8LWriter
                         var other = place;
                         var needed = Math.Max(length + 1, least);
                         // In noise a long search finds only what costs as much as the pixels. How long to go on follows from what the last 4096 searches brought.
-                        var most = allowed;
-                        if (modes is not null && modes[blocks.Block(at)] != Black) most = Few;
-                        else if (++searches == 4096) (allowed, searches, successes) = (Math.Min(2 + successes / 8, MostTries), 0, 0);
+                        var few = modes is not null && modes[blocks.Block(at)] != Black;
+                        if (!few && ++searches == 4096) (allowed, searches, successes) = (Math.Min(2 + successes / 8, MostTries), 0, 0);
+                        var most = few ? Few : allowed;
                         var had = length;
                         for (var tries = length < Good ? most : Math.Min(most, 4); other >= 0 && at - other <= FarthestCopy && tries > 0 && length < GoodEnough && at + needed <= pixels.Length; other = before[other & last], tries--)
                         {
@@ -978,7 +978,7 @@ internal static class Vp8LWriter
                             Try(pixels, at, other, Math.Max(at - other > Far ? 2 : 1, least - length), ref length, ref back); // a far distance takes more bits
                             needed = Math.Max(length + 1, least);
                         }
-                        if (most != Few && length > had && length >= Worthwhile) successes++;
+                        if (!few && length > had && length >= Worthwhile) successes++;
                     }
                 }
                 known = found.Add(at, known, length, back);
