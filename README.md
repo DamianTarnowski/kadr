@@ -82,7 +82,7 @@ Kadr and ImageSharp are C# alone, the others are native code or bring some. It i
 
 The programs were warm. The first photos after a start take longer, while .NET compiles the code.
 
-At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). At equal quality our JPEG files are 6% smaller than those of Skia (libjpeg-turbo), on the same photos. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
+At equal quality our lossy WebP files are smaller than those of libwebp 1.6.0 at its default setting: on 24 Kodak photos by 5.1% when quality is measured by SSIM and by 2.6% when by PSNR, on 13 other pictures by 2.7% (SSIM). Our JPEG files are 6% smaller than those of Skia (libjpeg-turbo) at the same SSIM, on the same photos at quality 80. From 90 on they keep colours at full resolution, as those of ImageMagick do, and are larger. Every pixel we read from JPEG, WebP, BMP and GIF is the same as in Skia.
 
 ## Formats
 

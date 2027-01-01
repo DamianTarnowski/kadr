@@ -11,6 +11,7 @@ AVIF files, written by our own encoder.
 - The library grows by 63 KB.
 - The first photo after a program starts takes about a third less processor time, because .NET has less code to compile, and the first 18 photos to WebP 40% less.
 - Small pictures from large JPEG photos are made in up to a fifth less time: coefficients that a smaller picture does not need are skipped several at a time. Every byte of the results stays the same.
+- [docs/comparison.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/comparison.md): Kadr beside ImageSharp, SkiaSharp, Magick.NET, NetVips and MagicScaler, with speed, memory, file size, what happens to a bad file, and where another library is the better choice. One command repeats it. The older tables were too hard on ImageSharp and have been [measured again](https://github.com/DamianTarnowski/kadr/blob/main/docs/speed.md).
 - A TIFF with thousands of pages: its list of pages is read once for a call and not several times for every page. 1000 pages out of 10,000 small ones take 0.9 s in place of 6.
 - `PhotoLimits.MaxTotalPagePixels` is new: most pixels in all pages of a TIFF that one call reads, 1000 million by default, enough for 115 pages of A4 at 300 dpi. A page that no longer fits is `TooLarge` and can be asked for in another call.
 - A fax of group 3 with damaged rows is read: such a row is replaced by the one before it, up to one row in twenty and five together. It was refused as a whole.
