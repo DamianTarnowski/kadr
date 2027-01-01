@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.1
+## 1.0.1 (2027-01-01)
 
 - ImageSharp 3.1 can read all WebP files that Kadr writes. It refused about half of those with transparency or with several frames: when a lossy picture in them has an odd length, it does not step over the byte that follows. Files of libwebp never have one, and now ours do not either. They are as long as before, and the picture is the same. Browsers, libwebp and Skia could read the older files too.
 
