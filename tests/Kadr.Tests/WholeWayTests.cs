@@ -175,8 +175,8 @@ public sealed class WholeWayTests
     /// <summary>What a photo takes depends on its width and on the size of the result, not on how many pixels it has. All of them together are 46 MB here. A JPEG being written keeps
     /// up to 16 MB of symbols until it knows how often each one occurs.</summary>
     [Theory]
-    [InlineData(null, PhotoOutput.Jpeg, false, 30)]
-    [InlineData(1600, PhotoOutput.Jpeg, false, 9)]
+    [InlineData(null, PhotoOutput.Jpeg, false, 10)]
+    [InlineData(1600, PhotoOutput.Jpeg, false, 4)]
     [InlineData(320, PhotoOutput.Jpeg, false, 2)]
     [InlineData(320, PhotoOutput.WebP, false, 2)]
     [InlineData(320, PhotoOutput.WebP, true, 5)]
