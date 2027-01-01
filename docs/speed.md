@@ -18,7 +18,7 @@ Milliseconds on one thread, best of 60 runs, on the machines that GitHub gives t
 | JPEG 12 Mpx to WebP 1920 px | 221 / 691 / – | 343 / 1219 / – | 353 / 2218 / – | 293 / 2088 / – |
 | JPEG 12 Mpx to JPEG 1920 px | 73 / 90 / – | 123 / 177 / – | 169 / 334 / – | 122 / 267 / – |
 
-GitHub gives another machine each time. In a run on other ones the times differed by up to a third, the ratios between the three libraries mostly by less than a tenth. The PNG written by all three: 752 / 768 / 762 KB. How the whole way from a photo to a small file compares with four more libraries is in [comparison.md](comparison.md).
+The [benchmark workflow](../.github/workflows/benchmark.yml) makes this table and those in [writing.md](writing.md) again, and so does `dotnet run --project bench/Kadr.Bench -c Release -- corpus` at home, with photos made by `eng/make_corpus.py`. GitHub gives another machine each time. In a run on other ones the times differed by up to a third, the ratios between the three libraries mostly by less than a tenth. The PNG written by all three: 752 / 768 / 762 KB. How the whole way from a photo to a small file compares with four more libraries is in [comparison.md](comparison.md).
 
 Up to 0.1.0-preview.6 this table was kinder to us than it should have been. The slow rows had only twelve runs, and .NET compiles a method for good after thirty calls, so ImageSharp was measured before it was at its best. And for the small pictures it read the photo in full size, although it can read a JPEG small when it is told the size it needs. The table had 43 to 276 for a WebP of 480 px on an Apple M2.
 
