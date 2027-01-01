@@ -13,7 +13,11 @@ internal static class Lanes
     /// program would take three times as long. This asks for the final version at once. That one is made without knowing what the program does most, so
     /// small methods called in a loop have to ask to be inlined.
     /// </summary>
+#if FOR_BROWSER
+    public const MethodImplOptions Hot = 0; // the compiler for WebAssembly leaves out methods that ask for it, and they would be interpreted
+#else
     public const MethodImplOptions Hot = MethodImplOptions.AggressiveOptimization;
+#endif
 
     /// <summary>Sixteen numbers as bytes, with what does not fit cut to 0 or 255.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

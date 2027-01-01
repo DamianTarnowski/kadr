@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A file that breaks the library
+    url: https://github.com/DamianTarnowski/kadr/security/advisories/new
+    about: An exception, a hang or far too much memory caused by a file. Please report it privately.

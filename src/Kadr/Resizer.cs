@@ -20,7 +20,6 @@ internal static class Resizer
     /// <paramref name="source"/> may be only the piece described by <paramref name="frame"/>. Without <paramref name="solid"/> the way for transparent pictures is taken
     /// even when nothing is transparent.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     public static Pixels Resize(Pixels source, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame = default, bool solid = true)
     {
         if (Plain(source.Width, source.Height, part, width, height, frame) is var (left, top)) return Copy(source, left, top, width, height);
@@ -31,7 +30,6 @@ internal static class Resizer
     }
 
     /// <summary>The same row by row, with only as many rows in memory as the filter needs. The source has no transparency.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static Rows Resize(Rows source, Area part, double right, double bottom, int width, int height, CancellationToken ct, Frame frame)
     {
         if (Plain(source.Width, source.Height, part, width, height, frame) is var (left, top))
@@ -354,8 +352,9 @@ internal static class Resizer
             var ratio = length / target;
             var stretch = Math.Max(1, ratio);
             _spans = new (int, int, int)[target];
-            var values = new List<float>((int)(target * (4 * stretch + 2)));
-            var tame = true;
+            _values = new float[(int)(target * (4 * stretch + 2))]; // the most there can be
+            var (tame, count, most) = (true, 0, 0f);
+            (Lowest, Highest) = (int.MaxValue, 0);
             for (var i = 0; i < target; i++)
             {
                 var centre = start + (i + 0.5) * ratio - 0.5;
@@ -363,19 +362,18 @@ internal static class Resizer
                 var last = Math.Clamp((int)Math.Floor(centre + 2 * stretch), first, highest);
                 double sum = 0, size = 0;
                 for (var at = first; at <= last; at++) (sum, size) = (sum + Cubic((at - centre) / stretch), size + Math.Abs(Cubic((at - centre) / stretch)));
-                _spans[i] = (first - from, values.Count, last - first + 1);
-                for (var at = first; at <= last; at++) values.Add((float)(Cubic((at - centre) / stretch) / sum));
+                _spans[i] = (first - from, count, last - first + 1);
+                for (var at = first; at <= last; at++) most = Math.Max(most, _values[count++] = (float)(Cubic((at - centre) / stretch) / sum));
+                (Lowest, Highest) = (Math.Min(Lowest, first - from), Math.Max(Highest, last - from));
                 Most = Math.Max(Most, last - first + 1);
                 tame &= size / sum < 1.7;
             }
-            _values = [.. values];
-            (Lowest, Highest) = (_spans.Min(span => span.First), _spans.Max(span => span.First + span.Count) - 1);
 
             _pairsFrom = new int[target + 1];
             for (var i = 0; i < target; i++) _pairsFrom[i + 1] = _pairsFrom[i] + (_spans[i].Count + 1) / 2;
             Tame = tame && Most <= 160;
             if (!Tame) return;
-            Bits = values.Max() < 0.999f ? 15 : 14;
+            Bits = most < 0.999f ? 15 : 14;
             _pairs = new int[_pairsFrom[target]];
             for (var i = 0; i < target; i++)
             {

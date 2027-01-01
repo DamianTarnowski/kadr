@@ -11,7 +11,7 @@ namespace Kadr;
 /// <param name="Bits">All of it, to store in a database.</param>
 public readonly record struct PhotoFingerprint(ulong Bits)
 {
-    /// <summary>In how many of its 64 places another one differs. Up to 10 it is the same photo; two that have nothing in common differ in about 32.</summary>
+    /// <summary>In how many of its 64 places another one differs. Up to 10 it is most likely the same photo; two that have nothing in common differ in about 32.</summary>
     public int DistanceTo(PhotoFingerprint other) => BitOperations.PopCount(Bits ^ other.Bits);
 
     /// <summary>Sixteen digits and letters, which <see cref="TryParse"/> reads.</summary>
@@ -20,7 +20,9 @@ public readonly record struct PhotoFingerprint(ulong Bits)
     /// <summary>Reads what <see cref="ToString"/> wrote.</summary>
     public static bool TryParse(string? text, out PhotoFingerprint fingerprint)
     {
-        var read = ulong.TryParse(text, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var bits) && text!.Length == 16;
+        // The framework would let zero characters pass at the end.
+        var bits = 0ul;
+        var read = text is { Length: 16 } && !text.Contains('\0') && ulong.TryParse(text, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out bits);
         fingerprint = new(read ? bits : 0);
         return read;
     }

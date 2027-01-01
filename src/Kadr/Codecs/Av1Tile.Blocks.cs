@@ -271,16 +271,16 @@ internal ref partial struct Av1Tile
             }
         }
         for (var y = _row; y < Math.Min(_row + _high, _rows); y++) _frame.Segments.AsSpan(y * _columns + _column, Math.Min(_wide, _columns - _column)).Fill((byte)_segment);
+    }
 
-        // Small numbers stand for segments close to the expected one, by turns above and below it.
-        static int Nearby(int number, int near, int count)
-        {
-            if (near == 0) return number;
-            if (near >= count - 1) return count - number - 1;
-            var both = 2 * near < count ? 2 * near : 2 * (count - near - 1);
-            if (number <= both) return (number & 1) == 1 ? near + (number + 1 >> 1) : near - (number >> 1);
-            return 2 * near < count ? number : count - number - 1;
-        }
+    /// <summary>Small numbers stand for segments close to the expected one, by turns above and below it.</summary>
+    public static int Nearby(int number, int near, int count)
+    {
+        if (near == 0) return number;
+        if (near >= count - 1) return count - number - 1;
+        var both = 2 * near < count ? 2 * near : 2 * (count - near - 1);
+        if (number <= both) return (number & 1) == 1 ? near + (number + 1 >> 1) : near - (number >> 1);
+        return 2 * near < count ? number : count - number - 1;
     }
 
     private readonly bool WholeSkipped => _skip && _size == (_sequence.Big ? T.Block128 : T.Block64);

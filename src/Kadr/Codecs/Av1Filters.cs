@@ -20,14 +20,17 @@ internal static class Av1Filters
         var header = frame.Header;
         if (frame.Edges.Length == 0) return;
         for (var plane = 0; plane < header.Sequence.Planes; plane++)
+            if (plane == 0 || header.LoopLevels[1 + plane] != 0) Edges(frame, plane, ct);
+    }
+
+    /// <summary>The same for the brightness or one colour, by the levels in <see cref="Av1Frame.Edges"/>.</summary>
+    public static void Edges(Av1Frame frame, int plane, CancellationToken ct)
+    {
+        for (var row = 0; row < frame.Header.Rows; row += 16)
         {
-            if (plane > 0 && header.LoopLevels[1 + plane] == 0) continue;
-            for (var row = 0; row < header.Rows; row += 16)
-            {
-                ct.ThrowIfCancellationRequested();
-                Edges(frame, plane, row, upright: true);
-                Edges(frame, plane, row, upright: false);
-            }
+            ct.ThrowIfCancellationRequested();
+            Edges(frame, plane, row, upright: true);
+            Edges(frame, plane, row, upright: false);
         }
     }
 

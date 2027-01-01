@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <!-- Kadr inside a web page. It needs the workload that compiles C# to WebAssembly ahead of time: dotnet workload install wasm-tools -->
+  <PropertyGroup>
+    <TargetFrameworks></TargetFrameworks>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks> <!-- for the code that JSExport writes, not for ours -->
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <WasmEnableSIMD>true</WasmEnableSIMD>
+    <EmccMaximumHeapSize>2147483648</EmccMaximumHeapSize>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/Kadr/Kadr.csproj" AdditionalProperties="ForBrowser=true" />
+  </ItemGroup>
+</Project>

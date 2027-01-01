@@ -23,9 +23,8 @@ internal abstract class Colour
     protected static readonly double[] ToSrgb = [3.1338561, -1.6168667, -0.4906146, -0.9787684, 1.9161415, 0.0334540, 0.0719453, -0.2289914, 1.4052427];
     private static readonly byte[] Encoded = BuildEncoded();
 
-    /// <summary>Null when the photo already is sRGB or does not say.</summary>
-    [MethodImpl(Lanes.Hot)]
-    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format, int page = 0)
+    /// <summary>Null when the photo already is sRGB or does not say. A page of a TIFF is known by its <paramref name="table"/>.</summary>
+    public static Colour? Of(ReadOnlySpan<byte> file, PhotoFormat format, int table = 0)
     {
         var inks = false;
         var colour = format switch
@@ -34,7 +33,7 @@ internal abstract class Colour
             PhotoFormat.Jpeg => OfJpeg(file, out inks),
             PhotoFormat.WebP => WebP.Profile(file) is { IsEmpty: false } profile ? OfProfile(profile) : null,
             PhotoFormat.Avif => OfAvif(file),
-            PhotoFormat.Tiff => Tiff.Profile(file, page, out inks) is { IsEmpty: false } profile ? OfProfile(profile) : null,
+            PhotoFormat.Tiff => Tiff.Profile(file, table, out inks) is { IsEmpty: false } profile ? OfProfile(profile) : null,
             _ => null,
         };
         return colour is null || colour == Unknown || colour.Ink == inks ? colour : null; // a profile for something else says nothing about this photo
@@ -165,32 +164,31 @@ internal abstract class Colour
 
     private static Colour? Same(double[] primaries, float[] curve) => Build(primaries, curve, curve, curve);
 
-    [MethodImpl(Lanes.Hot)]
     private static Colour? OfJpeg(ReadOnlySpan<byte> file, out bool inks)
     {
         inks = false;
-        var parts = new SortedDictionary<int, byte[]>();
+        SortedDictionary<int, byte[]>? parts = null; // most photos have none
         var (total, count) = (0, 0);
-        for (var at = 2; at + 4 <= file.Length && file[at] == 0xFF;)
+        for (var at = 2; file.Length - at >= 4 && file[at] == 0xFF;)
         {
             var marker = file[at + 1];
             if (marker == 0xFF) { at++; continue; }
             if (marker is 0x01 or (>= 0xD0 and <= 0xD7)) { at += 2; continue; }
             if (marker is 0xD8 or 0xD9 or 0xDA) break;
             var length = BinaryPrimitives.ReadUInt16BigEndian(file[(at + 2)..]);
-            if (length < 2 || at + 2 + length > file.Length) break;
+            if (length < 2 || length > file.Length - at - 2) break;
             var body = file.Slice(at + 4, length - 2);
             if (marker is 0xC0 or 0xC1 or 0xC2 && body.Length > 5) inks = body[5] == 4;
             if (marker == 0xE2 && body.Length > 14 && body.StartsWith("ICC_PROFILE\0"u8))
             {
                 // Parts are numbered from one, and each says how many there are.
                 total += body.Length - 14;
-                if (body[12] == 0 || body[12] > body[13] || (count != 0 && count != body[13]) || total > MaxProfile || !parts.TryAdd(body[12], body[14..].ToArray())) return Unknown;
+                if (body[12] == 0 || body[12] > body[13] || (count != 0 && count != body[13]) || total > MaxProfile || !(parts ??= []).TryAdd(body[12], body[14..].ToArray())) return Unknown;
                 count = body[13];
             }
             at += 2 + length;
         }
-        if (parts.Count == 0) return null;
+        if (parts is null) return null;
         return parts.Count == count ? OfProfile([.. parts.Values.SelectMany(p => p)]) : Unknown;
     }
 
@@ -221,7 +219,6 @@ internal abstract class Colour
     };
 
     /// <summary>The newest description wins: cICP, then a profile, then sRGB, then bare gamma and primaries.</summary>
-    [MethodImpl(Lanes.Hot)]
     private static Colour? OfPng(ReadOnlySpan<byte> file)
     {
         ReadOnlySpan<byte> codes = default, profile = default, gamma = default, primaries = default, brightest = default, screen = default;

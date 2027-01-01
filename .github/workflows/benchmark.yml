@@ -1,0 +1,89 @@
+name: Benchmark
+
+# On machines that anybody can use: Kadr beside other libraries for .NET (docs/comparison.md), and its codecs one by one (docs/speed.md, docs/writing.md).
+on:
+  workflow_dispatch:
+    inputs:
+      precise:
+        description: More runs of everything
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      PRECISE: ${{ inputs.precise && '--precise' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - run: dotnet build bench/Kadr.Compare -c Release
+      # One after another, so that nothing disturbs the measurement of time. Each runs even if the one before it fails.
+      - name: Speed and memory
+        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- speed memory --out results $PRECISE
+      - name: Quality
+        if: ${{ !cancelled() }}
+        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- quality avif --out results $PRECISE
+      - name: Behaviour, size and NativeAOT
+        if: ${{ !cancelled() }}
+        run: dotnet run --project bench/Kadr.Compare -c Release --no-build -- behaviour published --out results
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: for part in results/*.md; do printf '\n## %s\n\n' "$(basename "$part" .md)"; cat "$part"; done >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: results-${{ matrix.os }}
+          path: |
+            results/*.md
+            results/*.json
+            results/benchmarkdotnet/**/*.json
+          if-no-files-found: error
+
+  codecs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - name: Photos
+        run: |
+          mkdir -p corpus/kodak
+          for i in $(seq -w 1 24); do curl -sSf --retry 5 -o corpus/kodak/kodim$i.png https://r0k.us/graphics/kodak/kodak/kodim$i.png; done
+          python3 -m venv venv
+          venv/bin/python -m pip install -q pillow==13.0.0
+          venv/bin/python eng/make_corpus.py corpus/kodak corpus
+      - run: dotnet build bench/Kadr.Bench -c Release
+      - name: Tables
+        shell: bash
+        run: |
+          (grep -m1 "model name" /proc/cpuinfo || sysctl -n machdep.cpu.brand_string || uname -m) 2>/dev/null
+          for part in "" --lossless --lossy --quality; do dotnet run --project bench/Kadr.Bench -c Release --no-build -- corpus $part; done | tee tables.txt
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: (echo '```'; cat tables.txt; echo '```') >> "$GITHUB_STEP_SUMMARY"

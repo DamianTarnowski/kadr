@@ -129,6 +129,124 @@ public sealed class WebPWriterTests
         Assert.InRange(file.Length, 0, 20_000);
     }
 
+    [Theory, InlineData(0xFFFFFFFF), InlineData(0xFF202428), InlineData(0u)]
+    public void A_page_with_a_photo_takes_little_more_than_both_apart(uint paper)
+    {
+        // Letters repeat, and prediction spoils that. The photo wants prediction. A single way for the whole page takes a quarter more than both.
+        const int Width = 900, Height = 600, Left = 611, Top = 77, Wide = 230, High = 170;
+        var letters = Page(Width, Height, paper, new Random(29));
+        var photo = Photo(Wide, High, new Random(31));
+        var page = letters.ToArray();
+        for (var i = 0; i < photo.Length; i++) page[(Top + i / Wide) * Width + Left + i % Wide] = photo[i];
+        var apart = Same(new(Width, Height, Fill(Width, Height, i => letters[i])), "letters") + Same(new(Wide, High, Fill(Wide, High, i => photo[i])), "photo");
+        var together = Same(new(Width, Height, Fill(Width, Height, i => page[i])), "page");
+        Assert.True(together < apart * 1.08, $"{together} bytes together, {apart} apart");
+    }
+
+    [Fact]
+    public void Nothing_is_larger_because_blocks_go_their_own_way()
+    {
+        // Both look a little like a page with photos: a chart of inks in even fields, and a photo after strong compression, parts of which are even.
+        const int Side = 7 * 7 * 8;
+        var larger = new List<string>();
+        Compare("chart", Side, Side, [.. Enumerable.Range(0, Side * Side).Select(i =>
+        {
+            var (x, y) = (i % Side / 8, i / Side / 8);
+            var (cyan, magenta, yellow, light) = (x % 7 / 6.0, x / 7 / 6.0, y % 7 / 6.0, 1 - y / 7 / 6.0);
+            return 0xFF000000 | Ink(1 - cyan * 0.95, light) << 16 | Ink(1 - magenta * 0.9 - cyan * 0.05, light) << 8 | Ink(1 - yellow * 0.85 - magenta * 0.1, light);
+        })]);
+        for (var seed = 0; seed < 6; seed++)
+            foreach (var quality in new[] { 5, 30, 60 })
+            {
+                var (width, height) = (420 + 30 * seed, 400);
+                var photo = Photo(width, height, new Random(seed));
+                var soft = WebP.Decode(WebP.EncodeLossy(new(width, height, Fill(width, height, i => photo[i])), quality)!)!.Rgba;
+                Compare($"photo {seed}, quality {quality}", width, height, [.. Enumerable.Range(0, width * height).Select(i => 0xFF000000 | (uint)soft[i * 4] << 16 | (uint)soft[i * 4 + 1] << 8 | soft[i * 4 + 2])]);
+            }
+        // The same photo again is a copy of the first, which has to stay as it is for that: a sheet of them, two with letters below, and a small one on every line.
+        foreach (var (photoWidth, photoHeight, across, down, gap) in new[] { (300, 200, 2, 1, 40), (150, 190, 3, 2, 13), (250, 250, 2, 1, 0), (40, 40, 1, 9, 21), (400, 150, 1, 2, 9) })
+        {
+            var photo = Photo(photoWidth, photoHeight, new Random(photoWidth));
+            var (width, height) = (Math.Max(across * (photoWidth + gap) + gap, 420), down * (photoHeight + gap) + gap + 60);
+            var page = Page(width, height, 0xFFFFFFFF, new Random(photoHeight));
+            for (var y = 0; y < height - 60; y++)
+                for (var x = 0; x < across * (photoWidth + gap) + gap; x++)
+                {
+                    var (left, top) = (x % (photoWidth + gap) - gap, y % (photoHeight + gap) - gap);
+                    page[y * width + x] = left >= 0 && top >= 0 ? photo[top * photoWidth + left] : 0xFFFFFFFF;
+                }
+            Compare($"{across}×{down} the same {photoWidth}×{photoHeight}", width, height, page);
+        }
+        // Long and narrow, where a part that lies beyond the edge would count as empty paper: some rows of a photo, then marks on a ground that changes.
+        foreach (var (width, height) in new[] { (32, 4097), (64, 2049), (96, 1367) })
+        {
+            var photo = Photo(width, height, new Random(width));
+            Compare($"narrow {width}×{height}", width, height, [.. Enumerable.Range(0, width * height).Select(i =>
+            {
+                var (x, y) = (i % width, i / width);
+                var mark = (x % 13 < 3 || x % 17 == 0) && y % 18 is > 4 and < 15 ? 0x141414 : 0xF9F9F9;
+                return y % 64 < 7 ? photo[i] : 0xFF000000 | (uint)(mark ^ x / 11 * 223343 + y / 14 * 33) & 0xFFFFFF;
+            })]);
+        }
+        Assert.True(larger.Count == 0, string.Join("; ", larger));
+
+        static uint Ink(double rest, double light) => (uint)Math.Round(255 * Math.Pow(Math.Max(rest, 0), 0.8) * light);
+
+        void Compare(string what, int width, int height, uint[] pixels)
+        {
+            var whole = Vp8LWriter.Encode([.. pixels], width, height, colour: true, default, byBlocks: false).Length;
+            var ours = Vp8LWriter.Encode(pixels, width, height, colour: true, default).Length;
+            if (ours > whole * 1.005) larger.Add($"{what}: {ours} bytes instead of {whole}");
+        }
+    }
+
+    [Fact]
+    public void Lossless_files_hold_photos_and_letters_side_by_side_in_every_size()
+    {
+        var random = new Random(37);
+        for (var round = 0; round < 150; round++)
+        {
+            var (width, height) = (random.Next(1, round % 3 == 0 ? 40 : 330), random.Next(1, round % 3 == 0 ? 40 : 230));
+            var page = Page(width, height, round % 4 == 0 ? 0 : 0xFFF4F4F0, random);
+            for (var photos = random.Next(4); photos > 0; photos--)
+            {
+                var (wide, high) = (random.Next(1, width + 1), random.Next(1, height + 1));
+                var (left, top, photo) = (random.Next(width - wide + 1), random.Next(height - high + 1), Photo(wide, high, random));
+                var veil = random.Next(3) == 0 ? (uint)random.Next(256) << 24 | 0xFFFFFF : uint.MaxValue;
+                for (var i = 0; i < photo.Length; i++) page[(top + i / wide) * width + left + i % wide] = photo[i] & veil;
+            }
+            Same(new(width, height, Fill(width, height, i => page[i])), $"page {round}");
+        }
+    }
+
+    // Lines of letters with soft edges, the same 26 again and again.
+    private static uint[] Page(int width, int height, uint paper, Random random)
+    {
+        const int Wide = 9, High = 18;
+        var letters = Enumerable.Range(0, 26 * Wide * High).Select(_ => random.Next(3) > 0 ? paper : 0xFF000000 | (uint)random.Next(16) * 0x111111).ToArray();
+        var page = new uint[width * height];
+        Array.Fill(page, paper);
+        for (var top = 5; top + High <= height; top += High + 7)
+            for (var left = 6; left + Wide <= width - 6; left += Wide)
+            {
+                if (random.Next(6) == 0) continue;
+                var letter = random.Next(26) * Wide * High;
+                for (var i = 0; i < Wide * High; i++) page[(top + i / Wide) * width + left + i % Wide] = letters[letter + i];
+            }
+        return page;
+    }
+
+    // Soft waves of light with a little noise.
+    private static uint[] Photo(int width, int height, Random random)
+    {
+        var (a, b, c) = (0.02 + random.NextDouble() / 20, 0.02 + random.NextDouble() / 20, random.NextDouble() * 6);
+        return [.. Enumerable.Range(0, width * height).Select(i =>
+        {
+            var light = 128 + 80 * Math.Sin(i % width * a + c) * Math.Cos(i / width * b);
+            return 0xFF000000 | (uint)(light + random.Next(8)) << 16 | (uint)(light * 0.9 + random.Next(8)) << 8 | (uint)(light * 0.7 + 20 + random.Next(8));
+        })];
+    }
+
     [Fact]
     public void Lossless_files_hold_repeats_from_as_far_as_the_format_reaches_and_farther()
     {
@@ -334,12 +452,13 @@ public sealed class WebPWriterTests
         return rgba;
     }
 
-    private static void Same(Pixels picture, string what)
+    private static int Same(Pixels picture, string what)
     {
         var file = WebP.EncodeLossless(picture)!;
         var ours = WebP.Decode(file);
         Assert.True(ours is not null, $"{what}: we refuse our own file");
         Assert.True(ours.Rgba.AsSpan().SequenceEqual(picture.Rgba), $"{what}: we read something else");
         Assert.True(CorpusTests.BySkia(file).Rgba.AsSpan().SequenceEqual(picture.Rgba), $"{what}: Skia reads something else");
+        return file.Length;
     }
 }

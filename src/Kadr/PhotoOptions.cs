@@ -1,4 +1,4 @@
-using System.Collections.Frozen;
+using System.Text.Json.Serialization;
 
 namespace Kadr;
 
@@ -7,15 +7,13 @@ public sealed record PhotoLimits
 {
     private const int MostSide = 65_535;
 
-    // Written out, so that a new format is let in only by a decision, which the changelog then tells.
-    private static readonly FrozenSet<PhotoFormat> All = [PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Bmp, PhotoFormat.Avif];
-
     /// <summary>
     /// The defaults: 30 MB, 64 million pixels, up to 16,384 pixels a side, every format but TIFF, and animations of up to 1000 frames with 250 million pixels in all of them.
+    /// Where TIFF is let in, a call reads pages with up to 1000 million pixels in all.
     /// </summary>
     public static PhotoLimits Default { get; } = new();
 
-    /// <summary>Largest accepted file.</summary>
+    /// <summary>Largest accepted file, by default 30 × 1024 × 1024 bytes.</summary>
     public int MaxBytes { get; init; } = 30 * 1024 * 1024;
 
     /// <summary>Longest accepted side, at most 65,535.</summary>
@@ -38,17 +36,24 @@ public sealed record PhotoLimits
     public long MaxAnimationPixels { get; init; } = 250_000_000;
 
     /// <summary>
-    /// Accepted formats: by default those that browsers show. TIFF is read as well, but only where an application asks for it, because few of them expect scans
-    /// and faxes: <c>PhotoLimits.Default.Accepting(PhotoFormat.Tiff)</c>.
+    /// Most pixels in all pages of a TIFF that one call reads, each page counted once however many results are made of it. A file of a few kilobytes can have thousands of
+    /// pages as large as <see cref="MaxPixels"/> lets each of them be. Pages are read in the order in which they are first asked for. One that no longer fits is refused with
+    /// <see cref="PhotoRejection.TooManyPages"/>, the others are not affected, and it can be asked for in another call, unless it is larger than all of them together may be. The default is enough for 114 pages of A4 at 300 dpi,
+    /// or 28 at 600.
     /// </summary>
-    public IReadOnlySet<PhotoFormat> Formats { get; init; } = All;
+    public long MaxTotalPagePixels { get; init; } = 1_000_000_000;
+
+    // Written out, so that a new format is let in only by a decision, which the changelog then tells.
+    /// <summary>
+    /// Accepted formats: by default those that browsers show. TIFF is read as well, but only where an application asks for it, because few of them expect scans
+    /// and faxes: <c>PhotoLimits.Default.Accepting(PhotoFormats.Tiff)</c>.
+    /// </summary>
+    public PhotoFormats Formats { get; init; } = PhotoFormats.Jpeg | PhotoFormats.Png | PhotoFormats.WebP | PhotoFormats.Gif | PhotoFormats.Bmp | PhotoFormats.Avif;
 
     /// <summary>The same limits with more formats accepted.</summary>
-    public PhotoLimits Accepting(params ReadOnlySpan<PhotoFormat> formats)
-    {
-        HashSet<PhotoFormat> all = [.. Formats, .. formats];
-        return this with { Formats = all.ToFrozenSet() };
-    }
+    public PhotoLimits Accepting(PhotoFormats formats) => this with { Formats = Formats | formats };
+
+    internal bool Accepts(PhotoFormat format) => ((int)Formats >> (int)format & 1) != 0;
 
     internal void Validate()
     {
@@ -60,7 +65,8 @@ public sealed record PhotoLimits
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MaxPixels, Array.MaxLength / 4, nameof(MaxPixels)); // one array holds the whole picture
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxFrames);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxAnimationPixels);
-        ArgumentNullException.ThrowIfNull(Formats);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxTotalPagePixels);
+        if ((int)Formats is < 0 or >= (int)PhotoFormats.Tiff * 2) throw new ArgumentOutOfRangeException(nameof(Formats), Formats, "There is no such format.");
     }
 }
 
@@ -68,44 +74,53 @@ public sealed record PhotoLimits
 public enum PhotoOutput
 {
     /// <summary>Lossy WebP, the smallest for photos. At most 16,383 pixels a side, one less than <see cref="PhotoLimits.MaxSide"/> lets in by default.</summary>
-    WebP,
+    WebP = 0,
 
     /// <summary>JPEG, without transparency.</summary>
-    Jpeg,
+    Jpeg = 1,
 
     /// <summary>PNG, lossless.</summary>
-    Png,
+    Png = 2,
 
     /// <summary>Lossless WebP, usually smaller than PNG. The choice for screenshots, drawings and scanned text. Slow for a large photo, so ask for a smaller size as well.</summary>
-    WebPLossless,
+    WebPLossless = 3,
 
     /// <summary>
     /// WebP of the kind that suits the picture: lossless for a screenshot, a drawing or text, where it takes no more than a quarter more room than the lossy one or
     /// where that would have to lose quality to keep to <see cref="PhotoRequest.MaxOutputBytes"/>, and lossy for everything else. The result tells which it was.
+    /// At most 16,383 pixels a side, as for <see cref="WebP"/>.
     /// </summary>
-    Auto,
+    Auto = 4,
+
+    /// <summary>
+    /// AVIF: at the same <see cref="PhotoRequest.Quality"/> it looks like the lossy <see cref="WebP"/> and is about a fifth smaller, but takes some ten times as
+    /// long to write: 4 to 6 seconds for a photo of 12 megapixels on a laptop, and two to three times as long for a full page of small text or for noise. For pictures that are read
+    /// often. With files from strangers ask for a smaller size, and give a token that is cancelled after some time. A screenshot full of text is smaller, and exact, as <see cref="WebPLossless"/>.
+    /// Transparency is kept to within a few of its 255 steps. At most 32,768 pixels a side.
+    /// </summary>
+    Avif = 5,
 }
 
 /// <summary>How the photo meets the requested size. None of the ways enlarges it.</summary>
 public enum PhotoFit
 {
     /// <summary>The whole photo, inside the requested size.</summary>
-    Inside,
+    Inside = 0,
 
     /// <summary>The requested proportions, with the rest cut off. The middle of the photo is kept, or what <see cref="PhotoRequest.Focus"/> points at.</summary>
-    Cover,
+    Cover = 1,
 
     /// <summary>
     /// The whole photo in the middle of a frame that has exactly the requested size, so that photos of different shapes line up. Its colour is
     /// <see cref="PhotoRequest.Background"/>. The frame may be larger than the photo, but not than <see cref="PhotoLimits"/> lets a photo be.
     /// </summary>
-    Pad,
+    Pad = 2,
 
     /// <summary>
     /// As <see cref="Cover"/>, with the part kept in which the subject seems to be: people and their faces, animals, things. A small neural network inside this
     /// library looks for it. It can be wrong, so <see cref="Cover"/> with a <see cref="PhotoRequest.Focus"/> is better where somebody can point at the subject.
     /// </summary>
-    Smart,
+    Smart = 3,
 }
 
 /// <summary>Part of the photo to keep, in pixels of the photo as people see it (after EXIF orientation).</summary>
@@ -172,7 +187,7 @@ public sealed record PhotoDocument
 
     /// <summary>
     /// Whether to turn the page by quarters until its text is upright, also when no sheet was straightened. It works for print in Latin, Cyrillic and Greek letters. When it is not
-    /// clear which way up the text is, as in a blurred photo or without print, the page stays as it was. <see cref="PhotoResult.Done.Turned"/> tells what was done.
+    /// clear which way up the text is, as in a blurred photo or without print, the page stays as it was. <see cref="PhotoResult.Done.DocumentTurn"/> tells what was done.
     /// </summary>
     public bool Upright { get; init; }
 
@@ -205,7 +220,7 @@ public sealed record PhotoRequest
     /// <summary>How the photo meets <see cref="Width"/> and <see cref="Height"/>.</summary>
     public PhotoFit Fit { get; init; } = PhotoFit.Inside;
 
-    /// <summary>Part to keep, applied before resizing; null keeps everything.</summary>
+    /// <summary>Part to keep, applied before resizing; null keeps everything. One that reaches outside of the photo is answered with <see cref="PhotoRejection.CropOutside"/>.</summary>
     public PhotoCrop? Crop { get; init; }
 
     /// <summary>
@@ -228,25 +243,26 @@ public sealed record PhotoRequest
     /// </summary>
     public bool KeepAnimation { get; init; }
 
-    /// <summary>A picture to lay over the result, such as a logo; null for none.</summary>
+    /// <summary>A picture to lay over the result, such as a logo; null for none. Everything else here can be kept as JSON, but this is left out of it.</summary>
+    [JsonIgnore]
     public PhotoOverlay? Overlay { get; init; }
 
     /// <summary>Output format.</summary>
     public PhotoOutput Output { get; init; } = PhotoOutput.WebP;
 
-    /// <summary>Quality from 1 to 100 for WebP and JPEG, which keeps colour at full resolution from 90 up. Any value in that range gives the same lossless file.</summary>
+    /// <summary>Quality from 1 to 100 for WebP, AVIF and JPEG, which alone keeps colour at full resolution, from 90 up. Any value in that range gives the same lossless file.</summary>
     public int Quality { get; init; } = 80;
 
     /// <summary>
     /// Leaves the picture as it is compressed in the file, so that it loses nothing, when nothing about it has to change: it is no larger than asked for, in the format of
     /// <see cref="Output"/>, upright, in sRGB, and within <see cref="MaxOutputBytes"/>. All else in the file is left out, such as the place where the photo was taken. It is still read
     /// in full first, and any other photo is saved anew at <see cref="Quality"/>. <see cref="PhotoResult.Done.Quality"/> is null when the picture was kept.
-    /// The palette and the tables that its compression needs stay whole, also what the picture does not use of them. Frames of an animation are always compressed anew.
+    /// An AVIF is always saved anew. The palette and the tables that its compression needs stay whole, also what the picture does not use of them. Frames of an animation are always compressed anew.
     /// </summary>
     public bool KeepEncoded { get; init; }
 
     /// <summary>
-    /// Most bytes the result may take; null for no limit. A WebP or JPEG that is larger is saved again at a lower quality, but no lower than
+    /// Most bytes the result may take; null for no limit. A WebP, JPEG or AVIF that is larger is saved again at a lower quality, but no lower than
     /// <see cref="MinQuality"/>, until it fits, usually two to four times.
     /// The size in pixels stays. When it cannot be done, and for a lossless file that is too large, the answer is <see cref="PhotoRejection.OutputTooLarge"/>.
     /// </summary>
@@ -263,19 +279,18 @@ public sealed record PhotoRequest
         if (Width is { } width) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width, nameof(Width));
         if (Height is { } height) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height, nameof(Height));
         ArgumentOutOfRangeException.ThrowIfNegative(PageIndex);
-        if (!Enum.IsDefined(Fit)) throw new ArgumentOutOfRangeException(nameof(Fit), Fit, "There is no such way to fit.");
-        if (!Enum.IsDefined(Output)) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
+        if (Fit is < PhotoFit.Inside or > PhotoFit.Smart) throw new ArgumentOutOfRangeException(nameof(Fit), Fit, "There is no such way to fit.");
+        if (Output is < PhotoOutput.WebP or > PhotoOutput.Avif) throw new ArgumentOutOfRangeException(nameof(Output), Output, "There is no such output.");
         ArgumentOutOfRangeException.ThrowIfLessThan(Quality, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(Quality, 100);
         if (MinQuality is { } lowest && (lowest < 1 || lowest > Quality)) throw new ArgumentOutOfRangeException(nameof(MinQuality), lowest, "MinQuality must lie between 1 and Quality.");
         if (MaxOutputBytes is { } most) ArgumentOutOfRangeException.ThrowIfNegativeOrZero(most, nameof(MaxOutputBytes));
         if (Fit != PhotoFit.Inside && (Width is null || Height is null))
             throw new ArgumentException($"{Fit} needs both Width and Height.");
-        if (Crop is { } crop && (crop.X < 0 || crop.Y < 0 || crop.Width <= 0 || crop.Height <= 0))
-            throw new ArgumentException("Crop must have a positive size and start inside the photo.");
+        if (Crop is { Width: <= 0 } or { Height: <= 0 }) throw new ArgumentException("Crop must have a positive size.");
         if (Focus is { } focus && !(focus is { X: >= 0 and <= 1, Y: >= 0 and <= 1 }))
             throw new ArgumentOutOfRangeException(nameof(Focus), focus, "The place must lie between 0, 0 and 1, 1.");
-        if (KeepAnimation && Output is PhotoOutput.Jpeg or PhotoOutput.Png) throw new ArgumentException($"KeepAnimation needs WebP, WebPLossless or Auto as the output. {Output} cannot move.");
+        if (KeepAnimation && Output is PhotoOutput.Jpeg or PhotoOutput.Png or PhotoOutput.Avif) throw new ArgumentException($"KeepAnimation needs WebP, WebPLossless or Auto as the output. {Output} cannot move.");
         if (KeepAnimation && Document is not null) throw new ArgumentException("KeepAnimation makes no sense together with Document.");
         Document?.Validate();
         Overlay?.Validate();

@@ -11,7 +11,7 @@ internal static class Gif
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = 64_000_000, CancellationToken ct = default)
     {
-        if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.Gif || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
+        if (!PhotoHeader.Stored(file, out var header) || header.Format != PhotoFormat.Gif || header.Pixels > Math.Min(maxPixels, Array.MaxLength / 4)) return null;
         var (at, plays) = (Start(file), 0);
         if (!Next(file, ref at, ref plays, out var step) || Numbers(file, step, header.Pixels, null, ct) is not { } numbers) return null;
         var canvas = new Pixels(header.Width, header.Height, new byte[header.Pixels * 4]);

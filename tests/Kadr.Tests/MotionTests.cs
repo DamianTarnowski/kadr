@@ -27,7 +27,7 @@ public sealed class MotionTests
 
     private static void Agrees(byte[] file, int allowed)
     {
-        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.True(PhotoHeader.Stored(file, out var header));
         var (skia, animation) = (BySkia(file), new Animation(header));
         Assert.Equal(skia.Frames.Length, Reel.Of(file, header).Frames);
         foreach (var (expected, milliseconds) in skia.Frames)
@@ -45,7 +45,7 @@ public sealed class MotionTests
         for (var seed = 0; seed < 40; seed++)
         {
             var file = format == PhotoFormat.Gif ? Gif(seed, 31, 22, 8, plays: seed % 4) : WebPOf(seed, 31, 22, 7, plays: seed % 4);
-            Assert.True(PhotoHeader.TryRead(file, out var header));
+            Assert.True(PhotoHeader.Stored(file, out var header));
             var done = Done(file, Exact);
             var (before, after, animation) = (BySkia(file), BySkia(done.Bytes), new Animation(header));
             Assert.Equal((before.Repeats, done.Frames), (after.Repeats, after.Frames.Length));
@@ -67,7 +67,7 @@ public sealed class MotionTests
     public void Every_frame_is_made_as_a_photo_of_it_would_be()
     {
         var file = Scene(120, 90, 6);
-        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.True(PhotoHeader.Stored(file, out var header));
         var logo = new PhotoOverlay(Samples.WebP(30, 20, 0, null)) { Size = 0.4 };
         foreach (var request in new PhotoRequest[]
         {
@@ -89,7 +89,7 @@ public sealed class MotionTests
     public void An_animated_webp_is_turned_upright(int orientation)
     {
         var file = WebPOf(4, 40, 30, 5, exif: Samples.BigEndianExif((ushort)orientation));
-        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.True(PhotoHeader.Stored(file, out var header));
         foreach (var fit in new[] { PhotoFit.Inside, PhotoFit.Smart })
         {
             var done = Done(file, Exact with { Width = fit == PhotoFit.Smart ? 24 : null, Height = fit == PhotoFit.Smart ? 24 : null, Fit = fit });
@@ -152,7 +152,7 @@ public sealed class MotionTests
         var numbers = new byte[60 * 60];
         // What was there before the second frame is nothing, and it comes back.
         var file = GifOf(60, 60, 0, [(Whole(Leaves.Nothing), numbers), (Whole(Leaves.WhatWasBefore), numbers), (new(0, 0, 5, 5, 100, Leaves.Everything, true, false, 0), new byte[25])]);
-        Assert.True(PhotoHeader.TryRead(file, out var header) && !Reel.Of(file, header).Closed);
+        Assert.True(PhotoHeader.Stored(file, out var header) && !Reel.Of(file, header).Closed);
         Assert.True(Reel.Of(GifOf(60, 60, 0, [(Whole(Leaves.Nothing), numbers), (Whole(Leaves.Nothing), numbers), (Whole(Leaves.Everything), numbers)]), header).Closed);
     }
 
@@ -213,7 +213,7 @@ public sealed class MotionTests
         byte[] frame = [.. "ANMF"u8, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, .. Enumerable.Repeat((byte)255, 6), 100, 0, 0, 0];
         var file = WebP.Animation(1, 1, 0, false, Enumerable.Repeat(frame, 40_000).SelectMany(b => b).ToArray());
         file.AsSpan(24, 6).Fill(255);
-        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.True(PhotoHeader.Stored(file, out var header));
         Assert.Equal((40_000, true), (Reel.Of(file, header).Frames, Reel.Of(file, header).Pixels > 1L << 61));
     }
 
@@ -306,7 +306,7 @@ public sealed class MotionTests
     public void Without_asking_the_first_frame_is_used()
     {
         var file = Scene(100, 80, 5);
-        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.True(PhotoHeader.Stored(file, out var header));
         var animation = new Animation(header);
         animation.Next(file, default);
         foreach (var output in Enum.GetValues<PhotoOutput>())
@@ -396,7 +396,7 @@ public sealed class MotionTests
         Assert.Null(Reason(small, request, new() { MaxFrames = 10, MaxAnimationPixels = 1000 }));
         Assert.Equal(PhotoRejection.TooLarge, Reason(small, request, new() { MaxFrames = 9 }));
         Assert.Equal(PhotoRejection.TooLarge, Reason(small, request, new() { MaxAnimationPixels = 999 }));
-        Assert.Equal(PhotoRejection.TooLarge, Reason(small, request with { Width = 20, Height = 10, Fit = PhotoFit.Pad }, new() { MaxAnimationPixels = 1999 }));
+        Assert.Equal(PhotoRejection.OutputTooLarge, Reason(small, request with { Width = 20, Height = 10, Fit = PhotoFit.Pad }, new() { MaxAnimationPixels = 1999 }));
         Assert.Null(Reason(small, new(), new() { MaxFrames = 1, MaxAnimationPixels = 1 })); // the first frame may be used
         Assert.Throws<ArgumentOutOfRangeException>(() => Reason(small, request, new() { MaxFrames = 0 }));
         Assert.Throws<ArgumentOutOfRangeException>(() => Reason(small, request, new() { MaxAnimationPixels = 0 }));

@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.1.0-preview.7 (2027-01-01)
+
+AVIF files, written by our own encoder.
+
+- `PhotoOutput.Avif` is new: 8 bits, lossy, with transparency. At the same quality a photo is about a fifth smaller than as a lossy WebP, a large one a quarter. The same `Quality` looks about the same in both formats, and `MaxOutputBytes` works as for WebP.
+- It is slow: writing a picture of 480 px takes 0.13 to 0.17 s on one thread of a laptop, about ten times as long as a WebP, and one of 12 megapixels 4 to 6 s. With reading and shrinking a photo of 12 megapixels, 480 px took 0.16 to 0.23 s on three machines of GitHub, three to five times as long as a WebP. It is for pictures that are written once and read often. Above 2 megapixels the work has a limit, whatever is in the picture: 12 megapixels of the worst noise we found take 39 s in place of 137 on a Xeon from 2013, where photos take 17 to 18. The limit is counted and not timed, so the same picture always gives the same file.
+- For a screenshot full of text `WebPLossless` or `Auto` is still the choice: it is smaller and exact.
+- `KeepAnimation` does not go with it, and `KeepEncoded` has no effect on AVIF.
+- The library grows by 75 KB.
+- The first photo after a program starts takes about a third less processor time, because .NET has less code to compile, and the first 18 photos to WebP 40% less.
+- Small pictures from large JPEG photos are made in up to a fifth less time: coefficients that a smaller picture does not need are skipped several at a time. Every byte of the results stays the same.
+- [docs/comparison.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/comparison.md): Kadr beside ImageSharp, SkiaSharp, Magick.NET, NetVips and MagicScaler, with speed, memory, file size, what happens to a bad file, and where another library is the better choice. One command repeats it. The older tables were too hard on ImageSharp and have been [measured again](https://github.com/DamianTarnowski/kadr/blob/main/docs/speed.md).
+- Lossless WebP of pages with photos in them is smaller: by 6% on average on eleven test pages, by 26% for a screenshot of 1920×1080 with one photo, and it mostly takes less time to write. Letters and photos in one picture are now each written the way that suits them. Pictures of up to 256 colours, pages with the same photo more than once and nearly all photos alone are written as before.
+- Less memory for photos that have to be turned, as most upright ones from phones do: 119 MB in place of 205 to 231 as the highest of the whole process for three WebP files from one photo of 12 megapixels. Saving a JPEG takes a quarter fewer new arrays. Every byte of the files stays the same. How to [halve what .NET holds on to](https://github.com/DamianTarnowski/kadr/blob/main/docs/guide.md#on-a-server) is in the guide.
+- A TIFF with thousands of pages: its list of pages is read once for a call and not several times for every page. 1000 pages out of 10,000 small ones take 0.9 s in place of 6.
+- `PhotoLimits.MaxTotalPagePixels` is new: most pixels in all pages of a TIFF that one call reads, 1000 million by default, enough for 114 pages of A4 at 300 dpi. A page that no longer fits is refused with the new `PhotoRejection.TooManyPages` and can be asked for in another call; one that is larger than the limit by itself is `TooLarge`. A page that is refused before it is read, for a crop outside of it for example, does not count.
+- A fax of group 3 with damaged rows is read: such a row is replaced by the one before it, up to one row in twenty and five together. It was refused as a whole.
+- A fax with 204 columns and 98 rows to the inch no longer comes out flat. Every row counts twice, in `Photo.Inspect`, crops and limits as well.
+- Saving a PNG takes 1 MB less memory, and a thumbnail of 128 px is written about an eighth faster. The files are the same to the byte.
+- `MaxOutputBytes` refuses fewer small WebP and JPEG files. Now and then a file is a few bytes smaller at a quality just above `MinQuality` than at the lowest one, so when that is hardly too large, some others are tried as well. That is done for files of up to 8 kB.
+
+The public API was reviewed before 1.0, in which it will be kept.
+
+- **To change in your code:** `PhotoLimits.Formats` and `Accepting` take the new `PhotoFormats`, of which several are joined: `Formats = PhotoFormats.Jpeg | PhotoFormats.Png`, `PhotoLimits.Default.Accepting(PhotoFormats.Tiff)`. Limits are now equal when they say the same, cannot be changed through a set that was passed in, and can be narrowed in a file with settings: `"Formats": "Jpeg, Png"`. A list there was added to the formats that are let in by default, and nothing said so. Limits that you keep as JSON have to be written again: a number in place of the list, or names with `JsonStringEnumConverter`.
+- **To change in your code:** `PhotoResult.Done.Turned` is `DocumentTurn`. It tells about `PhotoDocument.Upright` only, and not about EXIF orientation.
+- `PhotoHeader`, which is the `Source` of a result and what `PhotoHeader.TryRead` gives, has the size as people see the photo, like `Photo.Inspect`. It was the stored one, so for most upright photos from phones the two numbers change places. Where the start of a stream is enough to refuse a file but does not tell which way up it is, `Source` is null, and for a page that is not there as well.
+- A crop that begins left of the photo or above it is refused as `CropOutside`, as one that ends beyond it was. It threw an exception.
+- What was asked for and not the photo is too large: a side too long for the format of the result and a `Pad` over the limits are `OutputTooLarge`. They were `TooLarge`.
+- What follows the end of a PNG no longer turns it on its side, a damaged first page of a TIFF no longer stands in the way of the others, and the transparency of an AVIF keeps to `MaxSide` in every part that is read.
+- A JPEG with arithmetic coding, with 12 bits a colour or without losses is `NotSupported`. It was called damaged.
+- A `PhotoRequest` can be kept as JSON, all but its `Overlay`. It threw an exception.
+- `ProcessAsync` and `ProcessManyAsync` throw at once when the request makes no sense, and not when they are awaited, which matters to code that first collects the tasks. A call that is already cancelled does not touch the stream, and neither does one without requests.
+- `PhotoInfo.ToString()` leaves out when and where the photo was taken, so that it does not end up in a log.
+- `Document`: a transparent BMP gets white paper as other formats do, and a sheet laid flat never has a few pixels more than `MaxPixels`.
+- An AVIF is written with at most 32,768 pixels a side, because many programs open no longer ones.
+- Values of enums have fixed numbers.
+
 ## 0.1.0-preview.6 (2026-12-31)
 
 Scans in TIFF, animations, HDR, documents found far more often, and files that stay as they are compressed.
@@ -7,7 +44,7 @@ Scans in TIFF, animations, HDR, documents found far more often, and files that s
 - `PhotoRequest.KeepEncoded`: when nothing about the picture has to change, it stays as it is compressed and loses nothing. Only the metadata goes, also the place where the photo was taken.
 - `PhotoPixels`: a picture that the program already has in memory, such as a page drawn by a PDF library, as RGBA, BGRA, BGRX, RGB, BGR or grey. `PhotoFormat.Pixels` stands for it in `PhotoResult.Done.Source`; it is not a format of files.
 - `PhotoResult.Done.AverageColor`: a colour to fill the place of the photo while it loads. `PhotoColor` turns into text as CSS writes it.
-- `PhotoResult.Done.Fingerprint`: 64 bits by which a photo is known again when it comes a second time in another size, quality or format. Null for a picture without anything on it. Not for documents: two on the same form have almost the same one. [What it can and cannot do](https://github.com/DamianTarnowski/kadr/blob/main/docs/roadmap.md#knowing-a-photo-again).
+- `PhotoResult.Done.Fingerprint`: 64 bits by which a photo is known again when it comes a second time in another size, quality or format. Null for a picture without anything on it. Not for documents: two on the same form have almost the same one. [What it can and cannot do](https://github.com/DamianTarnowski/kadr/blob/main/docs/seeing.md#knowing-a-photo-again).
 - `PhotoResult.Done.FileExtension`, beside `ContentType`.
 - `PhotoResult.Rejected.Source`: format and size of a photo that was refused, when they were known.
 - `PhotoInfo.IsTurned`: whether the picture is stored another way up.

@@ -41,7 +41,7 @@ public sealed class ZlibTests
 
     private static byte[] Ours(byte[] data, int piece)
     {
-        var packed = new Deflate();
+        using var packed = new Deflate();
         for (var at = 0; at < data.Length; at += piece) packed.Write(data.AsSpan(at, Math.Min(piece, data.Length - at)));
         return packed.Finish().ToArray();
     }
@@ -93,6 +93,23 @@ public sealed class ZlibTests
         {
             return (pieces, false);
         }
+    }
+
+    [Fact]
+    public void An_abandoned_writer_cannot_change_the_next_stream()
+    {
+        var data = new byte[160_000];
+        new Random(11).NextBytes(data);
+        var expected = Ours(data, 4096);
+        var partial = new Deflate();
+        partial.Write(data.AsSpan(0, 130_000));
+        partial.Dispose();
+        partial.Dispose();
+        using var next = new Deflate();
+        next.Write(data);
+        Assert.Throws<ObjectDisposedException>(() => partial.Write(data));
+        Assert.Throws<ObjectDisposedException>(() => { partial.Finish(); });
+        Assert.Equal(expected, next.Finish().ToArray());
     }
 
     [Fact]
@@ -168,6 +185,21 @@ public sealed class ZlibTests
             packed[^1] ^= 1;
             Assert.Equal(extra > 65_536, Unpack(packed, 3476, Requested).Sound);
         }
+    }
+
+    /// <summary>
+    /// After the picture comes a block without a code for its lengths. Each of the 258 then takes one bit and is zero, and only behind them, in the 36th byte, it is
+    /// certain that the block is wrong. Until there the data are merely cut short.
+    /// </summary>
+    [Theory, InlineData(1, true), InlineData(35, true), InlineData(36, false), InlineData(200, false)]
+    public void A_block_without_codes_is_wrong_only_when_all_its_lengths_are_there(int length, bool sound)
+    {
+        var block = new byte[length];
+        block[0] = 2 << 1;
+        byte[] file = [0x78, 0x9C, 0, 5, 0, 0xFA, 0xFF, 1, 2, 3, 4, 5, .. block];
+        var (theirs, ours) = (Judge(file, 5, 5), Unpack(file, 5, 5));
+        Assert.Equal((sound, sound), (theirs.Sound, ours.Sound));
+        Assert.Equal([1, 2, 3, 4, 5], ours.Pieces[0]);
     }
 
     [Fact]

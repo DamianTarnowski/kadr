@@ -25,14 +25,14 @@ public sealed record PhotoInfo
     public bool IsTurned { get; init; }
 
     /// <summary>How many pages the file has: scans and faxes kept as TIFF may have several, everything else has one. The size and the rest are those of the first page.
-    /// A small file can have thousands of large ones, and the limits hold for each page alone, so limit how many you ask for.</summary>
+    /// A small file can have thousands of large ones. One call reads only as many as <see cref="PhotoLimits.MaxTotalPagePixels"/> lets it, but limit how many you ask for in all.</summary>
     public int Pages { get; init; } = 1;
 
     /// <summary>Whether there is more than one frame. Kadr uses only the first, unless <see cref="PhotoRequest.KeepAnimation"/> is set.</summary>
     public bool IsAnimated { get; init; }
 
     /// <summary>How many frames there are, 1 for a picture that stands still. Null for an animated AVIF, where they are not counted.</summary>
-    public int? Frames { get; init; }
+    public int? Frames { get; init; } = 1;
 
     /// <summary>How long an animation takes when played once, as browsers show it: a frame of a hundredth of a second or less takes a tenth. Null when nothing moves, and for an AVIF.</summary>
     public TimeSpan? Duration { get; init; }
@@ -40,7 +40,7 @@ public sealed record PhotoInfo
     /// <summary>Whether the file leaves room for transparent pixels. Many a PNG does without having any.</summary>
     public bool MayBeTransparent { get; init; }
 
-    /// <summary>When the photo was taken by the clock of the camera, or null when the file does not tell.</summary>
+    /// <summary>When the photo was taken by the clock of the camera, or null when the file does not tell. Its kind is unspecified: <see cref="TakenOffset"/> tells what it is in UTC, when that is known.</summary>
     public DateTime? Taken { get; init; }
 
     /// <summary>How far that clock was ahead of UTC. Older cameras do not write it.</summary>
@@ -49,12 +49,16 @@ public sealed record PhotoInfo
     /// <summary>Where the photo was taken. It may be somebody's home, so ask before showing or keeping it.</summary>
     public PhotoLocation? Location { get; init; }
 
+    /// <summary>Format and size, for the log. When and where the photo was taken is left out, because logs are read by others and kept for long.</summary>
+    public override string ToString() => $"{Format} {Width}×{Height}{(Pages > 1 ? $", {Pages} pages" : "")}{(IsAnimated ? ", animated" : "")}";
+
     internal static PhotoInfo? Of(ReadOnlySpan<byte> file)
     {
-        if (!PhotoHeader.TryRead(file, out var header)) return null;
-        var exif = new Exif(file, header.Format);
+        TiffPages? pages = null;
+        if (!PhotoHeader.Stored(file, out var header, ref pages)) return null;
+        var table = pages?.First ?? 0;
+        var exif = new Exif(file, header.Format, table);
         var turned = exif.Orientation >= 5;
-        var pages = 1;
         var reel = Reel.Of(file, header);
         var (frames, time, clear) = header.Format switch
         {
@@ -63,14 +67,14 @@ public sealed record PhotoInfo
             PhotoFormat.Gif => (reel.Frames, reel.Milliseconds, reel.Clear),
             PhotoFormat.Bmp => (1, 0, Bmp.Alpha(file) != 0),
             PhotoFormat.Avif when Avif.Kind(file) is var kind => (kind.Animated ? null : 1, 0, kind.Clear),
-            PhotoFormat.Tiff => (1, 0, Tiff.Kind(file, out pages)),
+            PhotoFormat.Tiff => (1, 0, Tiff.Clear(file, table)),
             _ => ((int?)1, 0L, false),
         };
         if (frames == 0) frames = 1; // a WebP without an animation, or something damaged
         return new()
         {
-            Format = header.Format, Width = turned ? header.Height : header.Width, Height = turned ? header.Width : header.Height, Pages = pages, IsTurned = exif.Orientation != 1,
-            IsAnimated = frames != 1, Frames = frames, Duration = frames > 1 ? TimeSpan.FromMilliseconds(time) : null, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
+            Format = header.Format, Width = turned ? header.Height : header.Width, Height = turned ? header.Width : header.Height, Pages = pages?.Tables.Count ?? 1, IsTurned = exif.Orientation != 1,
+            IsAnimated = frames != 1, Frames = frames, Duration = frames > 1 && time <= TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond ? TimeSpan.FromMilliseconds(time) : null, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
         };
     }
 
@@ -80,8 +84,8 @@ public sealed record PhotoInfo
         for (var at = 8; file.Length - at >= 12;)
         {
             var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
-            if (length > file.Length - at - 12) break;
             var type = file.Slice(at + 4, 4);
+            if (length > file.Length - at - 12 || type.SequenceEqual("IEND"u8)) break;
             var body = file.Slice(at + 8, (int)length);
             begun |= type.SequenceEqual("IDAT"u8);
             if (begun && frames == 1) break;

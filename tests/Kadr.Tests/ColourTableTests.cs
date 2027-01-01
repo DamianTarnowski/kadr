@@ -48,6 +48,17 @@ public sealed class ColourTableTests
         foreach (var path in files) AssertClose(Png.Decode(File.ReadAllBytes(Path.ChangeExtension(path, ".png")))!.Rgba, Both(File.ReadAllBytes(path)).Ours, 6, 0.2, Path.GetFileName(path), stray: 0.005);
     }
 
+    [Theory, InlineData(1, 188), InlineData(2.2, 128), InlineData(1.8, 146)]
+    public void A_profile_may_say_a_single_power(double power, byte middle)
+    {
+        var whole = (int)Math.Round(power * 256);
+        var colour = Colour.OfProfile(Whole("GRAY", "XYZ ", "kTRC", [.. "curv"u8, 0, 0, 0, 0, 0, 0, 0, 1, (byte)(whole >> 8), (byte)whole, 0, 0]));
+        var picture = new Pixels(3, 1, [0, 0, 0, 255, 128, 128, 128, 255, 255, 255, 255, 255]);
+        colour?.Apply(picture);
+        Assert.InRange(picture.Rgba[4], middle - 1, middle + 1);
+        Assert.Equal((0, 255), (picture.Rgba[0], picture.Rgba[8]));
+    }
+
     [Fact]
     public void Grey_in_lab_is_a_scale_of_lightness()
     {

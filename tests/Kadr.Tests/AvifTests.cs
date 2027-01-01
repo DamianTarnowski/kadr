@@ -18,6 +18,8 @@ public sealed class AvifTests
     /// </summary>
     [Theory]
     [InlineData("clear", 80, 66, "EE26E8135DBCC409")]
+    [InlineData("copies", 640, 192, "C095416224860355")]
+    [InlineData("copies-full-colour", 630, 150, "2DCC455FC9522D6F")]
     [InlineData("cropped", 51, 41, "0E477206B378FD31")]
     [InlineData("exact", 40, 33, "6FA465C20025061C")]
     [InlineData("full-colour", 97, 75, "0D317B8A4896CA7F")]
@@ -42,9 +44,48 @@ public sealed class AvifTests
         var picture = Decode(file);
         Assert.NotNull(picture);
         Assert.Equal((width, height), (picture.Width, picture.Height));
-        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.True(PhotoHeader.Stored(file, out var header));
         Assert.Equal(new(PhotoFormat.Avif, width, height), header);
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, new() { Output = PhotoOutput.Png }));
+        Assert.True(PhotoHeader.TryRead(file, out var seen) && seen == new PhotoHeader(PhotoFormat.Avif, done.Width, done.Height)); // some lie on their side
         Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(picture.Rgba))[..16]);
+    }
+
+    [Fact]
+    public void Transparency_keeps_to_the_limits_in_every_part()
+    {
+        // A picture of 64×64, and as its transparency a grid of the same size, of which the only part is twice as wide.
+        byte[] Item(int id, string type) => Box("infe", [2, 0, 0, 0, .. Short(id), 0, 0, .. type.Select(c => (byte)c), 0]);
+        byte[] Size(int width) => Box("ispe", [0, 0, 0, 0, .. Long(width), .. Long(64)]);
+        byte[] meta = Box("meta", [0, 0, 0, 0, .. Box("pitm", [0, 0, 0, 0, 0, 1]), .. Box("iloc", [1, 0, 0, 0, 0x44, 0, .. Short(3), .. Place(1, 0, 24, 8), .. Place(2, 1, 0, 8), .. Place(3, 0, 24, 8)]),
+            .. Box("iinf", [0, 0, 0, 0, .. Short(3), .. Item(1, "av01"), .. Item(2, "grid"), .. Item(3, "av01")]),
+            .. Box("iref", [0, 0, 0, 0, .. Box("auxl", [.. Short(2), .. Short(1), .. Short(1)]), .. Box("dimg", [.. Short(2), .. Short(1), .. Short(3)])]),
+            .. Box("iprp", [.. Box("ipco", [.. Size(64), .. Size(128), .. Box("auxC", [0, 0, 0, 0, .. "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0"u8])]),
+                .. Box("ipma", [0, 0, 0, 0, .. Long(3), .. Short(1), 1, 1, .. Short(2), 2, 1, 3, .. Short(3), 1, 2])]),
+            .. Box("idat", [0, 0, 0, 0, .. Short(64), .. Short(64)])]);
+        byte[] file = [.. Box("ftyp", [.. "avif"u8, 0, 0, 0, 0, .. "avifmif1"u8]), .. meta];
+        Assert.Equal(new PhotoHeader(PhotoFormat.Avif, 64, 64), Photo.Inspect(file) is { MayBeTransparent: true } && PhotoHeader.TryRead(file, out var header) ? header : default);
+        var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new(), new() { MaxSide = 64 }, TestContext.Current.CancellationToken));
+        Assert.Equal(PhotoRejection.TooLarge, no.Reason);
+        Assert.Contains("128×64", no.Message);
+    }
+
+    [Fact]
+    public void A_picture_that_holds_more_than_it_shows_is_refused_for_all_of_it()
+    {
+        var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(Sample("cropped"), new(), new() { MaxSide = 60 }, TestContext.Current.CancellationToken));
+        Assert.Equal((PhotoRejection.TooLarge, new PhotoHeader(PhotoFormat.Avif, 41, 51)), (no.Reason, no.Source!.Value));
+        Assert.StartsWith("It holds more than it shows. 97×75 is over", no.Message);
+    }
+
+    /// <summary>So that these two go on testing what they are for: an encoder makes copies only when it is given time.</summary>
+    [Theory]
+    [InlineData("copies", 640, 192)]
+    [InlineData("copies-full-colour", 630, 150)]
+    public void Most_of_a_screen_is_copied(string name, int width, int height)
+    {
+        var frame = Av1.Decode(Data(name), width, height, out _, TestContext.Current.CancellationToken)!;
+        Assert.InRange(frame.Blocks.Count(block => (block & 128) != 0) / (double)frame.Blocks.Length, 0.7, 1);
     }
 
     [Fact]
@@ -268,7 +309,7 @@ public sealed class AvifTests
     }
 
     private static readonly (string Name, int Width, int Height)[] Whole =
-        [("full-colour", 97, 75), ("grain", 97, 75), ("grey", 97, 75), ("half-colour", 97, 75), ("plain", 97, 75), ("rav1e", 130, 90), ("screen", 200, 120), ("ten-bits", 97, 75), ("tiles", 300, 140), ("twelve-bits", 97, 75), ("widened", 256, 128)];
+        [("copies", 640, 192), ("copies-full-colour", 630, 150), ("full-colour", 97, 75), ("grain", 97, 75), ("grey", 97, 75), ("half-colour", 97, 75), ("plain", 97, 75), ("rav1e", 130, 90), ("screen", 200, 120), ("ten-bits", 97, 75), ("tiles", 300, 140), ("twelve-bits", 97, 75), ("widened", 256, 128)];
 
     /// <summary>The units that the data of each sample consist of: headers, tiles and the marks between them.</summary>
     private static readonly Lazy<Dictionary<string, byte[][]>> Units = new(() => Whole.ToDictionary(sample => sample.Name, sample =>
@@ -317,9 +358,10 @@ public sealed class AvifTests
             before = head.Length + meta.Length + 8;
         }
 
-        static byte[] Place(int id, int construction, int at, int length) => [.. Short(id), .. Short(construction), 0, 0, 0, 1, .. Long(at), .. Long(length)];
-        static byte[] Short(int value) => [(byte)(value >> 8), (byte)value];
-        static byte[] Long(int value) => [.. Short(value >> 16), .. Short(value)];
-        static byte[] Box(string type, byte[] inside) => [.. Long(inside.Length + 8), .. type.Select(c => (byte)c), .. inside];
     }
+
+    private static byte[] Place(int id, int construction, int at, int length) => [.. Short(id), .. Short(construction), 0, 0, 0, 1, .. Long(at), .. Long(length)];
+    private static byte[] Short(int value) => [(byte)(value >> 8), (byte)value];
+    private static byte[] Long(int value) => [.. Short(value >> 16), .. Short(value)];
+    private static byte[] Box(string type, byte[] inside) => [.. Long(inside.Length + 8), .. type.Select(c => (byte)c), .. inside];
 }

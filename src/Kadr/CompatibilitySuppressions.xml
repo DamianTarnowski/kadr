@@ -2,71 +2,43 @@
 <!-- https://learn.microsoft.com/dotnet/fundamentals/package-validation/diagnostic-ids -->
 <Suppressions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
   <Suppression>
-    <DiagnosticId>CP0001</DiagnosticId>
-    <Target>T:Kadr.PhotoPage</Target>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Kadr.PhotoLimits.Accepting(System.ReadOnlySpan{Kadr.PhotoFormat})</Target>
     <Left>lib/net10.0/Kadr.dll</Left>
     <Right>lib/net10.0/Kadr.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
-    <DiagnosticId>CP0001</DiagnosticId>
-    <Target>T:Kadr.PhotoPage</Target>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Kadr.PhotoLimits.get_Formats</Target>
+    <Left>lib/net10.0/Kadr.dll</Left>
+    <Right>lib/net10.0/Kadr.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Kadr.PhotoResult.Done.get_Turned</Target>
+    <Left>lib/net10.0/Kadr.dll</Left>
+    <Right>lib/net10.0/Kadr.dll</Right>
+    <IsBaselineSuppression>true</IsBaselineSuppression>
+  </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0002</DiagnosticId>
+    <Target>M:Kadr.PhotoLimits.Accepting(System.ReadOnlySpan{Kadr.PhotoFormat})</Target>
     <Left>lib/net11.0/Kadr.dll</Left>
     <Right>lib/net11.0/Kadr.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.Photo.FindPage(System.ReadOnlySpan{System.Byte},Kadr.PhotoLimits,System.Threading.CancellationToken)</Target>
-    <Left>lib/net10.0/Kadr.dll</Left>
-    <Right>lib/net10.0/Kadr.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.PhotoDocument.get_Page</Target>
-    <Left>lib/net10.0/Kadr.dll</Left>
-    <Right>lib/net10.0/Kadr.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.PhotoDocument.set_Page(System.Nullable{Kadr.PhotoPage})</Target>
-    <Left>lib/net10.0/Kadr.dll</Left>
-    <Right>lib/net10.0/Kadr.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.PhotoResult.Done.get_Page</Target>
-    <Left>lib/net10.0/Kadr.dll</Left>
-    <Right>lib/net10.0/Kadr.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.Photo.FindPage(System.ReadOnlySpan{System.Byte},Kadr.PhotoLimits,System.Threading.CancellationToken)</Target>
+    <Target>M:Kadr.PhotoLimits.get_Formats</Target>
     <Left>lib/net11.0/Kadr.dll</Left>
     <Right>lib/net11.0/Kadr.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>
   </Suppression>
   <Suppression>
     <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.PhotoDocument.get_Page</Target>
-    <Left>lib/net11.0/Kadr.dll</Left>
-    <Right>lib/net11.0/Kadr.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.PhotoDocument.set_Page(System.Nullable{Kadr.PhotoPage})</Target>
-    <Left>lib/net11.0/Kadr.dll</Left>
-    <Right>lib/net11.0/Kadr.dll</Right>
-    <IsBaselineSuppression>true</IsBaselineSuppression>
-  </Suppression>
-  <Suppression>
-    <DiagnosticId>CP0002</DiagnosticId>
-    <Target>M:Kadr.PhotoResult.Done.get_Page</Target>
+    <Target>M:Kadr.PhotoResult.Done.get_Turned</Target>
     <Left>lib/net11.0/Kadr.dll</Left>
     <Right>lib/net11.0/Kadr.dll</Right>
     <IsBaselineSuppression>true</IsBaselineSuppression>

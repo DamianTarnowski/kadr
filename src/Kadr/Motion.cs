@@ -38,7 +38,7 @@ internal static class Motion
             else if (Check(reel.Frames, reel.Pixels, limits) is { } much) results[i] = much;
             else if (Engine.Plan(i, request, header, orientation, limits, out var order) is { } no) results[i] = no;
             // A frame around the picture can make the result larger than the original.
-            else if (Check(reel.Frames, (long)reel.Frames * order!.Width * order.Height, limits) is { } more) results[i] = more;
+            else if (Check(reel.Frames, (long)reel.Frames * order!.Width * order.Height, limits) is { } more) results[i] = new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, more.Message);
             else prints.Add(new(order, orientation, ct));
         }
         if (still.Count > 0)

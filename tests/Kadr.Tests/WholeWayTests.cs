@@ -98,8 +98,8 @@ public sealed class WholeWayTests
 
     /// <summary>All the ways through the AV1 decoder, which has other instructions on every processor.</summary>
     [Theory]
-    [InlineData(PhotoOutput.WebPLossless, null, "55AB75F5921B0519")]
-    [InlineData(PhotoOutput.WebP, 40, "384AF31A0F598FD3")]
+    [InlineData(PhotoOutput.WebPLossless, null, "7E310FA0A6D23E4E")]
+    [InlineData(PhotoOutput.WebP, 40, "0C4C2528731ECF3E")]
     public void Pictures_from_avif_are_the_same_everywhere(PhotoOutput output, int? width, string expected)
     {
         using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -175,8 +175,8 @@ public sealed class WholeWayTests
     /// <summary>What a photo takes depends on its width and on the size of the result, not on how many pixels it has. All of them together are 46 MB here. A JPEG being written keeps
     /// up to 16 MB of symbols until it knows how often each one occurs.</summary>
     [Theory]
-    [InlineData(null, PhotoOutput.Jpeg, false, 30)]
-    [InlineData(1600, PhotoOutput.Jpeg, false, 9)]
+    [InlineData(null, PhotoOutput.Jpeg, false, 10)]
+    [InlineData(1600, PhotoOutput.Jpeg, false, 4)]
     [InlineData(320, PhotoOutput.Jpeg, false, 2)]
     [InlineData(320, PhotoOutput.WebP, false, 2)]
     [InlineData(320, PhotoOutput.WebP, true, 5)]
@@ -226,6 +226,31 @@ public sealed class WholeWayTests
             var taken = (GC.GetAllocatedBytesForCurrentThread() - before) / 1e6;
             Assert.All(results, result => Done(result));
             Assert.True(taken < megabytes, $"{taken:0.0} MB: {string.Join("; ", requests.AsEnumerable())}");
+        }
+    }
+
+    /// <summary>A photo that has to be turned goes to its new place row by row. It is never there both ways, which would take 7 MB more here.</summary>
+    [Fact]
+    public void Several_results_of_a_turned_jpeg_take_no_more_memory_than_of_an_upright_one()
+    {
+        const int Width = 2400, Height = 1728;
+        var file = JpegWriter.Encode(new(Width, Height, [.. Enumerable.Range(0, Width * Height).SelectMany(i => (byte[])[(byte)(i % Width / 16), (byte)(i / Width / 12), (byte)(i % 91), 255])]), 80)!;
+        var upright = Taken(1, new() { Width = 1600 }, new() { Width = 700, Output = PhotoOutput.Jpeg }, new() { Width = 96 });
+        foreach (ushort orientation in new[] { 2, 3, 4, 5, 6, 7, 8 })
+        {
+            var taken = Taken(orientation, new() { Height = orientation >= 5 ? 1600 : 1152 }, new() { Height = orientation >= 5 ? 700 : 504, Output = PhotoOutput.Jpeg }, new() { Height = orientation >= 5 ? 96 : 69 });
+            Assert.True(taken < upright + 2, $"{taken:0.0} MB turned by {orientation}, {upright:0.0} upright");
+        }
+
+        double Taken(ushort orientation, params PhotoRequest[] requests)
+        {
+            var photo = Samples.WithExif(file, orientation);
+            Photo.ProcessMany(photo, requests, cancellationToken: TestContext.Current.CancellationToken);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var results = Photo.ProcessMany(photo, requests, cancellationToken: TestContext.Current.CancellationToken);
+            var taken = (GC.GetAllocatedBytesForCurrentThread() - before) / 1e6;
+            Assert.All(results, result => Done(result));
+            return taken;
         }
     }
 
@@ -299,22 +324,23 @@ public sealed class WholeWayTests
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
         var pages = UprightTests.Small();
-        var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 }.Accepting(PhotoFormat.Tiff);
+        var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 }.Accepting(PhotoFormats.Tiff);
         var (round, done, turned) = (0, 0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
             var page = round % 20 == 0; // of text, and to be turned
+            var whole = round % 80 == 0; // one page in four stays as it is, so that some are turned whatever the damage does to the others
             var broken = page ? (byte[])pages[random.Next(pages.Length)].Clone() : random.Next(6) == 0 ? Samples.Patched(files, round, random) : (byte[])files[round % files.Count].Clone();
-            for (var i = random.Next(1, 6); i > 0; i--) broken[Place(broken)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
+            for (var i = whole ? 0 : random.Next(1, 6); i > 0; i--) broken[Place(broken)] = random.Next(4) switch { 0 => 0, 1 => 255, _ => (byte)random.Next(256) };
             if (broken.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x89, 0x50]) && random.Next(4) > 0) try { PngTests.FixChecksums(broken); } catch (ArgumentException) { } // lengths may be damaged
             var requests = new PhotoRequest[random.Next(3) == 0 ? random.Next(2, 5) : 1];
             for (var i = 0; i < requests.Length; i++) requests[i] = page ? Still() with { Document = Paper() with { Upright = true } } : Any();
-            var file = broken.AsMemory(0, random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length);
+            var file = broken.AsMemory(0, !whole && random.Next(8) == 0 ? random.Next(broken.Length) : broken.Length);
             try
             {
                 var results = Photo.ProcessMany(file.Span, requests, limits, TestContext.Current.CancellationToken);
                 if (results.Any(result => result is PhotoResult.Done)) done++;
-                if (results.Any(result => result is PhotoResult.Done { Turned: > 0 })) turned++;
+                if (results.Any(result => result is PhotoResult.Done { DocumentTurn: > 0 })) turned++;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {

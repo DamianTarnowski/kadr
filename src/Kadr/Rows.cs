@@ -188,22 +188,22 @@ internal sealed class Shared(Rows source)
     }
 
     /// <summary>
-    /// Several pictures at once, each made of the rows of one reader. The one that is the least far down in the photo always goes on, so few rows have to wait for
+    /// Several upright pictures at once, each made of the rows of one reader. The one that is the least far down in the photo always goes on, so few rows have to wait for
     /// the others. Null when the file is damaged.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    public static Pixels[]? Collect(ReadOnlySpan<byte> file, Rows[] pictures, Reader[] readers)
+    public static Pixels[]? Collect(ReadOnlySpan<byte> file, Rows[] pictures, Reader[] readers, int orientation)
     {
         var made = new int[pictures.Length];
-        var whole = Array.ConvertAll(pictures, rows => new Pixels(rows.Width, rows.Height, GC.AllocateUninitializedArray<byte>(rows.Width * rows.Height * 4)));
+        var whole = Array.ConvertAll(pictures, rows => new Turned(rows.Width, rows.Height, orientation));
         while (true)
         {
             var next = -1;
-            for (var i = 0; i < made.Length; i++) if (made[i] < whole[i].Height && (next < 0 || Far(readers[i]) < Far(readers[next]))) next = i;
-            if (next < 0) return whole;
-            var bytes = whole[next].Width * 4;
-            if (!pictures[next].Next(file, whole[next].Rgba.AsSpan(made[next]++ * bytes, bytes))) return null;
-            if (made[next] == whole[next].Height) readers[next].Leave();
+            for (var i = 0; i < made.Length; i++) if (made[i] < pictures[i].Height && (next < 0 || Far(readers[i]) < Far(readers[next]))) next = i;
+            if (next < 0) return Array.ConvertAll(whole, turned => turned.Picture);
+            if (!pictures[next].Next(file, whole[next].Row)) return null;
+            whole[next].Taken();
+            if (++made[next] == pictures[next].Height) readers[next].Leave();
         }
 
         static double Far(Reader reader) => (double)reader.Seen / reader.Height;

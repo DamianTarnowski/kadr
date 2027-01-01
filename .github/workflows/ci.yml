@@ -38,6 +38,10 @@ jobs:
           global-json-file: global.json
       - id: build
         run: dotnet build Kadr.slnx -c Release
+      # With them the AVIF files we write are also read by dav1d and libavif. Elsewhere those tests are skipped.
+      - name: Other readers of AVIF
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg libavif-bin
       # Each of these runs even if the one before it fails.
       - name: Tests on .NET 11
         run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
@@ -50,6 +54,22 @@ jobs:
         run: dotnet tests/Kadr.Tests/bin/Release/net11.0/Kadr.Tests.dll
         env:
           DOTNET_EnableAVX2: 0
+
+  samples:
+    if: ${{ !inputs.systems }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+      - run: bash eng/check-samples.sh
 
   # The package as users get it: installed in an empty project on both versions of .NET.
   package:

@@ -1,11 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>Safe handling of user-uploaded photos for .NET, in pure C#: strict format allowlist and size limits before any decoder runs, then orient, crop (also by what the photo shows), lay photographed documents flat, resize, add a logo, strip metadata and save as WebP, JPEG or PNG. Reads JPEG, PNG, WebP, AVIF, GIF, BMP and TIFF, animations included. No dependencies, no native libraries.</Description>
+    <Title>Kadr: safe photo uploads, thumbnails and scans in pure C#</Title>
+    <Description>Safe handling of user-uploaded photos for .NET, in pure C#: strict format allowlist and size limits before any decoder runs, then orient, crop (also by what the photo shows), lay photographed documents flat, resize, add a logo, strip metadata and save as WebP, AVIF, JPEG or PNG. Reads JPEG, PNG, WebP, AVIF, GIF, BMP and TIFF, animations included. No dependencies, no native libraries.</Description>
     <PackageReleaseNotes>https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md</PackageReleaseNotes>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <IsAotCompatible>true</IsAotCompatible>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageIcon>icon.png</PackageIcon>
+  </PropertyGroup>
+  <!-- For samples/Browser: twice as fast there, and not what a server wants. -->
+  <PropertyGroup Condition="'$(ForBrowser)' == 'true'">
+    <DefineConstants>$(DefineConstants);FOR_BROWSER</DefineConstants>
+    <OutputPath>bin/browser/</OutputPath>
+    <IntermediateOutputPath>obj/browser/</IntermediateOutputPath>
   </PropertyGroup>
   <ItemGroup>
     <None Include="../../README.md" Pack="true" PackagePath="/" Visible="false" />

@@ -134,6 +134,23 @@ def screen(width, height):
     return image
 
 
+def tiled(width, height):
+    """The same small drawing side by side, with two boxes over it."""
+    one = Image.new("RGB", (64, 48), (245, 245, 248))
+    draw = ImageDraw.Draw(one)
+    draw.text((3, 4), "Kadr reads", fill=(20, 20, 30))
+    draw.text((3, 18), "AVIF files", fill=(190, 30, 30))
+    draw.ellipse((40, 30, 58, 46), fill=(40, 120, 60))
+    draw.line((2, 34, 36, 44), fill=(40, 90, 160), width=2)
+    image = Image.new("RGB", (width, height))
+    for y in range(0, height, 48):
+        for x in range(0, width, 64):
+            image.paste(one, (x, y))
+    for x, y in ((100, 60), (420, 130)):
+        ImageDraw.Draw(image).rectangle((x, y, x + 50, y + 30), fill=(230, 200, 60))
+    return image
+
+
 def main(out):
     os.makedirs(out, exist_ok=True)
 
@@ -173,6 +190,10 @@ def main(out):
     ffmpeg("twelve-bits", photo, "yuv444p12le", *aom, "-crf", "30", "-aom-params", "enable-qm=1:qm-min=0")
     ffmpeg("grain", photo, "yuv420p", *aom, "-crf", "40", "-aom-params", "film-grain-test=2")
     ffmpeg("screen", screen(200, 120), "yuv444p", *aom, "-crf", "30", "-aom-params", "tune-content=screen")
+    # A block can only be copied from more than 256 pixels away, and libaom tries that only when it is given time.
+    slow = ("libaom-av1", "-still-picture", "1", "-aom-params", "tune-content=screen", "-cpu-used")
+    ffmpeg("copies", tiled(640, 192), "yuv420p", *slow, "2", "-crf", "24")
+    ffmpeg("copies-full-colour", tiled(630, 150), "yuv444p", *slow, "1", "-crf", "40")
     ffmpeg("rav1e", drawn(130, 90), "yuv422p10le", "librav1e", "-qp", "90", "-speed", "3")
     ffmpeg("widened", drawn(256, 128), "yuv420p", "libsvtav1", "-crf", "35", "-preset", "6", "-svtav1-params", "superres-mode=1:superres-denom=13:superres-kf-denom=13")
 

@@ -109,7 +109,191 @@ public sealed class LimitTests
         foreach (var limits in new PhotoLimits[] { new() { MaxSide = 65_536 }, new() { MaxBytes = int.MaxValue }, new() { MaxPixels = long.MaxValue }, new() { MaxSide = 0 } })
             Assert.ThrowsAny<ArgumentException>(() => Photo.Process(file, Small, limits));
         Assert.Equal(new PhotoLimits(), PhotoLimits.Default);
-        Assert.Equal(Enum.GetValues<PhotoFormat>().Except([PhotoFormat.Tiff, PhotoFormat.Pixels]), PhotoLimits.Default.Formats.Order());
+        Assert.Equal("Jpeg, Png, WebP, Gif, Bmp, Avif", PhotoLimits.Default.Formats.ToString());
+    }
+
+    [Fact]
+    public void Formats_can_be_narrowed_and_widened()
+    {
+        var some = new PhotoLimits { Formats = PhotoFormats.Jpeg | PhotoFormats.Png };
+        foreach (var format in Enum.GetValues<PhotoFormat>().Where(format => format != PhotoFormat.Pixels))
+        {
+            // One name and one place for a format in both lists.
+            Assert.Equal(1 << (int)format, (int)Enum.Parse<PhotoFormats>(format.ToString()));
+            var file = Samples.File(format);
+            Assert.Equal(format is PhotoFormat.Jpeg or PhotoFormat.Png, Photo.Process(file, Small, some) is PhotoResult.Done);
+            Assert.Equal(format is PhotoFormat.Jpeg or PhotoFormat.Png or PhotoFormat.Tiff, Photo.Process(file, Small, some.Accepting(PhotoFormats.Tiff)) is PhotoResult.Done);
+            Assert.Equal(PhotoRejection.FormatNotAllowed, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small, new() { Formats = PhotoFormats.None })).Reason);
+        }
+        Assert.Equal(Enum.GetValues<PhotoFormat>().Length, Enum.GetValues<PhotoFormats>().Length); // one of them is None, the other Pixels
+        Assert.Equal(some, PhotoLimits.Default with { Formats = Enum.Parse<PhotoFormats>("Jpeg, Png") });
+        Assert.Equal(PhotoLimits.Default, PhotoLimits.Default.Accepting(PhotoFormats.Png));
+        foreach (var wrong in new[] { -1, 128, int.MinValue, 1 << 30 })
+            Assert.Throws<ArgumentOutOfRangeException>(() => Photo.Process(Samples.File(PhotoFormat.Png), Small, new() { Formats = (PhotoFormats)wrong }));
+    }
+
+    [Fact]
+    public void Settings_can_be_kept_as_json()
+    {
+        var request = new PhotoRequest
+        {
+            Width = 480, Height = 300, Fit = PhotoFit.Cover, Crop = new(1, 2, 300, 400), Focus = new(0.25, 0.75), Output = PhotoOutput.Avif, Quality = 70, MaxOutputBytes = 90_000, MinQuality = 30,
+            Background = new(1, 2, 3), Document = new() { Upright = true, Sheet = new(new(0.1, 0.1), new(0.9, 0.1), new(0.9, 0.9), new(0.1, 0.9)) },
+        };
+        Assert.Equal(request, Again(request));
+        Assert.Equal(new PhotoRequest(), Again(new PhotoRequest { Overlay = new(Samples.File(PhotoFormat.Png)) })); // the one thing that is left out
+        var limits = new PhotoLimits { MaxBytes = 1000, MaxPixels = 5_000_000_000 / 10, Formats = PhotoFormats.Jpeg | PhotoFormats.Tiff };
+        Assert.Equal(limits, Again(limits));
+        var info = Photo.Inspect(Samples.File(PhotoFormat.Gif))!;
+        Assert.Equal(info, Again(info));
+
+        static T Again<T>(T value) => System.Text.Json.JsonSerializer.Deserialize<T>(System.Text.Json.JsonSerializer.Serialize(value))!;
+    }
+
+    [Theory, InlineData(0xC3, 8), InlineData(0xC5, 8), InlineData(0xC7, 8), InlineData(0xC9, 8), InlineData(0xCA, 8), InlineData(0xCB, 8), InlineData(0xCD, 8), InlineData(0xCF, 8), InlineData(0xC1, 12)]
+    public async Task A_rare_kind_of_jpeg_is_not_called_damaged(byte marker, byte bits)
+    {
+        var file = Samples.File(PhotoFormat.Jpeg);
+        var frame = file.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]);
+        (file[frame + 1], file[frame + 4]) = (marker, bits);
+        Assert.Equal(PhotoRejection.NotSupported, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small)).Reason);
+        Assert.Equal(PhotoRejection.NotSupported, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new() { PageIndex = 1 })).Reason);
+        using var slow = new Trickle([.. file, .. new byte[1_000_000]]);
+        Assert.Equal(PhotoRejection.NotSupported, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(slow, Small, cancellationToken: TestContext.Current.CancellationToken)).Reason);
+        Assert.InRange(slow.Given, 1, 100_000); // the rest is not read
+        file[frame + 1] = 0xC0;
+        file[frame + 4] = 7; // there is no such kind
+        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small)).Reason);
+    }
+
+    /// <summary>The size of the original as people see it, whichever way up it is stored and whatever becomes of it.</summary>
+    [Theory, InlineData(1), InlineData(3), InlineData(5), InlineData(6), InlineData(8)]
+    public async Task Source_has_the_size_that_people_see(ushort orientation)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var file = Samples.WithExif(Samples.File(PhotoFormat.Jpeg), orientation);
+        var info = Photo.Inspect(file)!;
+        var seen = new PhotoHeader(PhotoFormat.Jpeg, info.Width, info.Height);
+        Assert.Equal(orientation >= 5, info.Width < info.Height);
+        Assert.True(PhotoHeader.TryRead(file, out var read) && read == seen);
+        PhotoRequest[] requests = [Small, new() { Document = new() }, new() { Crop = new(0, 0, info.Width, info.Height), KeepEncoded = true, Output = PhotoOutput.Jpeg }, new() { Crop = new(0, 0, info.Width + 1, 1) }];
+        foreach (var result in Photo.ProcessMany(file, requests, cancellationToken: ct)) Assert.Equal(seen, result is PhotoResult.Done done ? done.Source : ((PhotoResult.Rejected)result).Source);
+        foreach (var refused in new[] { Photo.Process(file, Small, new() { MaxSide = 20 }, ct), await Photo.ProcessAsync(new MemoryStream(file), Small, new() { MaxSide = 20 }, ct) })
+        {
+            var no = Assert.IsType<PhotoResult.Rejected>(refused);
+            Assert.Equal(seen, no.Source);
+            Assert.Contains($"{seen.Width}×{seen.Height}", no.Message);
+        }
+    }
+
+    [Theory, InlineData(PhotoFormat.Png), InlineData(PhotoFormat.WebP)]
+    public async Task An_early_refusal_does_not_guess_the_orientation(PhotoFormat format)
+    {
+        var file = Samples.WithExif(format, Samples.BigEndianExif(6), 125, 47);
+        var ct = TestContext.Current.CancellationToken;
+        var limits = new PhotoLimits { MaxPixels = 5_000 };
+        var seen = new PhotoHeader(format, 47, 125);
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small, limits, ct)).Source);
+        using var all = new MemoryStream(file);
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(all, Small, limits, ct)).Source);
+        using var whole = new Trickle(file) { Most = int.MaxValue };
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(whole, Small, limits, ct)).Source);
+        using var plain = new Trickle(Samples.File(format, 125, 47)) { Most = int.MaxValue };
+        Assert.Equal(new PhotoHeader(format, 125, 47), Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(plain, Small, limits, ct)).Source);
+        using var part = new Trickle(file) { Most = 64 };
+        var rejected = Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(part, Small, limits, ct));
+        Assert.Equal(PhotoRejection.TooLarge, rejected.Reason);
+        Assert.Null(rejected.Source);
+        Assert.Equal(64L, part.Given);
+        if (format != PhotoFormat.Png) return; // it has to say it before its pixels
+        using var early = new Trickle(file) { Most = file.Length - 12 };
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(early, Small, limits, ct)).Source);
+        Assert.Equal(file.Length - 12L, early.Given);
+    }
+
+    [Fact]
+    public async Task A_large_png_is_described_as_soon_as_its_pixels_begin()
+    {
+        var file = Samples.File(PhotoFormat.Png, 125, 47);
+        using var part = new Trickle(file) { Most = 64 };
+        var no = Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(part, Small, new() { MaxPixels = 5_000 }, TestContext.Current.CancellationToken));
+        Assert.Equal((new PhotoHeader(PhotoFormat.Png, 125, 47), 64L), (no.Source!.Value, part.Given));
+    }
+
+    [Fact]
+    public void What_follows_the_end_of_a_png_does_not_turn_it()
+    {
+        var turned = Samples.WithExif(PhotoFormat.Png, Samples.BigEndianExif(6), 80, 60);
+        var at = turned.AsSpan().IndexOf("eXIf"u8) - 4;
+        byte[] file = [.. Samples.File(PhotoFormat.Png, 80, 60), .. turned.AsSpan(at, 12 + turned[at + 3])];
+        Assert.True(PhotoHeader.TryRead(turned, out var header) && (header.Width, header.Height) == (60, 80));
+        Assert.True(PhotoHeader.TryRead(file, out header) && (header.Width, header.Height) == (80, 60));
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, new() { Crop = new(0, 0, 80, 60) }));
+        Assert.Equal((80, 60, false), (done.Width, done.Height, Photo.Inspect(file)!.IsTurned));
+    }
+
+    [Fact]
+    public void A_frame_header_without_its_parts_is_damaged()
+    {
+        foreach (var kind in new byte[] { 0xC0, 0xC3 })
+        {
+            byte[] file = [0xFF, 0xD8, 0xFF, kind, 0, 8, 8, 0, 1, 0, 1, 1, 0xFF, 0xD9];
+            Assert.False(PhotoHeader.TryRead(file, out _));
+            Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new())).Reason);
+        }
+    }
+
+    [Fact]
+    public void A_page_that_is_not_there_has_no_size()
+    {
+        foreach (var format in new[] { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Tiff })
+        {
+            var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(Samples.File(format, 20, 10), new() { PageIndex = 1 }, PhotoLimits.Default.Accepting(PhotoFormats.Tiff)));
+            Assert.Equal((PhotoRejection.NoSuchPage, null), (no.Reason, no.Source));
+        }
+    }
+
+    [Fact]
+    public async Task A_cancelled_call_reads_nothing()
+    {
+        using var stream = new MemoryStream(Samples.File(PhotoFormat.Png));
+        var cancelled = new CancellationToken(true);
+        foreach (var limits in new PhotoLimits[] { new(), new() { MaxBytes = 10 } })
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Photo.ProcessAsync(stream, Small, limits, cancelled));
+            Assert.ThrowsAny<OperationCanceledException>(() => Photo.Process(Samples.File(PhotoFormat.Png), Small, limits, cancelled));
+        }
+        Assert.Empty(await Photo.ProcessManyAsync(stream, [], cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal(0, stream.Position);
+        // While it reads, also when the stream itself does not look at the token.
+        using var source = new CancellationTokenSource();
+        using var slow = new Trickle([.. Samples.File(PhotoFormat.Jpeg), .. new byte[100_000]]) { Before = given => { if (given > 20_000) source.Cancel(); } };
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Photo.ProcessAsync(slow, Small, cancellationToken: source.Token));
+        Assert.InRange(slow.Given, 20_000, 30_000);
+    }
+
+    [Fact]
+    public void A_mistake_in_the_program_is_thrown_at_once_and_not_by_the_task()
+    {
+        using var stream = new MemoryStream(Samples.File(PhotoFormat.Png));
+        Assert.Throws<ArgumentNullException>(() => { _ = Photo.ProcessAsync(null!, Small); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = Photo.ProcessAsync(stream, new() { Width = 0 }); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = Photo.ProcessManyAsync(stream, [Small, new() { Width = 0 }]); });
+        Assert.Throws<ArgumentOutOfRangeException>(() => { _ = Photo.ProcessManyAsync(stream, [Small], new() { MaxSide = 0 }); });
+        Assert.Equal(0, stream.Position);
+    }
+
+    /// <summary>People keep these numbers in databases, and programs compiled against an older version hold them.</summary>
+    [Fact]
+    public void Numbers_of_what_can_be_chosen_do_not_change()
+    {
+        Assert.Equal("Jpeg, Png, WebP, Gif, Bmp, Avif, Tiff, Pixels", All<PhotoFormat>());
+        Assert.Equal("WebP, Jpeg, Png, WebPLossless, Auto, Avif", All<PhotoOutput>());
+        Assert.Equal("Inside, Cover, Pad, Smart", All<PhotoFit>());
+        Assert.Equal("Rgba, Bgra, Bgrx, Rgb, Bgr, Gray", All<PhotoPixelFormat>());
+        Assert.Equal("Empty, TooManyBytes, UnknownFormat, NotSupported, FormatNotAllowed, TooLarge, Damaged, CropOutside, OutputTooLarge, NoSuchPage, TooManyPages", All<PhotoRejection>());
+
+        static string All<T>() where T : struct, Enum => string.Join(", ", Enumerable.Range(0, Enum.GetValues<T>().Length).Select(number => ((T)(object)number).ToString()));
     }
 
     [Fact]
@@ -253,11 +437,13 @@ public sealed class LimitTests
     {
         public long Given { get; private set; }
         public int Most { get; init; } = 1400;
+        public Action<long>? Before { get; init; }
         public override bool CanSeek => false;
         public override long Length => throw new NotSupportedException();
 
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            Before?.Invoke(Given);
             var read = Read(buffer.Span[..Math.Min(buffer.Length, Most)]);
             Given += read;
             return ValueTask.FromResult(read);

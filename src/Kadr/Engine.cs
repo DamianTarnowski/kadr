@@ -41,7 +41,7 @@ internal static class Engine
     /// The colours of an HDR photo with more than 8 bits are converted on the way, and there is none left in <paramref name="colour"/>.
     /// Four inks stay what they are when there is a colour profile for them.
     /// </summary>
-    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, int page, PhotoLimits limits, ref Colour? colour, out string? missing, CancellationToken ct)
+    internal static Pixels? Decode(ReadOnlySpan<byte> data, PhotoHeader header, int table, PhotoLimits limits, ref Colour? colour, out string? missing, CancellationToken ct)
     {
         missing = null;
         var bright = header.Format is PhotoFormat.Png or PhotoFormat.Avif ? colour as HighRange : null;
@@ -53,7 +53,7 @@ internal static class Engine
             PhotoFormat.Gif => Gif.Decode(data, header.Pixels, ct),
             PhotoFormat.Bmp => Bmp.Decode(data, header.Pixels, ct),
             PhotoFormat.Avif => Avif.Decode(data, limits.MaxPixels, out missing, ct, bright),
-            PhotoFormat.Tiff => Tiff.Decode(data, page, colour is { Ink: true }, header.Pixels, out missing, ct),
+            PhotoFormat.Tiff => Tiff.Decode(data, table, colour is { Ink: true }, header.Pixels, out missing, ct),
             _ => throw new UnreachableException($"There is no decoder for {header.Format}."),
         };
     }
@@ -62,16 +62,20 @@ internal static class Engine
         Photo.NotSupported(header.Format, missing) ?? new(PhotoRejection.Damaged, $"The {header.Format} file is damaged or cut short.");
 
     /// <summary>
-    /// One result for every request, all of them for the same page. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
+    /// One result for every request, all of them for the same page, which a TIFF has a <paramref name="table"/> for. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
     /// Those are written over.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int page, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null) =>
+        Process(data, header, table, requests, limits, ct, out _, left, ready);
+
+    /// <summary>Also tells whether the TIFF decoder ran, including a failed attempt.</summary>
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, out bool attemptedTiff, Leftover? left = null, Pixels? ready = null)
     {
+        attemptedTiff = false;
         if (Motion.Wanted(data, header, requests, out var reel)) return Motion.Process(data, header, reel, requests, limits, ct);
-        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, page, requests, limits, ct, ready);
+        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, table, requests, limits, ct, out attemptedTiff, ready);
         var results = new PhotoResult[requests.Length];
-        var orientation = new Exif(data, header.Format, page).Orientation;
+        var orientation = new Exif(data, header.Format, table).Orientation;
         var orders = new List<Order>(requests.Length);
         for (var i = 0; i < requests.Length; i++)
             if (Plan(i, requests[i], header, orientation, limits, out var order) is { } no) results[i] = no;
@@ -79,8 +83,14 @@ internal static class Engine
         if (orders.Count == 0) return results;
 
         // Twice the target keeps the detail that the final resize needs.
-        var scale = orders.Max(order => Math.Max(order.Across / order.Part.Width, order.Down / order.Part.Height)) * 2;
-        var colour = Colour.Of(data, header.Format, page);
+        var (scale, all) = (0d, orders[0].Part);
+        for (var i = 0; i < orders.Count; i++)
+        {
+            var part = orders[i].Part;
+            scale = Math.Max(scale, Math.Max(orders[i].Across / part.Width, orders[i].Down / part.Height) * 2);
+            if (i > 0) all = Area.Around(all, part);
+        }
+        var colour = Colour.Of(data, header.Format, table);
         // A decoder that shrinks mixes pixels before their colours can be converted. In a scale as different as a linear one that would show.
         if (colour is { LevelsFromSrgb: > 12 }) scale = 1;
         if (orientation == 1 && (colour is null || colour == Colour.Unknown) && orders.Exists(order => order.Request.KeepEncoded && order.Same(header)) && Bare.Of(data, header) is { } bare)
@@ -94,9 +104,10 @@ internal static class Engine
             }
             if (given) data = bare.File; // so that whoever gets this file gets one that has been read in full
         }
-        var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, orders.Select(order => order.Part).Aggregate(Area.Around)) : null;
+        var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, all) : null;
         string? missing = null;
-        var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, page, limits, ref colour, out missing, ct);
+        attemptedTiff = header.Format == PhotoFormat.Tiff && ready is null;
+        var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, table, limits, ref colour, out missing, ct);
         if (jpeg is null && picture is null)
         {
             if (left is not null) (left.Tried, left.Missing) = (true, missing);
@@ -146,11 +157,11 @@ internal static class Engine
                 while (sizes.Count <= halvings.Max()) sizes.Add(new(new Halved(sizes[^1].Add())));
                 var readers = halvings.Select(times => sizes[times].Add()).ToArray();
                 var several = orders.Select((order, i) => Smaller(readers[i], order, halvings[i])).ToArray();
-                if (Shared.Collect(data, several, readers) is not { } pictures || !jpeg.Sound(data)) return Damaged();
+                if (Shared.Collect(data, several, readers, orientation) is not { } pictures || !jpeg.Sound(data)) return Damaged();
                 if (jpeg.Spare(data)) Renounce();
                 for (var i = 0; i < pictures.Length; i++)
                 {
-                    Finish(pictures[i], orders[i]);
+                    results[orders[i].Index] = Save(pictures[i], orders[i], header, ct);
                     pictures[i] = null!;
                 }
                 return results;
@@ -161,7 +172,7 @@ internal static class Engine
                 var row = new byte[large.Width * 4];
                 for (var y = 0; y < large.Height; y++) if (!read.Next(data, row)) return Damaged();
                 if (!jpeg.Sound(data)) return Damaged();
-                results[only.Index] = jpeg.Spare(data) ? Process(data, header, page, [only.Request with { KeepEncoded = false }], limits, ct)[0] : Result(kept, read.Look, only, header);
+                results[only.Index] = jpeg.Spare(data) ? Process(data, header, table, [only.Request with { KeepEncoded = false }], limits, ct)[0] : Result(kept, read.Look, only, header);
                 return results;
             }
             var rows = Smaller(large, only);
@@ -171,7 +182,8 @@ internal static class Engine
                 rows = new Kept(upright);
             }
             var request = only.Request;
-            if (request is { Fit: not (PhotoFit.Pad or PhotoFit.Smart), MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
+            // A WebP file is made of a picture that is there whole. Nothing is gained by handing that over in rows when it had to be turned.
+            if ((orientation == 1 || request.Output == PhotoOutput.Jpeg) && request is { Fit: not (PhotoFit.Pad or PhotoFit.Smart), MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
             {
                 // These two are saved as the rows come.
                 if (request.Overlay is { } overlay) rows = new Covered(rows, overlay, ct);
@@ -223,7 +235,7 @@ internal static class Engine
         order = null;
         var (width, height) = orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
         var crop = request.Crop ?? new(0, 0, width, height);
-        if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
+        if (crop.X < 0 || crop.Y < 0 || (long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Measure(crop, request, width, height);
         var (savedWidth, savedHeight) = request.Fit switch
@@ -246,10 +258,10 @@ internal static class Engine
     internal static PhotoResult.Rejected? CheckOutput(PhotoRequest request, int savedWidth, int savedHeight, PhotoLimits limits)
     {
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
-        if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
-        var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
+        if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return new(PhotoRejection.OutputTooLarge, $"The frame: {no.Message}");
+        var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, PhotoOutput.Avif => AvifWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(savedWidth, savedHeight) > maxSide)
-            return new(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
+            return new(PhotoRejection.OutputTooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
         return null;
     }
 
@@ -296,7 +308,7 @@ internal static class Engine
     internal static PhotoResult Result(byte[]? file, int? quality, Look look, Order order, PhotoHeader header, PhotoSheet? page = null, int frames = 1)
     {
         var (request, width, height) = (order.Request, order.Width, order.Height);
-        if (file is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
+        if (file is null) return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
         if (file.Length > request.MaxOutputBytes)
             return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} as {request.Output} takes {file.Length} bytes{(quality is null ? "" : $" at quality {quality}")}, over the limit of {request.MaxOutputBytes}.");
         return new PhotoResult.Done(file, request.Output, quality, width, height, look, header, page, frames);
@@ -313,6 +325,7 @@ internal static class Engine
             PhotoOutput.Png => (Png.Encode(picture, ct: ct), null),
             PhotoOutput.WebPLossless => (WebP.EncodeLossless(picture, ct), null),
             PhotoOutput.Jpeg => Fitting(quality => JpegWriter.Encode(picture, quality, FullChroma(quality, request.Document is not null), ct), JpegWriter.Percent, request),
+            PhotoOutput.Avif => Fitting(quality => AvifWriter.Encode(picture, quality, ref alpha, ct), AvifWriter.Step, request),
             _ => Fitting(quality => WebP.EncodeLossy(picture, quality, ref alpha, ct), Vp8Writer.Step, request),
         };
     }
@@ -332,17 +345,22 @@ internal static class Engine
     {
         const double Near = 0.98; // one step of quality changes the size by 1 to 4%, so what is this close to the limit stays
         const int Foreseen = 5; // tries; then the rest is halved, for a picture that behaves unlike others
+        const int Most = 13; // tries in all
+        const int Little = 32, Small = 8_192; // bytes
         (byte[]? File, int Quality) best = (save(source, request.Quality), request.Quality);
         if (request.MaxOutputBytes is not { } most || best.File?.Length <= most) return best;
-        var (fits, over) = (Math.Max(1, request.MinQuality ?? request.Quality / 2) - 1, request.Quality);
+        var lowest = Math.Max(1, request.MinQuality ?? request.Quality / 2);
+        var (fits, over, tries) = (lowest - 1, request.Quality, 1);
+        var tried = new HashSet<int> { steps(over) };
         var (step, size, slope) = (Step(over), Math.Log(best.File?.Length ?? 0), -0.6);
-        for (var tries = 1; over - fits > 1; tries++)
+        for (; over - fits > 1; tries++)
         {
             var quality = over - 1;
             // A quality at which the format could not hold the picture says nothing about sizes. A lower one may do.
             if (tries > Foreseen || !double.IsFinite(size)) quality = (fits + over) / 2;
             else for (var wanted = step + (Math.Log(most * (1 + Near) / 2) - size) / slope; quality > fits + 1 && Step(quality) < wanted;) quality--;
             var file = save(source, quality);
+            tried.Add(steps(quality));
             var (lastStep, lastSize) = (step, size);
             (step, size) = (Step(quality), Math.Log(file?.Length ?? 0));
             if (step != lastStep && (size - lastSize) / (step - lastStep) is < -0.1 and > -3 and var measured) slope = measured;
@@ -354,6 +372,16 @@ internal static class Engine
             }
             best = (file, fits = quality);
             if (file.Length >= most * Near) break;
+        }
+        // Now and then a file is a few bytes smaller at a higher quality, most often at one of the next. Where hardly anything is in the picture it can be any,
+        // so the way up is made in ever longer steps. Of 190,000 limits that were tried it never helped with a file over 4 kB, and for those a try takes long.
+        if (best.File is not { } last || last.Length <= most || last.Length - most > Little || last.Length > Small) return best;
+        for (int up = 1, next = 2; lowest + up < request.Quality && tries < Most; (up, next) = (next, up + next))
+        {
+            var quality = lowest + up;
+            if (!tried.Add(steps(quality))) continue;
+            tries++;
+            if (save(source, quality) is { } file && file.Length <= most) return (file, quality);
         }
         return best;
 
@@ -399,7 +427,6 @@ internal static class Engine
     /// By how much a decoder has shrunk the photo. It works in eighths and rounds sides up, so 97 pixels become 13 at 1/8, and the sizes alone would put
     /// everything in a slightly wrong place.
     /// </summary>
-    [MethodImpl(Lanes.Hot)]
     internal static double? Shrunk(PhotoHeader header, Frame picture)
     {
         foreach (var eighths in header.Format == PhotoFormat.Jpeg ? (ReadOnlySpan<int>)[8, 4, 2, 1] : [8])
@@ -477,7 +504,6 @@ internal readonly record struct Frame(int Left, int Top, int Width, int Height);
 internal static class Turn
 {
     /// <summary>Where a part of the upright photo lies in the stored one.</summary>
-    [MethodImpl(Lanes.Hot)]
     public static Area Back(Area part, int orientation, double storedWidth, double storedHeight)
     {
         var (x, y, w, h) = part;
@@ -492,23 +518,51 @@ internal static class Turn
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Upright(Rows stored, ReadOnlySpan<byte> file, int orientation)
     {
-        var (across, down) = (stored.Width, stored.Height);
-        var width = orientation >= 5 ? down : across;
-        var rgba = GC.AllocateUninitializedArray<byte>(across * down * 4);
-        var result = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
-        // From one stored pixel to the next, and from one row to the next.
-        var (step, next) = orientation switch { 2 => (-1, width), 3 => (-1, -width), 4 => (1, -width), 5 => (width, 1), 6 => (width, -1), 7 => (-width, -1), 8 => (-width, 1), _ => (1, width) };
-        var first = (step < 0 ? (across - 1) * -step : 0) + (next < 0 ? (down - 1) * -next : 0);
-        const int Together = 16; // rows, so that every piece of memory written to is visited once and not for each pixel in it
-        var some = new byte[across * Together * 4];
-        var pixels = MemoryMarshal.Cast<byte, uint>(some.AsSpan());
-        for (var y = 0; y < down; y += Together)
+        var upright = new Turned(stored.Width, stored.Height, orientation);
+        for (var y = 0; y < stored.Height; y++)
         {
-            var rows = Math.Min(Together, down - y);
-            for (var i = 0; i < rows; i++) if (!stored.Next(file, some.AsSpan(i * across * 4, across * 4))) return null;
-            for (var x = 0; x < across; x++)
-                for (var i = 0; i < rows; i++) result[first + x * step + (y + i) * next] = pixels[i * across + x];
+            if (!stored.Next(file, upright.Row)) return null;
+            upright.Taken();
         }
-        return new(width, orientation >= 5 ? across : down, rgba);
+        return upright.Picture;
+    }
+}
+
+/// <summary>An upright photo that is filled with the rows of the stored one, from the top, so that the stored one is never there whole.</summary>
+internal sealed class Turned
+{
+    private const int Together = 16; // rows, so that every piece of memory written to is visited once and not for each pixel in it
+    private readonly int _across, _down, _step, _next, _first;
+    private readonly byte[]? _some; // null when rows stay as they are
+    private int _y;
+
+    public Turned(int across, int down, int orientation)
+    {
+        (_across, _down) = (across, down);
+        var width = orientation >= 5 ? down : across;
+        Picture = new(width, orientation >= 5 ? across : down, GC.AllocateUninitializedArray<byte>(across * down * 4));
+        // From one stored pixel to the next, and from one row to the next.
+        (_step, _next) = orientation switch { 2 => (-1, width), 3 => (-1, -width), 4 => (1, -width), 5 => (width, 1), 6 => (width, -1), 7 => (-width, -1), 8 => (-width, 1), _ => (1, width) };
+        _first = (_step < 0 ? (across - 1) * -_step : 0) + (_next < 0 ? (down - 1) * -_next : 0);
+        _some = (_step, _next) == (1, width) ? null : new byte[across * Math.Min(Together, down) * 4]; // never more than the picture
+    }
+
+    public Pixels Picture { get; }
+
+    /// <summary>The place for the next stored row.</summary>
+    public Span<byte> Row => (_some is null ? Picture.Rgba.AsSpan(_y * _across * 4) : _some.AsSpan(_y % Together * _across * 4))[..(_across * 4)];
+
+    /// <summary>That row is there.</summary>
+    [MethodImpl(Lanes.Hot)]
+    public void Taken()
+    {
+        _y++;
+        if (_some is null || _y % Together > 0 && _y < _down) return;
+        var result = MemoryMarshal.Cast<byte, uint>(Picture.Rgba.AsSpan());
+        var pixels = MemoryMarshal.Cast<byte, uint>(_some.AsSpan());
+        var (from, across) = ((_y - 1) / Together * Together, _across);
+        var rows = _y - from;
+        for (var x = 0; x < across; x++)
+            for (var (i, to) = (0, _first + x * _step + from * _next); i < rows; i++, to += _next) result[to] = pixels[i * across + x];
     }
 }

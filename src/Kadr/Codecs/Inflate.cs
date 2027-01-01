@@ -244,7 +244,10 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
         return lengths[256] != 0 && Build(lengths[..codes], CodeEntries, _ownCodes, Root, _sorted, _places, _firsts) && Build(lengths.Slice(codes, distances), DistanceEntries, _ownDistances, DistanceRoot, stackalloc ushort[32], stackalloc ushort[32], stackalloc int[17]);
     }
 
-    /// <summary>False for a code that has gaps or overlaps. One symbol alone may take one bit, and none at all is right as long as no code is used.</summary>
+    /// <summary>
+    /// False for a code that has gaps or overlaps. One symbol alone may take one bit, but not where the code has to be <paramref name="whole"/>. None at all is right
+    /// as long as no code is used; among the lengths of codes each bit then stands for a length of zero, as in zlib, and what is missing is found out behind them.
+    /// </summary>
     [MethodImpl(Lanes.Hot)]
     private static bool Build(ReadOnlySpan<byte> lengths, ReadOnlySpan<uint> entries, Span<uint> table, int root, Span<ushort> sorted, Span<ushort> places, Span<int> firsts, bool whole = false)
     {
@@ -264,7 +267,7 @@ internal ref struct Inflate(ReadOnlySpan<byte> file, List<(int At, int Length)> 
         if (open > 0)
         {
             firsts.Clear();
-            if (longest > 1 || whole) return false;
+            if (longest > 1 || whole && longest > 0) return false;
             var only = lengths.IndexOf((byte)1);
             (table[0], table[1]) = (only >= 0 ? entries[only] | 1 : Stop | Second | 1, Stop | Second | 1);
             for (var size = 2; size < 1 << root; size *= 2) table[..size].CopyTo(table[size..]);

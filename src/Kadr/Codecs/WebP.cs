@@ -17,7 +17,7 @@ internal static class WebP
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Decode(ReadOnlySpan<byte> file, long maxPixels = long.MaxValue, CancellationToken ct = default)
     {
-        if (!PhotoHeader.TryRead(file, out var header) || header.Format != PhotoFormat.WebP || header.Pixels > maxPixels || header.Pixels > Array.MaxLength / 4) return null;
+        if (!PhotoHeader.Stored(file, out var header) || header.Format != PhotoFormat.WebP || header.Pixels > maxPixels || header.Pixels > Array.MaxLength / 4) return null;
         ReadOnlySpan<byte> alpha = default;
         for (var rest = Content(file); Next(ref rest, out var type, out var body);)
         {
@@ -70,11 +70,9 @@ internal static class WebP
     public static byte[]? EncodeLossy(Rows picture, ReadOnlySpan<byte> source, int quality, CancellationToken ct) =>
         Vp8Writer.Encode(picture, source, quality, ct) is { } body ? File(("VP8 ", body)) : null;
 
-    [MethodImpl(Lanes.Hot)]
-    private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks) => Chunks([.. "RIFF\0\0\0\0WEBP"u8], chunks);
+    private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks) => Chunks("RIFF\0\0\0\0WEBP"u8, chunks);
 
     /// <summary>The chunks behind this start. When that is one of a file, its length is filled in.</summary>
-    [MethodImpl(Lanes.Hot)]
     private static byte[] Chunks(ReadOnlySpan<byte> start, params ReadOnlySpan<(string Type, byte[] Body)> chunks)
     {
         var length = start.Length;
@@ -103,7 +101,7 @@ internal static class WebP
             if (type.SequenceEqual("ALPH"u8)) alpha = body;
             else if (type.SequenceEqual("VP8L"u8)) return new(File(("VP8L", body.ToArray())), PhotoOutput.WebPLossless);
             else if (type.SequenceEqual("VP8 "u8))
-                return new(alpha.IsEmpty || !PhotoHeader.TryRead(file, out var size) ? File(("VP8 ", body.ToArray())) : File(("VP8X", Extended(size.Width, size.Height)), ("ALPH", alpha.ToArray()), ("VP8 ", body.ToArray())), PhotoOutput.WebP);
+                return new(alpha.IsEmpty || !PhotoHeader.Stored(file, out var size) ? File(("VP8 ", body.ToArray())) : File(("VP8X", Extended(size.Width, size.Height)), ("ALPH", alpha.ToArray()), ("VP8 ", body.ToArray())), PhotoOutput.WebP);
         }
         return null;
     }

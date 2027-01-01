@@ -203,7 +203,7 @@ internal static class Av1Tables
     public static ReadOnlySpan<short> PaletteColours => [1484, 1494, 1514, 1534, 1574, 1614, 1654, 1694, 1704, 1724, 1744, 1784, 1824, 1864];
 
     /// <summary>How many sets there are of each kind and how many values each can have.</summary>
-    private static ReadOnlySpan<short> Sets =>
+    public static ReadOnlySpan<short> Sets =>
     [
         1, 2, 25, 13, 13, 13, 13, 14, 8, 7, 4, 4, 4, 10, 4, 10, 4, 10, 4, 8, 3, 2, 3, 3, 3, 3, 3, 3, 21, 2, 1, 5, 22, 2, 3, 8, 3, 2, 1, 4, 2, 11, 1, 2, 1, 2,
         10, 2, 10, 2, 1, 2, 1, 2, 7, 7, 7, 7, 5, 2, 5, 3, 5, 4, 5, 5, 5, 6, 5, 7, 5, 8, 5, 2, 5, 3, 5, 4, 5, 5, 5, 6, 5, 7, 5, 8, 21, 2, 2, 2, 1, 4, 1, 4, 1, 4,

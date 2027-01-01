@@ -56,7 +56,7 @@ public sealed class CorpusTests
         PhotoFormat.Gif => Gif.Decode(file),
         PhotoFormat.WebP => WebP.Decode(file),
         PhotoFormat.Avif => Avif.Decode(file, 64_000_000, out _),
-        PhotoFormat.Tiff => Tiff.Decode(file, 0, false, 64_000_000, out _),
+        PhotoFormat.Tiff => Tiff.Decode(file, TiffPages.Of(file).First, false, 64_000_000, out _),
         _ => null,
     };
 
