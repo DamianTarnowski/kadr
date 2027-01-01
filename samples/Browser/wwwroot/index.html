@@ -79,18 +79,30 @@
   const at = id => document.getElementById(id);
   const worker = new Worker('worker.js', { type: 'module' });
   const waiting = new Map();
-  let count = 0, turn = 0, open = false, ready;
+  let count = 0, turn = 0, open = false, ready, failure;
   const started = new Promise(done => ready = done);
 
   worker.onmessage = ({ data }) => {
-    if (data.ready) { if (!open) at('said').textContent = 'Ready.'; return ready(); }
-    const [done, failed] = waiting.get(data.id);
+    if (failure) return;
+    if (data.ready) { if (turn === 0) at('said').textContent = 'Ready.'; return ready(); }
+    const pending = waiting.get(data.id);
+    if (!pending) return;
+    const [done, failed] = pending;
     waiting.delete(data.id);
     data.error ? failed(new Error(data.error)) : done(data);
   };
-  worker.onerror = event => say('This browser cannot run it: ' + (event.message ?? 'the worker did not start') + '.', true);
-  const ask = async (message, moved = []) => {
+  worker.onerror = event => {
+    failure = new Error('This browser cannot run it: ' + (event.message || 'the worker did not start') + '.');
+    ready();
+    for (const [, failed] of waiting.values()) failed(failure);
+    waiting.clear();
+    at('both').hidden = true;
+    say(failure.message, true);
+  };
+  const ask = async (mine, message, moved = []) => {
     await started;
+    if (mine !== turn) return {};
+    if (failure) throw failure;
     return new Promise((done, failed) => { waiting.set(++count, [done, failed]); worker.postMessage({ id: count, ...message }, moved); });
   };
 
@@ -103,12 +115,19 @@
   }));
   const show = (image, blob) => { if (image.src) URL.revokeObjectURL(image.src); image.src = URL.createObjectURL(blob); };
 
-  async function take(file) {
-    if (!file) return;
+  async function take(source) {
+    if (!source) return;
     const mine = ++turn;
+    // Options changed during loading apply to this file once it is ready.
+    open = false;
+    at('both').hidden = true;
     say('Reading…');
+    const file = typeof source === 'function' ? await source() : source;
+    if (mine !== turn) return;
     const bytes = await file.arrayBuffer();
-    const { answer } = await ask({ file: bytes }, [bytes]);
+    // Open changes the worker's current file. Ignoring just the reply is too late.
+    if (mine !== turn) return;
+    const { answer } = await ask(mine, { file: bytes }, [bytes]);
     if (mine !== turn) return;
     open = true;
     show(at('before'), file);
@@ -120,14 +139,15 @@
     ]);
     at('known').dataset.place = answer.latitude != null ? 'yes' : '';
     at('known').dataset.size = file.size;
-    await make();
+    await makeSafely();
   }
 
   async function make() {
     if (!open) return;
     const mine = ++turn;
+    at('save').removeAttribute('href');
     say('Working…');
-    const { answer, bytes } = await ask({ request: { output: at('output').value, side: +at('side').value, quality: +at('quality').value, document: at('document').checked, smart: at('smart').checked } });
+    const { answer, bytes } = await ask(mine, { request: { output: at('output').value, side: +at('side').value, quality: +at('quality').value, document: at('document').checked, smart: !at('document').checked && at('smart').checked } });
     if (mine !== turn) return;
     if (answer.refused) { at('both').hidden = true; return say(answer.refused, true); }
     const blob = new Blob([bytes], { type: answer.type });
@@ -145,7 +165,15 @@
     say('');
   }
 
-  const safely = work => (...args) => work(...args).catch(error => say(error.message, true));
+  const safely = work => (...args) => {
+    const job = work(...args);
+    const mine = turn;
+    return job.catch(error => {
+      if (mine !== turn) return;
+      at('both').hidden = true;
+      say(error.message, true);
+    });
+  };
   const [takeSafely, makeSafely] = [safely(take), safely(make)];
   const options = () => {
     at('shown').textContent = at('quality').value;
@@ -155,12 +183,16 @@
   at('quality').oninput = options;
   at('ask').onchange = () => { options(); makeSafely(); };
   at('file').onchange = () => { takeSafely(at('file').files[0]); at('file').value = ''; };
-  at('sample').onclick = safely(async () => {
+  at('sample').onclick = () => {
     Object.assign(at('document'), { checked: true });
     at('side').value = '1600';
     options();
-    await take(await (await fetch('invoice.jpg')).blob());
-  });
+    takeSafely(async () => {
+      const response = await fetch('invoice.jpg');
+      if (!response.ok) throw new Error('Could not load the sample invoice.');
+      return response.blob();
+    });
+  };
   addEventListener('paste', event => takeSafely(event.clipboardData.files[0]));
   at('drop').ondragover = event => { event.preventDefault(); at('drop').classList.add('over'); };
   at('drop').ondragleave = () => at('drop').classList.remove('over');
