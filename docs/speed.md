@@ -70,17 +70,19 @@ How much memory a photo takes, as the highest of the whole process, for 8000×80
 | Progressive CMYK JPEG to 480 px | 584 MB | 104 MB |
 | JPEG to a JPEG in full size | 457 MB | 124 MB |
 | JPEG to a WebP in full size | 1222 MB | 419 MB |
-| The same, turned by EXIF | 1478 MB | 676 MB |
+| The same, turned by EXIF | 1478 MB | 562 MB |
 | JPEG to a lossless WebP in full size | 3586 MB | 905 MB |
 | The same, smooth or grey | not measured | 887 and 827 MB |
 | PNG with soft transparency to a WebP in full size | not measured | 1598 MB |
 | Progressive CMYK JPEG to a lossless WebP in full size | not measured | 1387 MB |
 
-About 50 MB of each is .NET itself and the file. A JPEG is read, shrunk and saved row by row: two rows of its blocks and the rows under the filter are in memory, never the whole picture. A lossy WebP needs the picture twice, so it keeps it as luma and chroma, 1.5 bytes a pixel, and besides that every decision until the chances for them are known. What still needs the whole picture: PNG, WebP, GIF and BMP as a source, a photo turned by EXIF once it has been shrunk, the two lossless outputs, and a JPEG in several scans, where a progressive one keeps two bytes for each sample of the size decoded.
+About 50 MB of each is .NET itself and the file. A JPEG is read, shrunk and saved row by row: two rows of its blocks and the rows under the filter are in memory, never the whole picture. A lossy WebP needs the picture twice, so it keeps it as luma and chroma, 1.5 bytes a pixel, and besides that every decision until the chances for them are known. What still needs the whole picture: PNG, WebP, GIF and BMP as a source, a photo turned by EXIF once it has been shrunk (but only the turned one: rows go to their new places as they come), the two lossless outputs, and a JPEG in several scans, where a progressive one keeps two bytes for each sample of the size decoded.
 
 Writing the result to a stream was measured and left out. A photo may be handed out only when it is known to be sound, and that is known at its end, so nothing could be sent sooner. What it would save is the last copy of the file: 14 to 19% of the memory for a JPEG of 64 megapixels saved in its full size, and 3 MB for a photo from a phone.
 
-Taking arrays from a pool was considered for reading and left out. A 12-megapixel JPEG to 480 px takes 2 MB of new arrays in all, to 1920 px 15 to 17 MB, and new arrays of 15 MB cost half a millisecond on the M2, where the whole photo takes 100 to 260. A pool hands out memory with somebody else's photo in it, which is not worth that. Saving a PNG is the exception: it needs 1 MB of working space even for a thumbnail, so that is borrowed, and wiped before it goes back.
+Taking arrays from a pool was considered for reading and left out. A 12-megapixel JPEG to 480 px takes 2 MB of new arrays in all, to 1920 px 6 to 24 MB, the most when it has to be turned, and new arrays of 15 MB cost half a millisecond on the M2, where the whole photo takes 100 to 260. A pool hands out memory with somebody else's photo in it, which is not worth that. Saving a PNG is the exception: it needs 1 MB of working space even for a thumbnail, so that is borrowed, and wiped before it goes back.
+
+What .NET itself holds on to can be [halved by a setting](guide.md#on-a-server).
 
 Broken files: on 31 December 2026 the workflow `damage.yml` ran for 15 minutes on two machines of GitHub, x64 and ARM. 1,047 million small damaged files went through the decoders (BMP 548, JPEG 360, GIF 69, TIFF 50, WebP 13, AVIF 6) and 9.6 million of all formats the whole way from the file to the result, on .NET 10 and 11, with and without vector instructions. None gave an exception. It runs again every week with other damage. Earlier 390,000 damaged colour profiles with tables gave none either.
 
