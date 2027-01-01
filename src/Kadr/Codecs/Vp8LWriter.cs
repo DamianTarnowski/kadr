@@ -39,6 +39,10 @@ internal static class Vp8LWriter
     // Which of the 120 near places lies (rows up) * 16 + 8 - (columns to the left).
     private static readonly byte[] NearCodes = BuildNearCodes();
 
+    // A copy that holds so many new pixels is no letter but a photo that comes again. Where so much of what is new does, a picture goes one way.
+    private const int Long = 64;
+    private const float Again = 1 / 8f;
+
     /// <summary>A whole lossless picture: the body of a <c>VP8L</c> chunk. Null when a side is longer than the format can hold.</summary>
     [MethodImpl(Lanes.Hot)]
     public static byte[]? Encode(Pixels picture, CancellationToken ct = default)
@@ -69,8 +73,12 @@ internal static class Vp8LWriter
     public static byte[] Encode(uint[] pixels, int width, int height, bool colour, CancellationToken ct, int room = 0, bool byBlocks = true)
     {
         var palette = Colours256.Of(pixels, ct);
-        var (plain, predicted, each) = Worth(pixels, width, colour, palette?.InOrder.Length ?? int.MaxValue, byBlocks);
-        var costs = each > 0 ? Unpredicted(pixels, width, height, each, ct) : null;
+        var (plain, predicted, each, surely) = Worth(pixels, width, colour, palette?.InOrder.Length ?? int.MaxValue, byBlocks);
+        var (costs, again) = each > 0 ? Unpredicted(pixels, width, height, each, ct) : (null, 0);
+        // What is predicted cannot be copied from. Where a photo comes again, all of it had better go one way, so that the second one is a copy of the first.
+        // Where a little comes again, the sizes tell.
+        if (again >= Again) costs = null;
+        if (surely && again <= 1 / 32f) (plain, predicted) = (false, false);
         (Bits File, Plan Plan)? best = null;
         if (plain) Take(palette is null ? Plain(Own(predicted || costs is not null), width, colour, ct) : Numbered(pixels, width, height, palette, ct), 1);
         if (predicted || !plain && costs is null) Take(Predicted(Own(costs is not null), width, height, colour, ct), 1);
@@ -139,20 +147,21 @@ internal static class Vp8LWriter
     /// <summary>
     /// Which ways are worth trying: the pixels as they are, or what is left of them after prediction. One look at a part of the rows tells it: only pixels
     /// unlike the one to the left and the one above count, as the others cost next to nothing either way. Where the parts of a picture differ so much that each
-    /// had better go its own way, that is worth trying too, and the third number tells what a new pixel costs as it is, in bits. Otherwise it is zero.
+    /// had better go its own way, that is worth trying too, and the third number tells what a new pixel costs as it is, in bits. Otherwise it is zero. The last
+    /// answer tells whether the gain is so plain that the other ways need no trying.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private static (bool Plain, bool Predicted, float Each) Worth(ReadOnlySpan<uint> pixels, int width, bool colour, int colours, bool byBlocks)
+    private static (bool Plain, bool Predicted, float Each, bool Surely) Worth(ReadOnlySpan<uint> pixels, int width, bool colour, int colours, bool byBlocks)
     {
         const int Rows = 8, SlotBits = 10, SeenBits = 14, PartBits = 5;
         var small = pixels.Length < Small;
-        if (colours <= 16 && !small) return (true, false, 0);
+        if (colours <= 16 && !small) return (true, false, 0, false);
         var apart = Math.Max(Rows, (int)Math.Min((long)pixels.Length * Rows >> 17, 128)); // the first eight of so many rows are looked at
         var (recent, seen) = (new uint[1 << SlotBits], new int[1 << SeenBits]); // where a pixel with such neighbours was last, plus one
         var (named, whole, less, rests) = (new int[1 << SlotBits], new int[1024], new int[1024], new int[1024]);
         var (looked, fresh, written, news) = (0, 0, 0, 0);
         var copies = new int[CopyBits]; // how many copies hold so many of these pixels, the last one stands for more as well
-        var (back, held) = (0, 0); // of the copy at hand
+        var (back, held, far) = (0, 0, 0); // of the copy at hand, and how much long ones hold
         // Of every part, 32 pixels of eight rows: its new pixels, what the others cost as they are, and what is left of all after prediction.
         var parts = new (int News, float Kept, float Foretold)[((width >> PartBits) + 1) * (pixels.Length / width / apart + 1)];
         for (var row = width; row < pixels.Length; row += row / width % apart == Rows - 1 ? width * (apart - Rows + 1) : width)
@@ -193,6 +202,7 @@ internal static class Vp8LWriter
                         if (!goesOn)
                         {
                             if (held > 0) copies[Math.Min(held, copies.Length) - 1]++;
+                            if (held >= Long) far += held;
                             (back, held) = (at + 1 - place, 0);
                             part.Kept += CopyBits;
                         }
@@ -220,6 +230,7 @@ internal static class Vp8LWriter
             }
         }
         if (held > 0) copies[Math.Min(held, copies.Length) - 1]++;
+        if (held >= Long) far += held;
         var plain = Counts.Price(named, []) + Math.Min(Size(whole), Size(less));
         // A short copy costs more than its pixels.
         var usual = plain / Math.Max(written, 1);
@@ -235,15 +246,15 @@ internal static class Vp8LWriter
             if (asIs == 0) empty++;
         }
         // Up to 256 colours are better numbered. Repeats escape a look at a few rows, so where letters and photos meet there may seem to be less to gain than there is.
-        var apiece = byBlocks && colours > 256 && mixed < kept * 0.88f && mixed < foretold * 0.995f;
+        var apiece = byBlocks && colours > 256 && far < fresh * Again && mixed < kept * 0.88f && mixed < foretold * 0.995f;
         // A page is empty for the most part, or gains much. A soft photo has even parts too, but fewer, and may come out larger, so there the other ways are
         // tried as well. So they are in a small picture, where that takes little time.
-        if (apiece && pixels.Length > 2 * Small && (mixed < foretold * 0.9f || mixed < foretold * 0.98f && empty * 3 > parts.Length)) return (false, false, each);
+        var surely = apiece && pixels.Length > 2 * Small && (mixed < foretold * 0.9f || mixed < foretold * 0.98f && empty * 3 > parts.Length);
         // Where most pixels are like their neighbours, what the others take tells less. Where nearly all are, it tells little, but then trying both ways is quick.
         (bool Plain, bool Predicted) both = fresh * 4L > looked
             ? (predicted > plain * (small ? 0.8 : 0.97), small || predicted < plain * 1.3)
             : (small || predicted > plain * (fresh * 20L > looked ? 0.8 : 0.4), small || predicted < plain);
-        return (both.Plain, both.Predicted, apiece ? each : 0);
+        return (both.Plain, both.Predicted, apiece ? each : 0, surely);
 
         static uint NoGreen(uint pixel) => Subtract(pixel, (pixel >> 8 & 0xFF) * 0x10001);
 
@@ -269,16 +280,19 @@ internal static class Vp8LWriter
 
     /// <summary>
     /// About how many bits every block of pixels takes when they stay as they are, where a new one takes <paramref name="each"/>. Next to nothing where the
-    /// picture repeats, as letters do.
+    /// picture repeats, as letters do. And how much of what is new in its place is a photo that was there before: a part of a long copy, or of a copy where
+    /// most is new, while letters are short and have even paper around them.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
-    private static float[] Unpredicted(ReadOnlySpan<uint> pixels, int width, int height, float each, CancellationToken ct)
+    private static (float[] Costs, float Again) Unpredicted(ReadOnlySpan<uint> pixels, int width, int height, float each, CancellationToken ct)
     {
-        const int SeenBits = 16, SlotBits = 10;
+        const int SeenBits = 16, SlotBits = 10, Many = 3 << 2 * Block - 3; // of the pixels of a block
         var across = width + (1 << Block) - 1 >> Block;
         var costs = new float[across * (height + (1 << Block) - 1 >> Block)];
         var (recent, seen) = (new uint[1 << SlotBits], new int[1 << SeenBits]); // where a pixel with such neighbours was last, plus one
-        var back = 0;
+        var busy = new (int Fresh, int Copied)[costs.Length];
+        var (back, held) = (0, 0); // of the copy at hand
+        var (fresh, far, dense) = (0L, 0L, 0L);
         for (var y = 1; y < height; y++)
         {
             if ((y & 63) == 0) ct.ThrowIfCancellationRequested();
@@ -286,6 +300,7 @@ internal static class Vp8LWriter
             var over = pixels.Slice((y - 1) * width, width);
             if (line.SequenceEqual(over)) continue; // the run from above goes on
             var blocks = costs.AsSpan((y >> Block) * across, across);
+            var counts = busy.AsSpan((y >> Block) * across, across);
             var run = 3; // 1 for pixels like the one to the left, 2 for those like the one above, and a row goes on like the one before
             for (var x = 1; x < line.Length; x++)
             {
@@ -299,6 +314,7 @@ internal static class Vp8LWriter
                     continue;
                 }
                 run = 0;
+                counts[x >> Block].Fresh++;
                 var slot = Symbols.Slot(pixel, SlotBits);
                 if (x + 2 < line.Length)
                 {
@@ -310,9 +326,12 @@ internal static class Vp8LWriter
                     {
                         if (!goesOn)
                         {
-                            back = at + 1 - place;
+                            if (held >= Long) far += held;
+                            (back, held) = (at + 1 - place, 0);
                             blocks[x >> Block] += CopyBits;
                         }
+                        held++;
+                        counts[x >> Block].Copied++;
                         place = at + 1;
                         recent[slot] = pixel;
                         continue;
@@ -323,7 +342,13 @@ internal static class Vp8LWriter
                 recent[slot] = pixel;
             }
         }
-        return costs;
+        if (held >= Long) far += held;
+        foreach (var block in busy)
+        {
+            fresh += block.Fresh;
+            if (block.Fresh >= Many) dense += block.Copied;
+        }
+        return (costs, Math.Max(far, dense) / (float)Math.Max(fresh, 1));
     }
 
     /// <summary>The pixels as they are, or with less of red and blue when that is better.</summary>

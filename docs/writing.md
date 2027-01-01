@@ -72,7 +72,9 @@ Eleven drawn pages of 1 to 2 megapixels with one to six Kodak photos each: an ar
 | Skia, effort 100 | 5,069 / 1,498 ms | 331 / 174 ms |
 | libwebp, method 4, quality 75 | 4,276 | 256 |
 
-A look at some of the rows tells whether the parts of a picture differ enough for this. Photos alone, screens alone and pictures of up to 256 colours are written as before.
+A look at some of the rows tells whether the parts of a picture differ enough for this. Where that is not certain, and in small pictures, the two ways for the whole picture are tried too, and the smallest file is taken. Pictures of up to 256 colours are written as before, and so are nearly all photos alone and screens alone: of 689 test pictures, hardly any with a photo on a page, two changed, and both became smaller.
+
+A page with the same photo twice gains nothing from this. The second photo can only be a copy of the first when the first is not predicted, so where a good part of a picture comes again, all of it goes one way, as before.
 
 What could still be better: ImageSharp is faster on pictures that are nothing but short runs of colour, and its files are up to 9% smaller for photos with soft transparency. The slowest setting of libwebp saves another 1 to 2%.
 

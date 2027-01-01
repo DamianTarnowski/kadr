@@ -163,6 +163,20 @@ public sealed class WebPWriterTests
                 var soft = WebP.Decode(WebP.EncodeLossy(new(width, height, Fill(width, height, i => photo[i])), quality)!)!.Rgba;
                 Compare($"photo {seed}, quality {quality}", width, height, [.. Enumerable.Range(0, width * height).Select(i => 0xFF000000 | (uint)soft[i * 4] << 16 | (uint)soft[i * 4 + 1] << 8 | soft[i * 4 + 2])]);
             }
+        // The same photo again is a copy of the first, which has to stay as it is for that: a sheet of them, two with letters below, and a small one on every line.
+        foreach (var (photoWidth, photoHeight, across, down, gap) in new[] { (300, 200, 2, 1, 40), (150, 190, 3, 2, 13), (250, 250, 2, 1, 0), (40, 40, 1, 9, 21), (400, 150, 1, 2, 9) })
+        {
+            var photo = Photo(photoWidth, photoHeight, new Random(photoWidth));
+            var (width, height) = (Math.Max(across * (photoWidth + gap) + gap, 420), down * (photoHeight + gap) + gap + 60);
+            var page = Page(width, height, 0xFFFFFFFF, new Random(photoHeight));
+            for (var y = 0; y < height - 60; y++)
+                for (var x = 0; x < across * (photoWidth + gap) + gap; x++)
+                {
+                    var (left, top) = (x % (photoWidth + gap) - gap, y % (photoHeight + gap) - gap);
+                    page[y * width + x] = left >= 0 && top >= 0 ? photo[top * photoWidth + left] : 0xFFFFFFFF;
+                }
+            Compare($"{across}×{down} the same {photoWidth}×{photoHeight}", width, height, page);
+        }
         Assert.True(larger.Count == 0, string.Join("; ", larger));
 
         static uint Ink(double rest, double light) => (uint)Math.Round(255 * Math.Pow(Math.Max(rest, 0), 0.8) * light);
