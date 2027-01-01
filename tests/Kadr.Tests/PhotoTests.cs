@@ -657,7 +657,7 @@ public sealed class PhotoTests
         var limits = new PhotoLimits { MaxPixels = frameWidth * frameHeight, MaxSide = 200 };
         if (width * height <= limits.MaxPixels) Done(Photo.Process(file, request, limits));
         foreach (var wide in new[] { request with { Width = frameWidth + 1 }, request with { Width = 201, Height = 1 }, request with { Width = int.MaxValue, Height = int.MaxValue } })
-            Assert.Equal(PhotoRejection.OutputTooLarge, Rejected(Photo.Process(file, wide, limits)));
+            Assert.Equal(width * height <= limits.MaxPixels ? PhotoRejection.OutputTooLarge : PhotoRejection.TooLarge, Rejected(Photo.Process(file, wide, limits)));
         // In its own shape the photo fills the frame, and then this is an ordinary resize.
         var own = Same with { Width = width / 2, Height = height / 2 };
         Assert.Equal(Done(Photo.Process(file, own)).Bytes, Done(Photo.Process(file, own with { Fit = PhotoFit.Pad })).Bytes);
