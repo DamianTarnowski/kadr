@@ -1,13 +1,13 @@
 # Kadr
 
-[![NuGet](https://img.shields.io/nuget/vpre/Kadr)](https://www.nuget.org/packages/Kadr) [![CI](https://github.com/DamianTarnowski/kadr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DamianTarnowski/kadr/actions/workflows/ci.yml) [![Downloads](https://img.shields.io/nuget/dt/Kadr)](https://www.nuget.org/packages/Kadr) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/DamianTarnowski/kadr/blob/main/LICENSE)
+[![NuGet](https://img.shields.io/nuget/v/Kadr)](https://www.nuget.org/packages/Kadr) [![CI](https://github.com/DamianTarnowski/kadr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DamianTarnowski/kadr/actions/workflows/ci.yml) [![Downloads](https://img.shields.io/nuget/dt/Kadr)](https://www.nuget.org/packages/Kadr) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/DamianTarnowski/kadr/blob/main/LICENSE)
 
 **Pure C# image processing for photos uploaded by users.** .NET 10 and 11. No dependencies, no native libraries, no `unsafe` code. Works with NativeAOT.
 
 *Kadr* is Polish for "frame". It makes the thumbnails of HomelabBlob, the author's own photo and file store, and is built into [SportRental](https://github.com/DamianTarnowski/SportRental), a platform for rentals whose code is public.
 
 ```
-dotnet add package Kadr --prerelease
+dotnet add package Kadr
 ```
 
 ```csharp
@@ -106,6 +106,8 @@ It runs wherever .NET does, and works with trimming and NativeAOT: a whole nativ
 
 ## Status
 
-A preview: the API may still change. Every change is tested on Linux, Windows and macOS, on x64 and ARM. Packages are built and sent by [a workflow in this repository](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/release.yml), and `gh attestation verify` shows for a package of [a release](https://github.com/DamianTarnowski/kadr/releases) from which commit it was built. Changes are in [CHANGELOG.md](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md); how to report a file that breaks it, in [SECURITY.md](https://github.com/DamianTarnowski/kadr/blob/main/SECURITY.md).
+Kadr follows semantic versioning: what compiles and works with 1.0 does so with every 1.x. [docs/versions.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/versions.md) says what that covers, for example file sizes and stored fingerprints. It is young all the same: the first package came out in December 2026.
+
+Every change is tested on Linux, Windows and macOS, on x64 and ARM. Packages are built and sent by [a workflow in this repository](https://github.com/DamianTarnowski/kadr/blob/main/.github/workflows/release.yml), and `gh attestation verify` shows for a package of [a release](https://github.com/DamianTarnowski/kadr/releases) from which commit it was built. Changes are in [CHANGELOG.md](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md); how to report a file that breaks it, in [SECURITY.md](https://github.com/DamianTarnowski/kadr/blob/main/SECURITY.md).
 
 Something wrong or missing? [Open an issue](https://github.com/DamianTarnowski/kadr/issues), or read [CONTRIBUTING.md](https://github.com/DamianTarnowski/kadr/blob/main/CONTRIBUTING.md) first.

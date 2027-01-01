@@ -17,7 +17,7 @@ How each library is used stands in a file of its own in [Libraries](https://gith
 - **Shrinking has to be as exact as possible.** NetVips came nearest to the reference at both sizes, with the same filter as the reference.
 - **You get HEIC from iPhones, or rare formats.** Kadr refuses them. Magick.NET reads HEIC and, by its own description, [over 100 formats](https://www.nuget.org/packages/Magick.NET-Q8-AnyCPU/15.1.2).
 - **You draw: text, shapes, charts.** Kadr does not. SkiaSharp has [a canvas](https://learn.microsoft.com/dotnet/api/skiasharp.skcanvas), ImageSharp [a package for drawing](https://docs.sixlabors.com/articles/imagesharp.drawing/index.html).
-- **You need something that has been in use for years.** Kadr is a preview.
+- **You need something that has been in use for years.** The first package of Kadr came out in December 2026.
 
 What is left for Kadr: photos from users turned into WebP, JPEG or AVIF, without native code, with safe answers to bad files unless told otherwise.
 
