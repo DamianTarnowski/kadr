@@ -17,7 +17,8 @@ public static class Photo
     /// <summary>
     /// Makes several results of one photo, for example a thumbnail, a card and a full view. They come in the order of the requests, each of them finished or
     /// rejected on its own. The photo is read only once, which takes less time than one call for each; only for a <see cref="PhotoRequest.Document"/> it is read again when it is a JPEG or when another result is large. A small
-    /// result may differ from what it would be alone, though not visibly: then it is made from a photo that is already read smaller. The results wait in memory for each other.
+    /// result may differ from what it would be alone, though not visibly: then it is made from a photo that is already read smaller. The results wait in memory for each other,
+    /// and each of them is work, so limit how many there are when that is decided outside of the application. All requests are checked before the first one is carried out.
     /// </summary>
     /// <inheritdoc cref="Process(ReadOnlySpan{byte}, PhotoRequest, PhotoLimits?, CancellationToken)" path="/exception"/>
     public static IReadOnlyList<PhotoResult> ProcessMany(ReadOnlySpan<byte> data, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
@@ -35,18 +36,30 @@ public static class Photo
         Run(pixels, Checked(requests), Checked(limits), cancellationToken);
 
     /// <summary>
-    /// Reads the stream, but never more than one byte over <see cref="PhotoLimits.MaxBytes"/>, and processes the photo. Decoding is CPU work done on the
-    /// thread that finished reading; the caller decides how many photos run at once.
+    /// Reads the stream from where it stands, but never more than one byte over <see cref="PhotoLimits.MaxBytes"/>, and processes the photo. The stream stays open.
+    /// Decoding is CPU work done on the thread that finished reading; the caller decides how many photos run at once. A stream that has everything at hand is never waited for,
+    /// and then all of the work is done before this method returns, so a program with windows calls it in <c>Task.Run</c>.
     /// </summary>
     /// <exception cref="ArgumentException">The request or the limits make no sense. A bad file never throws, but the stream may.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    public static async Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
-        (await RunAsync(content, Checked([request]), Checked(limits), cancellationToken).ConfigureAwait(false))[0];
+    public static Task<PhotoResult> ProcessAsync(Stream content, PhotoRequest request, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        // A mistake in the program is thrown at once, and not put into the task.
+        ArgumentNullException.ThrowIfNull(content);
+        return First(RunAsync(content, Checked([request]), Checked(limits), cancellationToken));
+
+        static async Task<PhotoResult> First(Task<PhotoResult[]> results) => (await results.ConfigureAwait(false))[0];
+    }
 
     /// <summary>The same as <see cref="ProcessMany(ReadOnlySpan{byte}, IEnumerable{PhotoRequest}, PhotoLimits?, CancellationToken)"/> for a stream, which is read as in <see cref="ProcessAsync"/>.</summary>
     /// <inheritdoc cref="ProcessAsync" path="/exception"/>
-    public static async Task<IReadOnlyList<PhotoResult>> ProcessManyAsync(Stream content, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default) =>
-        await RunAsync(content, Checked(requests), Checked(limits), cancellationToken).ConfigureAwait(false);
+    public static Task<IReadOnlyList<PhotoResult>> ProcessManyAsync(Stream content, IEnumerable<PhotoRequest> requests, PhotoLimits? limits = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        return List(RunAsync(content, Checked(requests), Checked(limits), cancellationToken));
+
+        static async Task<IReadOnlyList<PhotoResult>> List(Task<PhotoResult[]> results) => await results.ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Finds the sheet of paper in a photo of a document, for example to let a person move its corners before <see cref="PhotoDocument.Sheet"/> is set to them. Null when no sheet is
@@ -65,8 +78,8 @@ public static class Photo
     }
 
     /// <summary>
-    /// What the file says about its photo, or null when it is not a picture that Kadr reads. The picture itself is not decoded, so this takes no time and does not
-    /// promise that it can be.
+    /// What the file says about its photo, or null when it is not a picture that Kadr reads. The picture itself is not decoded, so this takes little time and does not
+    /// promise that it can be, nor that <see cref="PhotoLimits"/> would let it in.
     /// </summary>
     public static PhotoInfo? Inspect(ReadOnlySpan<byte> data) => PhotoInfo.Of(data);
 
@@ -116,12 +129,16 @@ public static class Photo
     private static PhotoResult[] Page(ReadOnlySpan<byte> data, int page, PhotoRequest[] requests, PhotoLimits limits, ref Codecs.TiffPages? pages, ref long read, CancellationToken ct)
     {
         if (Check(data, page, limits, ref pages, read, out var header, out var table) is { } no)
-            return From(header, All(no, requests));
+            return From(Seen(data, header, table), All(no, requests));
         var made = Engine.Process(data, header, table, requests, limits, ct, out var attemptedTiff);
         // Keep the reservation only if a decoder actually started on the page.
         if (attemptedTiff) read += header.Pixels;
-        return From(header, made);
+        return From(Seen(data, header, table), made);
     }
+
+    /// <summary>The same with the size that people see.</summary>
+    private static PhotoHeader Seen(ReadOnlySpan<byte> data, PhotoHeader header, int table) =>
+        header.Width > 0 && new Exif(data, header.Format, table).Orientation >= 5 ? new(header.Format, header.Height, header.Width) : header;
 
     private static PhotoResult[] Run(PhotoPixels pixels, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
     {
@@ -141,13 +158,18 @@ public static class Photo
 
     private static PhotoResult[] From(PhotoHeader header, PhotoResult[] results)
     {
-        for (var i = 0; i < results.Length; i++) if (results[i] is PhotoResult.Rejected no) results[i] = no.From(header);
+        for (var i = 0; i < results.Length; i++)
+        {
+            if (results[i] is PhotoResult.Done done) done.Source = header;
+            else results[i] = ((PhotoResult.Rejected)results[i]).From(header);
+        }
         return results;
     }
 
     private static async Task<PhotoResult[]> RunAsync(Stream content, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(content);
+        ct.ThrowIfCancellationRequested();
+        if (requests.Length == 0) return [];
         var known = content.CanSeek ? Math.Max(0, content.Length - content.Position) : 0;
         if (known > limits.MaxBytes) return All(TooManyBytes(limits), requests);
         using var buffer = new MemoryStream((int)known);
@@ -159,6 +181,7 @@ public static class Photo
             // One byte over the limit is enough to know, so no more is asked for.
             while ((read = await content.ReadAsync(chunk.AsMemory(0, (int)Math.Min(chunk.Length, limits.MaxBytes + 1L - buffer.Length)), ct).ConfigureAwait(false)) > 0)
             {
+                ct.ThrowIfCancellationRequested(); // the stream may not look at it
                 if (buffer.Length + read > limits.MaxBytes) return All(TooManyBytes(limits), requests);
                 buffer.Write(chunk, 0, read);
                 if (buffer.Length < look) continue;
@@ -191,9 +214,9 @@ public static class Photo
         if (data.Length > limits.MaxBytes) return TooManyBytes(limits);
         if (PhotoHeader.DetectFormat(data) is not { } format)
             return PhotoHeader.Other(data) is { } other ? new(PhotoRejection.NotSupported, $"{other} files cannot be read. {Readable} can.") : new(PhotoRejection.UnknownFormat, "Not a JPEG, PNG, WebP, AVIF, GIF or BMP file.");
-        if (!limits.Formats.Contains(format))
+        if (!limits.Accepts(format))
             return new(PhotoRejection.FormatNotAllowed, format == PhotoFormat.Tiff
-                ? $"TIFF files are not accepted here. {Readable} are the usual ones; an application that wants TIFF as well passes PhotoLimits.Default.Accepting(PhotoFormat.Tiff)."
+                ? $"TIFF files are not accepted here. {Readable} are the usual ones; an application that wants TIFF as well passes PhotoLimits.Default.Accepting(PhotoFormats.Tiff)."
                 : $"{format} files are not accepted here.");
         if (!PhotoHeader.TryRead(data, out header, ref pages))
         {
@@ -209,12 +232,19 @@ public static class Photo
             if (Codecs.Tiff.Size(data, table) is not var (width, height)) return new(PhotoRejection.Damaged, $"The page with the index {page} is damaged.");
             header = new(format, width, height);
             if (CheckSize(width, height, limits) is { } large) return large;
+            if (header.Pixels > limits.MaxTotalPagePixels)
+                return new(PhotoRejection.TooLarge, $"The page with the index {page} has {header.Pixels} pixels, over the limit of {limits.MaxTotalPagePixels} for all pages together.");
             if (read + header.Pixels > limits.MaxTotalPagePixels)
-                return new(PhotoRejection.TooLarge, $"With the page with the index {page}, one call would read {read + header.Pixels} pixels, over the limit of {limits.MaxTotalPagePixels} for all pages together. Ask for it in another call.");
+                return new(PhotoRejection.TooManyPages, $"With the page with the index {page}, one call would read {read + header.Pixels} pixels, over the limit of {limits.MaxTotalPagePixels} for all pages together. Ask for it in another call.");
             return null;
         }
         if (CheckSize(header.Width, header.Height, limits) is { } no) return no;
         if (page > 0) return NoPage(page, 1);
+        if (format == PhotoFormat.Jpeg)
+        {
+            PhotoHeader.Jpeg(data, out var missing);
+            return NotSupported(format, missing);
+        }
         if (format != PhotoFormat.Avif) return null;
         Codecs.Avif.Size(data, out var stored, out _);
         return CheckSize(stored.Width, stored.Height, limits);
@@ -224,8 +254,8 @@ public static class Photo
     private static PhotoResult.Rejected? CheckStart(ReadOnlySpan<byte> start, PhotoLimits limits)
     {
         // Where a TIFF describes its pages, and which of them is wanted, does not follow from its start.
-        if (PhotoHeader.DetectFormat(start) == PhotoFormat.Tiff && limits.Formats.Contains(PhotoFormat.Tiff)) return null;
-        if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header.Width, header.Height, limits)?.From(header);
+        if (PhotoHeader.DetectFormat(start) == PhotoFormat.Tiff && limits.Accepts(PhotoFormat.Tiff)) return null;
+        if (PhotoHeader.TryRead(start, out var header) && limits.Accepts(header.Format)) return CheckSize(header.Width, header.Height, limits)?.From(Seen(start, header, 0));
         Codecs.TiffPages? pages = null;
         return Check(start, 0, limits, ref pages, 0, out _, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
     }

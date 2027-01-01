@@ -41,7 +41,7 @@ public sealed class UprightTests
         var request = new PhotoRequest { Output = PhotoOutput.Png, Document = document };
         var file = File(Stored(Turned(Page(Text), turned), orientation), orientation);
         var done = Done(file, request);
-        Assert.Equal((4 - turned) % 4 * 90, done.Turned);
+        Assert.Equal((4 - turned) % 4 * 90, done.DocumentTurn);
         // Nothing but the way up has changed.
         Assert.Equal(Pixels(Done(file, request with { Document = document with { Upright = false } })), Pixels(done.Bytes, turned));
     }
@@ -52,7 +52,7 @@ public sealed class UprightTests
         var file = File(Turned(OnTable(), turned));
         var done = Done(file, new() { Width = 700, Output = PhotoOutput.Png, Document = new() { Upright = true } });
         Assert.NotNull(done.Sheet);
-        Assert.Equal((4 - turned) % 4 * 90, done.Turned);
+        Assert.Equal((4 - turned) % 4 * 90, done.DocumentTurn);
         Assert.Equal(700, done.Width);
         // The corners are still told as they lie in the photo.
         Assert.Equal(Photo.FindSheet(file, cancellationToken: Token), done.Sheet);
@@ -79,7 +79,7 @@ public sealed class UprightTests
         })
         {
             var (one, other) = (Done(upright, request with { Output = PhotoOutput.Png, Document = document }), Done(aside, request with { Output = PhotoOutput.Png, Document = document }));
-            Assert.Equal((0, 270), (one.Turned, other.Turned));
+            Assert.Equal((0, 270), (one.DocumentTurn, other.DocumentTurn));
             Assert.Equal((one.Width, one.Height), (other.Width, other.Height));
             Same(one, other, request.ToString());
         }
@@ -104,7 +104,7 @@ public sealed class UprightTests
             var file = File(Turned(Plain(what), turned));
             var request = new PhotoRequest { Output = PhotoOutput.Png, Document = new() { Upright = true } };
             var done = Done(file, request);
-            Assert.Equal(0, done.Turned);
+            Assert.Equal(0, done.DocumentTurn);
             Assert.Equal(Done(file, request with { Document = new() { Upright = false } }).Bytes, done.Bytes);
         }
     }
@@ -114,8 +114,8 @@ public sealed class UprightTests
     {
         var file = File(Turned(Page(Text), 2));
         var done = Done(file, new() { Output = PhotoOutput.Png, Document = new() });
-        Assert.Equal(0, done.Turned);
-        Assert.Equal(0, Done(file, new() { Output = PhotoOutput.Png }).Turned);
+        Assert.Equal(0, done.DocumentTurn);
+        Assert.Equal(0, Done(file, new() { Output = PhotoOutput.Png }).DocumentTurn);
     }
 
     [Fact]
@@ -131,10 +131,10 @@ public sealed class UprightTests
         for (var i = 0; i < requests.Length; i++)
         {
             var (alone, one) = (Done(file, requests[i]), Assert.IsType<PhotoResult.Done>(together[i]));
-            Assert.Equal((alone.Turned, alone.Width, alone.Height), (one.Turned, one.Width, one.Height));
+            Assert.Equal((alone.DocumentTurn, alone.Width, alone.Height), (one.DocumentTurn, one.Width, one.Height));
             Assert.Equal(alone.Bytes, one.Bytes);
         }
-        Assert.Equal([90, 90, 90, 0], new[] { 0, 2, 3, 4 }.Select(i => ((PhotoResult.Done)together[i]).Turned));
+        Assert.Equal([90, 90, 90, 0], new[] { 0, 2, 3, 4 }.Select(i => ((PhotoResult.Done)together[i]).DocumentTurn));
     }
 
     [Fact]
@@ -151,15 +151,15 @@ public sealed class UprightTests
             var file = File(large);
             var results = Photo.ProcessMany(file, requests, cancellationToken: Token);
             var reversed = Photo.ProcessMany(file, requests.AsEnumerable().Reverse(), cancellationToken: Token);
-            var turns = Assert.Single(results.Select(r => Assert.IsType<PhotoResult.Done>(r).Turned).Distinct());
+            var turns = Assert.Single(results.Select(r => Assert.IsType<PhotoResult.Done>(r).DocumentTurn).Distinct());
             for (var i = 0; i < requests.Length; i++)
             {
                 var other = Assert.IsType<PhotoResult.Done>(reversed[^(i + 1)]);
-                Assert.Equal(turns, other.Turned);
+                Assert.Equal(turns, other.DocumentTurn);
                 Assert.Equal(Assert.IsType<PhotoResult.Done>(results[i]).Bytes, other.Bytes);
             }
-            Assert.Equal(turns, Done(file, requests[0]).Turned);
-            Assert.Equal(turns, Done(file, requests[^1]).Turned);
+            Assert.Equal(turns, Done(file, requests[0]).DocumentTurn);
+            Assert.Equal(turns, Done(file, requests[^1]).DocumentTurn);
         }
     }
 
@@ -171,10 +171,10 @@ public sealed class UprightTests
         var incomplete = file.AsSpan(0, file.Length / 2);
         var request = new PhotoRequest { Fit = PhotoFit.Pad, Width = 301, Height = 220, Document = new() { Straighten = straighten, Upright = upright } };
         var results = Photo.ProcessMany(incomplete, [request, request with { Width = 300 }], new() { MaxSide = 300 }, Token);
-        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
+        Assert.Equal(PhotoRejection.OutputTooLarge, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
         Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(results[1]).Reason);
         var tooWide = Photo.Process(incomplete, request with { Width = 16_384, Output = PhotoOutput.WebP }, cancellationToken: Token);
-        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(tooWide).Reason);
+        Assert.Equal(PhotoRejection.OutputTooLarge, Assert.IsType<PhotoResult.Rejected>(tooWide).Reason);
     }
 
     [Fact]
@@ -193,8 +193,8 @@ public sealed class UprightTests
         {
             var a = Assert.IsType<PhotoResult.Done>(first[i]);
             var b = Assert.IsType<PhotoResult.Done>(second[1 - i]);
-            Assert.Equal(270, a.Turned);
-            Assert.Equal(a.Turned, b.Turned);
+            Assert.Equal(270, a.DocumentTurn);
+            Assert.Equal(a.DocumentTurn, b.DocumentTurn);
             Assert.Equal(a.Bytes, b.Bytes);
         }
     }
@@ -327,7 +327,7 @@ public sealed class UprightTests
 
     [Fact]
     public void A_small_page_will_do() =>
-        Assert.Equal([0, 0, 270, 180, 90], Small().Select(file => Done(file, new() { Width = 50, Document = new() { Upright = true } }).Turned));
+        Assert.Equal([0, 0, 270, 180, 90], Small().Select(file => Done(file, new() { Width = 50, Document = new() { Upright = true } }).DocumentTurn));
 
     /// <summary>A page that is just large enough to be read, lying each of the four ways, in four formats.</summary>
     internal static byte[][] Small()

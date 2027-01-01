@@ -33,7 +33,7 @@ internal static class Paper
         {
             if (requests[i].Document is not { } document) continue;
             var crop = requests[i].Crop ?? new(0, 0, source.Width, source.Height);
-            if ((long)crop.X + crop.Width > source.Width || (long)crop.Y + crop.Height > source.Height)
+            if (crop.X < 0 || crop.Y < 0 || (long)crop.X + crop.Width > source.Width || (long)crop.Y + crop.Height > source.Height)
             {
                 results[i] = new PhotoResult.Rejected(PhotoRejection.CropOutside, $"The crop reaches outside the {source.Width}×{source.Height} photo.");
                 continue;
@@ -85,7 +85,9 @@ internal static class Paper
             (width, height) = Sheet.Size(sheet, source.Width / 2d, source.Height / 2d, Math.Max(source.Width, source.Height));
             // Never more pixels than were there.
             var shrink = Math.Min(1, Math.Min(Math.Sqrt((double)crop.Width * crop.Height / (width * height)), Math.Max(crop.Width, crop.Height) / Math.Max(width, height)));
-            (width, height) = (Math.Max(1, Math.Round(width * shrink)), Math.Max(1, Math.Round(height * shrink)));
+            (width, height) = (width * shrink, height * shrink);
+            var round = Math.Round(width) * Math.Round(height) > (double)crop.Width * crop.Height ? MidpointRounding.ToZero : MidpointRounding.ToEven;
+            (width, height) = (Math.Max(1, Math.Round(width, round)), Math.Max(1, Math.Round(height, round)));
         }
         // From here on the sheet is the photo.
         var focus = request.Focus;
@@ -123,7 +125,7 @@ internal static class Paper
         if (page is not null) Engine.Flatten(picture, request.Background ?? PhotoColor.White); // where the sheet reaches out of the photo
         if (document.Sharpen && (light is not null || page is not null || !document.EvenLight)) Sharpener.Apply(picture, ct);
         var result = Engine.Save(picture, order, source.Header, ct, page is { } straightened ? source.Public(straightened) : null);
-        if (result is PhotoResult.Done done) done.Turned = turns * 90;
+        if (result is PhotoResult.Done done) done.DocumentTurn = turns * 90;
         return result;
 
         // The sheet may be turned clockwise by quarters first, and is then the photo.
@@ -281,7 +283,7 @@ internal static class Paper
         /// <summary>Paper is not transparent.</summary>
         public void Flatten(Pixels picture, PhotoColor? background)
         {
-            if (Header.Format is not (PhotoFormat.Jpeg or PhotoFormat.Bmp)) Engine.Flatten(picture, background ?? PhotoColor.White);
+            if (Header.Format != PhotoFormat.Jpeg) Engine.Flatten(picture, background ?? PhotoColor.White);
         }
 
         public PhotoSheet Public(Quad quad)

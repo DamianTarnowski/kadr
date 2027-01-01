@@ -41,14 +41,14 @@ A whole page that takes a photo and shows it in three sizes is in [samples](http
 
 | | `PhotoRequest` |
 |---|---|
-| The best quality that fits in 300 kB | `Width = 1920, MaxOutputBytes = 300_000` |
+| At most 300 kB, as good as fits | `Width = 1920, MaxOutputBytes = 300_000` |
 | A square around whatever the photo is of | `Width = 400, Height = 400, Fit = PhotoFit.Smart` |
 | A product in a white frame | `Width = 800, Height = 800, Fit = PhotoFit.Pad, Background = PhotoColor.White` |
 | A logo in the corner | `Width = 1600, Overlay = logo` |
 | Lossless for screenshots, lossy for photos | `Width = 1200, Output = PhotoOutput.Auto` |
 | AVIF, a fifth to a quarter smaller than WebP and ten times slower to write | `Width = 480, Output = PhotoOutput.Avif` |
 | A GIF as a small animated WebP | `Width = 480, KeepAnimation = true` |
-| Only the metadata gone, the picture untouched | `Output = PhotoOutput.Jpeg, KeepEncoded = true` |
+| Only the metadata gone, and the picture untouched when it is upright and in sRGB | `Output = PhotoOutput.Jpeg, KeepEncoded = true` |
 | A photo of an invoice, laid flat, white and easy to read | `Width = 2000, Document = new()` |
 
 `Photo.ProcessMany` makes several sizes from one read of the photo, `Photo.Inspect` tells format, size, date and place without decoding it, and `PhotoResult.Done` also has an average colour for the time until the photo is there and a fingerprint by which it is known again. All of it with examples, scans in TIFF and advice for servers: [docs/guide.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/guide.md).

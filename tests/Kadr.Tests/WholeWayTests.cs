@@ -324,7 +324,7 @@ public sealed class WholeWayTests
         var outputs = Enum.GetValues<PhotoOutput>();
         var logo = Samples.WebP(16, 12, 0, null);
         var pages = UprightTests.Small();
-        var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 }.Accepting(PhotoFormat.Tiff);
+        var limits = new PhotoLimits { MaxPixels = 200_000, MaxFrames = 8, MaxAnimationPixels = 60_000 }.Accepting(PhotoFormats.Tiff);
         var (round, done, turned) = (0, 0, 0);
         for (; seconds > 0 ? clock.Elapsed.TotalSeconds < seconds : round < 1_500; round++)
         {
@@ -340,7 +340,7 @@ public sealed class WholeWayTests
             {
                 var results = Photo.ProcessMany(file.Span, requests, limits, TestContext.Current.CancellationToken);
                 if (results.Any(result => result is PhotoResult.Done)) done++;
-                if (results.Any(result => result is PhotoResult.Done { Turned: > 0 })) turned++;
+                if (results.Any(result => result is PhotoResult.Done { DocumentTurn: > 0 })) turned++;
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {

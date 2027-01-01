@@ -22,6 +22,8 @@ public sealed class InspectTests
         Assert.Equal((new DateTime(2026, 12, 24, 18, 5, 9), TimeSpan.FromHours(1)), (info.Taken, info.TakenOffset));
         Assert.Equal(52 + 13 / 60d + 47.04 / 3600, info.Location!.Value.Latitude, 9);
         Assert.Equal(-21.5, info.Location.Value.Longitude, 9);
+        // What goes into a log says nothing about people.
+        Assert.Equal($"{format} {info.Width}×{info.Height}", info.ToString());
     }
 
     [Fact]

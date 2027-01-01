@@ -32,7 +32,7 @@ public sealed record PhotoInfo
     public bool IsAnimated { get; init; }
 
     /// <summary>How many frames there are, 1 for a picture that stands still. Null for an animated AVIF, where they are not counted.</summary>
-    public int? Frames { get; init; }
+    public int? Frames { get; init; } = 1;
 
     /// <summary>How long an animation takes when played once, as browsers show it: a frame of a hundredth of a second or less takes a tenth. Null when nothing moves, and for an AVIF.</summary>
     public TimeSpan? Duration { get; init; }
@@ -40,7 +40,7 @@ public sealed record PhotoInfo
     /// <summary>Whether the file leaves room for transparent pixels. Many a PNG does without having any.</summary>
     public bool MayBeTransparent { get; init; }
 
-    /// <summary>When the photo was taken by the clock of the camera, or null when the file does not tell.</summary>
+    /// <summary>When the photo was taken by the clock of the camera, or null when the file does not tell. Its kind is unspecified: <see cref="TakenOffset"/> tells what it is in UTC, when that is known.</summary>
     public DateTime? Taken { get; init; }
 
     /// <summary>How far that clock was ahead of UTC. Older cameras do not write it.</summary>
@@ -48,6 +48,9 @@ public sealed record PhotoInfo
 
     /// <summary>Where the photo was taken. It may be somebody's home, so ask before showing or keeping it.</summary>
     public PhotoLocation? Location { get; init; }
+
+    /// <summary>Format and size, for the log. When and where the photo was taken is left out, because logs are read by others and kept for long.</summary>
+    public override string ToString() => $"{Format} {Width}×{Height}{(Pages > 1 ? $", {Pages} pages" : "")}{(IsAnimated ? ", animated" : "")}";
 
     internal static PhotoInfo? Of(ReadOnlySpan<byte> file)
     {

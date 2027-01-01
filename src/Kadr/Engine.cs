@@ -235,7 +235,7 @@ internal static class Engine
         order = null;
         var (width, height) = orientation >= 5 ? (header.Height, header.Width) : (header.Width, header.Height);
         var crop = request.Crop ?? new(0, 0, width, height);
-        if ((long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
+        if (crop.X < 0 || crop.Y < 0 || (long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height)
             return new(PhotoRejection.CropOutside, $"The crop reaches outside the {width}×{height} photo.");
         var (part, targetWidth, targetHeight) = Measure(crop, request, width, height);
         var (savedWidth, savedHeight) = request.Fit switch
@@ -258,10 +258,10 @@ internal static class Engine
     internal static PhotoResult.Rejected? CheckOutput(PhotoRequest request, int savedWidth, int savedHeight, PhotoLimits limits)
     {
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
-        if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
+        if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return new(PhotoRejection.OutputTooLarge, $"The frame: {no.Message}");
         var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, PhotoOutput.Avif => AvifWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(savedWidth, savedHeight) > maxSide)
-            return new(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
+            return new(PhotoRejection.OutputTooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
         return null;
     }
 
@@ -308,7 +308,7 @@ internal static class Engine
     internal static PhotoResult Result(byte[]? file, int? quality, Look look, Order order, PhotoHeader header, PhotoSheet? page = null, int frames = 1)
     {
         var (request, width, height) = (order.Request, order.Width, order.Height);
-        if (file is null) return new PhotoResult.Rejected(PhotoRejection.TooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
+        if (file is null) return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} cannot be saved as {request.Output}.");
         if (file.Length > request.MaxOutputBytes)
             return new PhotoResult.Rejected(PhotoRejection.OutputTooLarge, $"{width}×{height} as {request.Output} takes {file.Length} bytes{(quality is null ? "" : $" at quality {quality}")}, over the limit of {request.MaxOutputBytes}.");
         return new PhotoResult.Done(file, request.Output, quality, width, height, look, header, page, frames);
@@ -346,7 +346,7 @@ internal static class Engine
         const double Near = 0.98; // one step of quality changes the size by 1 to 4%, so what is this close to the limit stays
         const int Foreseen = 5; // tries; then the rest is halved, for a picture that behaves unlike others
         const int Most = 13; // tries in all
-        const int Little = 32; // bytes
+        const int Little = 32, Small = 8_192; // bytes
         (byte[]? File, int Quality) best = (save(source, request.Quality), request.Quality);
         if (request.MaxOutputBytes is not { } most || best.File?.Length <= most) return best;
         var lowest = Math.Max(1, request.MinQuality ?? request.Quality / 2);
@@ -374,8 +374,8 @@ internal static class Engine
             if (file.Length >= most * Near) break;
         }
         // Now and then a file is a few bytes smaller at a higher quality, most often at one of the next. Where hardly anything is in the picture it can be any,
-        // so the way up is made in ever longer steps.
-        if (best.File is not { } last || last.Length <= most || last.Length - most > Little) return best;
+        // so the way up is made in ever longer steps. Of 190,000 limits that were tried it never helped with a file over 4 kB, and for those a try takes long.
+        if (best.File is not { } last || last.Length <= most || last.Length - most > Little || last.Length > Small) return best;
         for (int up = 1, next = 2; lowest + up < request.Quality && tries < Most; (up, next) = (next, up + next))
         {
             var quality = lowest + up;

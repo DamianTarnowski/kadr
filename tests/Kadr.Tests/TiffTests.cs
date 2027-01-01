@@ -7,7 +7,7 @@ namespace Kadr.Tests;
 
 public sealed class TiffTests
 {
-    private static readonly PhotoLimits Limits = PhotoLimits.Default.Accepting(PhotoFormat.Tiff);
+    private static readonly PhotoLimits Limits = PhotoLimits.Default.Accepting(PhotoFormats.Tiff);
     private static readonly PhotoRequest Same = new() { Output = PhotoOutput.Png };
 
     /// <summary>Waves with noise in every channel, up to the most that the bits can hold.</summary>
@@ -403,7 +403,7 @@ public sealed class TiffTests
         Assert.InRange(file.Length, 0, 30_000);
         var results = Photo.ProcessMany(file, Enumerable.Range(0, 20).Select(i => Same with { PageIndex = i, Crop = new(0, 0, 10, 10) }), Limits, TestContext.Current.CancellationToken);
         Assert.Equal([.. Enumerable.Repeat(true, 15), .. Enumerable.Repeat(false, 5)], results.Select(result => result is PhotoResult.Done));
-        Assert.All(results.Skip(15), result => Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(result).Reason));
+        Assert.All(results.Skip(15), result => Assert.Equal(PhotoRejection.TooManyPages, Assert.IsType<PhotoResult.Rejected>(result).Reason));
 
         // Fifty scans of A4 at 300 dpi are nothing unusual.
         Assert.True(50L * 2480 * 3508 < PhotoLimits.Default.MaxTotalPagePixels);
@@ -417,7 +417,7 @@ public sealed class TiffTests
         Assert.Equal([true, false, true, false], Read(size + 99));
         Assert.Equal([false, false, false, true], Read(size - 1));
         Assert.Equal([true, true, true, true], Read(size * 2 + 100));
-        Assert.Contains("another call", Refused(file, Limits with { MaxTotalPagePixels = 1 }).Message);
+        Assert.Equal(PhotoRejection.TooLarge, Refused(file, Limits with { MaxTotalPagePixels = 1 }).Reason); // another call would not help
         Assert.Equal(new(PhotoFormat.Tiff, large.Width, large.Height), Refused(file, Limits with { MaxTotalPagePixels = 1 }).Source);
         Done(Photo.Process(Kadr.Tests.Samples.File(PhotoFormat.Png), Same, Limits with { MaxTotalPagePixels = 1 }, TestContext.Current.CancellationToken)); // it has no pages
         Assert.Throws<ArgumentOutOfRangeException>(() => Read(0));
@@ -444,11 +444,11 @@ public sealed class TiffTests
         // One valid request on page zero must charge it, even when another fails.
         var mixed = Photo.ProcessMany(file, [bad, first, second], limits, ct);
         Done(mixed[1]);
-        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(mixed[2]).Reason);
+        Assert.Equal(PhotoRejection.TooManyPages, Assert.IsType<PhotoResult.Rejected>(mixed[2]).Reason);
 
         void Check(IReadOnlyList<PhotoResult> results)
         {
-            Assert.Equal(pad ? PhotoRejection.TooLarge : PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
+            Assert.Equal(pad ? PhotoRejection.OutputTooLarge : PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
             Assert.Equal(expected.Bytes, Done(results[2]).Bytes);
         }
     }
@@ -464,7 +464,7 @@ public sealed class TiffTests
         var results = Photo.ProcessMany(file, [outside, first, Same with { PageIndex = 1 }], limits, TestContext.Current.CancellationToken);
         Assert.Equal(PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
         Assert.Equal(PhotoRejection.OutputTooLarge, Assert.IsType<PhotoResult.Rejected>(results[1]).Reason);
-        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(results[2]).Reason);
+        Assert.Equal(PhotoRejection.TooManyPages, Assert.IsType<PhotoResult.Rejected>(results[2]).Reason);
     }
 
     /// <summary>The same sheet as a photo, on the second page.</summary>
@@ -495,15 +495,15 @@ public sealed class TiffTests
         var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Same, cancellationToken: TestContext.Current.CancellationToken));
         Assert.Equal(PhotoRejection.FormatNotAllowed, no.Reason);
         Assert.StartsWith("TIFF ", no.Message);
-        Assert.Contains("PhotoLimits.Default.Accepting(PhotoFormat.Tiff)", no.Message);
+        Assert.Contains("PhotoLimits.Default.Accepting(PhotoFormats.Tiff)", no.Message);
         using var stream = new MemoryStream([.. file, .. new byte[5_000_000]]);
         Assert.Equal(PhotoRejection.FormatNotAllowed, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(stream, Same, cancellationToken: TestContext.Current.CancellationToken)).Reason);
         Assert.InRange(stream.Position, 1, 200_000);
 
-        Assert.DoesNotContain(PhotoFormat.Tiff, PhotoLimits.Default.Formats);
-        var some = new PhotoLimits { MaxSide = 100, Formats = new HashSet<PhotoFormat> { PhotoFormat.Png } }.Accepting(PhotoFormat.Tiff, PhotoFormat.Png);
+        Assert.False(PhotoLimits.Default.Formats.HasFlag(PhotoFormats.Tiff));
+        var some = new PhotoLimits { MaxSide = 100, Formats = PhotoFormats.Png }.Accepting(PhotoFormats.Tiff | PhotoFormats.Png);
         Assert.Equal(100, some.MaxSide);
-        Assert.Equal([PhotoFormat.Png, PhotoFormat.Tiff], some.Formats.Order());
+        Assert.Equal(PhotoFormats.Png | PhotoFormats.Tiff, some.Formats);
         Done(Photo.Process(file, Same, some, TestContext.Current.CancellationToken));
         Assert.Equal(PhotoRejection.FormatNotAllowed, Refused(Kadr.Tests.Samples.File(PhotoFormat.Jpeg), some).Reason);
     }
