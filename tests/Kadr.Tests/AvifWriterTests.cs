@@ -362,8 +362,8 @@ public sealed class AvifWriterTests
     }
 
     /// <summary>How long a large picture takes must not depend on what somebody has put into it. Work is counted, because a clock would fail on a busy computer.</summary>
-    [Theory, InlineData("black and white"), InlineData("squares"), InlineData("colours")]
-    public void Noise_is_no_more_work_than_a_large_picture_may_be(string noise)
+    [Theory, InlineData("black and white", "32AB44C8E1E9BBBE"), InlineData("squares", "85CEB36478765A35"), InlineData("colours", "CDBEE87BA332915C")]
+    public void Noise_is_no_more_work_than_a_large_picture_may_be(string noise, string hash)
     {
         const int Width = 1600, Height = 1300;
         var (random, rgba) = (new Random(3), new byte[Width * Height * 4]);
@@ -377,14 +377,17 @@ public sealed class AvifWriterTests
                 BinaryPrimitives.WriteInt32LittleEndian(rgba.AsSpan(at), value | 255 << 24);
             }
         byte[]? alpha = null;
-        AvifWriter.Encode(new(Width, Height, rgba), AvifWriter.Quantizer(80), ref alpha, out var writer, Ct);
+        var file = AvifWriter.Encode(new(Width, Height, rgba), AvifWriter.Quantizer(80), ref alpha, out var writer, Ct);
         Assert.InRange(writer.Work, Width * Height, writer.MostWork);
 
         // As transparency, where the steps are finest.
         var plane = new ushort[(Width + 63 & ~63) * (Height + 63 & ~63)];
         for (var i = 0; i < plane.Length; i++) plane[i] = (ushort)(noise == "black and white" ? random.Next(2) * 255 : random.Next(256));
-        Av1Writer.Encode([plane], Width, Height, 10, Av1Writer.ClearPerPixel, out writer, Ct);
+        var data = Av1Writer.Encode([plane], Width, Height, 10, Av1Writer.ClearPerPixel, out writer, Ct);
         Assert.InRange(writer.Work, Width * Height, writer.MostWork);
+
+        // What is left out must not depend on the processor either.
+        Assert.Equal(hash, Convert.ToHexString(SHA256.HashData([.. file, .. data]))[..16]);
     }
 
     private static Pixels Back(byte[] file) => Avif.Decode(file, 1_000_000, out _, Ct)!;
