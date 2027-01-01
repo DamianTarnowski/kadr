@@ -527,7 +527,7 @@ internal sealed class Turned
 {
     private const int Together = 16; // rows, so that every piece of memory written to is visited once and not for each pixel in it
     private readonly int _across, _down, _step, _next, _first;
-    private readonly byte[] _some;
+    private readonly byte[]? _some; // null when rows stay as they are
     private int _y;
 
     public Turned(int across, int down, int orientation)
@@ -538,20 +538,20 @@ internal sealed class Turned
         // From one stored pixel to the next, and from one row to the next.
         (_step, _next) = orientation switch { 2 => (-1, width), 3 => (-1, -width), 4 => (1, -width), 5 => (width, 1), 6 => (width, -1), 7 => (-width, -1), 8 => (-width, 1), _ => (1, width) };
         _first = (_step < 0 ? (across - 1) * -_step : 0) + (_next < 0 ? (down - 1) * -_next : 0);
-        _some = (_step, _next) == (1, width) ? [] : new byte[across * Together * 4];
+        _some = (_step, _next) == (1, width) ? null : new byte[across * Math.Min(Together, down) * 4]; // never more than the picture
     }
 
     public Pixels Picture { get; }
 
     /// <summary>The place for the next stored row.</summary>
-    public Span<byte> Row => (_some.Length == 0 ? Picture.Rgba.AsSpan(_y * _across * 4) : _some.AsSpan(_y % Together * _across * 4))[..(_across * 4)];
+    public Span<byte> Row => (_some is null ? Picture.Rgba.AsSpan(_y * _across * 4) : _some.AsSpan(_y % Together * _across * 4))[..(_across * 4)];
 
     /// <summary>That row is there.</summary>
     [MethodImpl(Lanes.Hot)]
     public void Taken()
     {
         _y++;
-        if (_some.Length == 0 || _y % Together > 0 && _y < _down) return;
+        if (_some is null || _y % Together > 0 && _y < _down) return;
         var result = MemoryMarshal.Cast<byte, uint>(Picture.Rgba.AsSpan());
         var pixels = MemoryMarshal.Cast<byte, uint>(_some.AsSpan());
         var (from, across) = ((_y - 1) / Together * Together, _across);
