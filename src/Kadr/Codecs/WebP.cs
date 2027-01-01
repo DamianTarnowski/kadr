@@ -72,7 +72,10 @@ internal static class WebP
 
     private static byte[] File(params ReadOnlySpan<(string Type, byte[] Body)> chunks) => Chunks("RIFF\0\0\0\0WEBP"u8, chunks);
 
-    /// <summary>The chunks behind this start. When that is one of a file, its length is filled in.</summary>
+    /// <summary>
+    /// The chunks behind this start. When that is one of a file, its length is filled in. A lossy picture counts the byte that evens it out as its own, as
+    /// libwebp writes it: ImageSharp 3.1 does not step over that byte when it is none of the picture, and refuses the file.
+    /// </summary>
     private static byte[] Chunks(ReadOnlySpan<byte> start, params ReadOnlySpan<(string Type, byte[] Body)> chunks)
     {
         var length = start.Length;
@@ -84,7 +87,7 @@ internal static class WebP
         foreach (var (type, body) in chunks)
         {
             Encoding.ASCII.GetBytes(type, file.AsSpan(at));
-            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 4), body.Length);
+            BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(at + 4), type == "VP8 " ? body.Length + 1 & ~1 : body.Length);
             body.CopyTo(file, at + 8);
             at += 8 + body.Length + (body.Length & 1);
         }
