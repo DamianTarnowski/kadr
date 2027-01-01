@@ -302,6 +302,54 @@ public sealed class WebPWriterTests
             }
     }
 
+    /// <summary>As libwebp writes them. ImageSharp 3.1 refuses a file with transparency or frames in which a lossy picture has an odd length.</summary>
+    [Fact]
+    public void Lossy_pictures_have_an_even_length()
+    {
+        var (random, odd, even) = (new Random(8), 0, 0);
+        for (var side = 17; side < 57; side++)
+        {
+            var picture = new Pixels(side, 30, Fill(side, 30, i => (uint)random.Next(40) << 24 | 0xC0000000 | (uint)(i % side * 255 / side) << 8 | 90));
+            if ((Vp8Writer.Encode(picture, 80, TestContext.Current.CancellationToken)!.Length & 1) == 0) even++; else odd++;
+            Check(WebP.EncodeLossy(picture, 80, TestContext.Current.CancellationToken)!, 1);
+            var moving = Kadr.Photo.Process(MotionTests.Gif(side, side, 30, 4), new() { KeepAnimation = true, Background = null }, cancellationToken: TestContext.Current.CancellationToken);
+            Check(Assert.IsType<PhotoResult.Done>(moving).Bytes, 0);
+        }
+        Assert.True(odd > 5 && even > 5, $"{odd} odd, {even} even");
+
+        // One that somebody else wrote with an odd length, kept as it is compressed.
+        var body = Vp8Writer.Encode(new(40, 30, Fill(40, 30, i => 0xFF000000 | (uint)i * 77)), 80, TestContext.Current.CancellationToken)!;
+        if ((body.Length & 1) == 0) body = [.. body, 0];
+        byte[] theirs = [.. "RIFF"u8, .. BitConverter.GetBytes(body.Length + 13), .. "WEBPVP8 "u8, .. BitConverter.GetBytes(body.Length), .. body, 0];
+        var kept = Assert.IsType<PhotoResult.Done>(Kadr.Photo.Process(theirs, new() { KeepEncoded = true }, cancellationToken: TestContext.Current.CancellationToken));
+        Assert.Equal([.. body, 0], kept.Bytes[20..]);
+        Check(kept.Bytes, 1);
+        Assert.Equal(CorpusTests.BySkia(theirs).Rgba, CorpusTests.BySkia(kept.Bytes).Rgba);
+
+        static void Check(byte[] file, int least)
+        {
+            Assert.Equal(file.Length - 8, BitConverter.ToInt32(file, 4));
+            Assert.True(Walk(file.AsSpan(12)) >= least);
+        }
+
+        static int Walk(ReadOnlySpan<byte> rest)
+        {
+            var found = 0;
+            while (rest.Length > 0)
+            {
+                var length = BitConverter.ToInt32(rest[4..]);
+                if (rest.StartsWith("ANMF"u8)) found += Walk(rest.Slice(24, length - 16));
+                if (rest.StartsWith("VP8 "u8))
+                {
+                    Assert.Equal(0, length & 1);
+                    found++;
+                }
+                rest = rest[(8 + length + (length & 1))..];
+            }
+            return found;
+        }
+    }
+
     [Fact]
     public void Lossy_photos_are_as_small_as_those_of_libwebp()
     {

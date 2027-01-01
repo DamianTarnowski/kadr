@@ -57,7 +57,7 @@ public sealed class WholeWayTests
     [InlineData("small, WebP", "4321B1155D466F18")]
     [InlineData("small, lossless", "43982EA6E72BFFAE")]
     [InlineData("small, JPEG 80", "2ACDB3F7756088EB")]
-    [InlineData("cut and small, WebP", "FC4515AE1CF22114")]
+    [InlineData("cut and small, WebP", "254BDFBC1E3FB036")]
     [InlineData("clear, WebP", "EEF0373BEFAF1802")]
     [InlineData("clear and small, lossless", "20D12DB518F10260")]
     [InlineData("small beside the whole JPEG, lossless", "FF250EDCA6B4176B")]
@@ -99,7 +99,7 @@ public sealed class WholeWayTests
     /// <summary>All the ways through the AV1 decoder, which has other instructions on every processor.</summary>
     [Theory]
     [InlineData(PhotoOutput.WebPLossless, null, "7E310FA0A6D23E4E")]
-    [InlineData(PhotoOutput.WebP, 40, "0C4C2528731ECF3E")]
+    [InlineData(PhotoOutput.WebP, 40, "9051483F3D6B3FDA")]
     public void Pictures_from_avif_are_the_same_everywhere(PhotoOutput output, int? width, string expected)
     {
         using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -107,7 +107,7 @@ public sealed class WholeWayTests
         Assert.Equal(expected, Convert.ToHexString(all.GetHashAndReset())[..16]);
     }
 
-    [Theory, InlineData(PhotoOutput.WebPLossless, "6DBDB2B533EC353E"), InlineData(PhotoOutput.WebP, "665DB7260362B328")]
+    [Theory, InlineData(PhotoOutput.WebPLossless, "6DBDB2B533EC353E"), InlineData(PhotoOutput.WebP, "39007AD91021DD68")]
     public void Animations_are_the_same_everywhere(PhotoOutput output, string expected)
     {
         using var all = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
