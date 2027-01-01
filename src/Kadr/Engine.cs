@@ -259,7 +259,7 @@ internal static class Engine
     {
         // Only a frame can make the result larger than the photo. The size asked for may come from outside, as the photo does, so the limits hold for it too.
         if (request.Fit == PhotoFit.Pad && Photo.CheckSize(savedWidth, savedHeight, limits) is { } no) return no;
-        var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, _ => int.MaxValue };
+        var maxSide = request.Output switch { PhotoOutput.WebP or PhotoOutput.Auto => LossyWebPMaxSide, PhotoOutput.WebPLossless => Vp8LWriter.MaxSide, PhotoOutput.Avif => AvifWriter.MaxSide, _ => int.MaxValue };
         if (Math.Max(savedWidth, savedHeight) > maxSide)
             return new(PhotoRejection.TooLarge, $"{savedWidth}×{savedHeight} does not fit in {request.Output}, which ends at {maxSide} pixels a side.");
         return null;

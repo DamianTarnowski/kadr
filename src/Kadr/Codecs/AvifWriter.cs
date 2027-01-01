@@ -7,11 +7,11 @@ namespace Kadr.Codecs;
 /// <summary>An AVIF file with one picture in AV1, and another one for its transparency. Written from the AV1 Image File Format of the Alliance for Open Media.</summary>
 internal static class AvifWriter
 {
-    private const int MaxSide = 65_536;
+    public const int MaxSide = 32_768; // the format allows twice that, but libavif, which many programs read AVIF with, refuses more unless told otherwise
     private const int Baseline = 13; // level 5.1, the highest that the Baseline Profile of AVIF allows: up to 8,912,896 pixels, 8192 wide and 4352 high
     private const int Clear = 10; // the quantizer for transparency at any quality: no pixel is off by more than a few of 255
 
-    /// <summary>Null when a side is longer than the format can hold.</summary>
+    /// <summary>Null when a side is longer than <see cref="MaxSide"/>.</summary>
     public static byte[]? Encode(Pixels picture, int quality, CancellationToken ct = default)
     {
         byte[]? alpha = null;

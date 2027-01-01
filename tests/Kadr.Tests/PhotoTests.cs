@@ -345,6 +345,19 @@ public sealed class PhotoTests
     }
 
     [Fact]
+    public void An_avif_is_no_longer_than_other_programs_open()
+    {
+        foreach (var (width, height) in new[] { (32_768, 1), (32_769, 1), (1, 32_769) })
+        {
+            using var strip = new SKBitmap(new SKImageInfo(width, height));
+            strip.Erase(new SKColor(10, 200, 90));
+            var result = Photo.Process(Samples.Encode(strip, SKEncodedImageFormat.Png), new() { Output = PhotoOutput.Avif }, new() { MaxSide = 65_535 });
+            if (Math.Max(width, height) > 32_768) Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(result).Reason);
+            else Assert.Equal((width, height), (Done(result).Width, Done(result).Height));
+        }
+    }
+
+    [Fact]
     public void Wide_gamut_colours_become_srgb()
     {
         using var p3 = SKColorSpace.CreateRgb(SKColorSpaceTransferFn.Srgb, SKColorSpaceXyz.DisplayP3);
