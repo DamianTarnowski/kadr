@@ -60,7 +60,7 @@ internal static class JpegWriter
         float[][] samples = [new float[stride * unit], new float[stride * unit], new float[stride * unit]];
         float[][] halves = fullChroma ? [samples[1], samples[2]] : [new float[stride / 2 * 8], new float[stride / 2 * 8]];
         var line = new byte[width * 4];
-        var symbols = new Symbols();
+        var symbols = new Symbols(wide * (times * times + 2) * 65);
         symbols.Learn();
         int[]? words = null;
         for (var row = 0; row < high; row++)
@@ -72,7 +72,6 @@ internal static class JpegWriter
                 ToYcc(MemoryMarshal.Cast<byte, uint>(line.AsSpan()), samples[0].AsSpan(y * stride, stride), samples[1].AsSpan(y * stride, stride), samples[2].AsSpan(y * stride, stride));
             }
             if (!fullChroma) for (var c = 0; c < 2; c++) Halve(samples[c + 1], stride, halves[c]);
-            symbols.Reserve(wide * (times * times + 2) * 65, mostWaiting);
             Blocks(components, samples[0], halves, wide, times, stride, symbols);
             if (BitOperations.IsPow2(row + 1)) symbols.Learn(); // always after the same rows, whenever the codes are fixed
             if (row < high - 1 && symbols.Length < mostWaiting) continue;
@@ -322,27 +321,22 @@ internal static class JpegWriter
     }
 
     /// <summary>Everything that will be written, in the order of the file: which code, which symbol, and the bits of the value after it.</summary>
-    private sealed class Symbols
+    private sealed class Symbols(int first)
     {
-        private const int ValueBits = 11, SizeBits = 4;
+        private const int ValueBits = 11, SizeBits = 4, Page = 1 << 14;
         public const int Below = ValueBits + SizeBits; // bits below the symbol
-        private uint[] _list = [];
-        private int _length;
+        private readonly List<ReadOnlyMemory<uint>> _full = []; // pages, because one list that grows would be copied and take twice the memory
+        private uint[] _page = new uint[Math.Min(first, Page)];
+        private int _used, _before; // on this page, and on those before
 
         /// <summary>How many wait to be written.</summary>
-        public int Length => _length;
+        public int Length => _before + _used;
 
         /// <summary>How often each symbol is used: 256 places for every code.</summary>
         public int[] Counts { get; } = new int[4 * 256];
 
         /// <summary>About how many sixteenths of a bit each symbol of AC takes, together with the value after it.</summary>
         public int[] Lengths { get; } = new int[2 * 256];
-
-        /// <summary>Makes room for a row. There are never more than <paramref name="most"/> symbols before it.</summary>
-        public void Reserve(int more, int most)
-        {
-            if (_list.Length - _length < more) Array.Resize(ref _list, Math.Max((int)Math.Min(_list.Length * 2L, (long)most + more), _length + more));
-        }
 
         /// <summary>Finds the lengths from what came up so far, and in the beginning from a guess: each zero skipped and each bit of the value halve the chance.</summary>
         public void Learn()
@@ -381,10 +375,20 @@ internal static class JpegWriter
             return counts;
         }
 
-        /// <summary>Where the next symbols go. <see cref="Reserve"/> has made sure that there is room for a whole row.</summary>
-        public Span<uint> Room(int most) => _list.AsSpan(_length, most);
+        /// <summary>Where the next symbols go, for a block at most.</summary>
+        public Span<uint> Room(int most)
+        {
+            if (_page.Length - _used < most) Turn();
+            return _page.AsSpan(_used, most);
+        }
 
-        public void Took(int count) => _length += count;
+        private void Turn()
+        {
+            _full.Add(_page.AsMemory(0, _used));
+            (_before, _page, _used) = (_before + _used, new uint[Page], 0);
+        }
+
+        public void Took(int count) => _used += count;
 
         /// <summary>One more use of the symbol, which lacks the size of its value.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -397,10 +401,18 @@ internal static class JpegWriter
             return (uint)(symbol << Below | size << ValueBits | value + (sign & (1 << size) - 1));
         }
 
-        [MethodImpl(Lanes.Hot)]
+        /// <summary>Writes all that wait.</summary>
         public void Write(ReadOnlySpan<int> words, Output file)
         {
-            var list = _list.AsSpan(0, _length);
+            foreach (var page in _full) Write(page.Span, words, file);
+            Write(_page.AsSpan(0, _used), words, file);
+            _full.Clear();
+            (_before, _used) = (0, 0);
+        }
+
+        [MethodImpl(Lanes.Hot)]
+        private static void Write(ReadOnlySpan<uint> list, ReadOnlySpan<int> words, Output file)
+        {
             while (!list.IsEmpty)
             {
                 var some = list[..Math.Min(list.Length, 4096)];
@@ -427,7 +439,6 @@ internal static class JpegWriter
                 file.Took(at, bits, count);
                 list = list[some.Length..];
             }
-            _length = 0;
         }
     }
 

@@ -151,11 +151,11 @@ internal static class Engine
                 while (sizes.Count <= halvings.Max()) sizes.Add(new(new Halved(sizes[^1].Add())));
                 var readers = halvings.Select(times => sizes[times].Add()).ToArray();
                 var several = orders.Select((order, i) => Smaller(readers[i], order, halvings[i])).ToArray();
-                if (Shared.Collect(data, several, readers) is not { } pictures || !jpeg.Sound(data)) return Damaged();
+                if (Shared.Collect(data, several, readers, orientation) is not { } pictures || !jpeg.Sound(data)) return Damaged();
                 if (jpeg.Spare(data)) Renounce();
                 for (var i = 0; i < pictures.Length; i++)
                 {
-                    Finish(pictures[i], orders[i]);
+                    results[orders[i].Index] = Save(pictures[i], orders[i], header, ct);
                     pictures[i] = null!;
                 }
                 return results;
@@ -176,7 +176,8 @@ internal static class Engine
                 rows = new Kept(upright);
             }
             var request = only.Request;
-            if (request is { Fit: not (PhotoFit.Pad or PhotoFit.Smart), MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
+            // A WebP file is made of a picture that is there whole. Nothing is gained by handing that over in rows when it had to be turned.
+            if ((orientation == 1 || request.Output == PhotoOutput.Jpeg) && request is { Fit: not (PhotoFit.Pad or PhotoFit.Smart), MaxOutputBytes: null, Output: PhotoOutput.Jpeg or PhotoOutput.WebP })
             {
                 // These two are saved as the rows come.
                 if (request.Overlay is { } overlay) rows = new Covered(rows, overlay, ct);
@@ -511,23 +512,51 @@ internal static class Turn
     [MethodImpl(Lanes.Hot)]
     public static Pixels? Upright(Rows stored, ReadOnlySpan<byte> file, int orientation)
     {
-        var (across, down) = (stored.Width, stored.Height);
-        var width = orientation >= 5 ? down : across;
-        var rgba = GC.AllocateUninitializedArray<byte>(across * down * 4);
-        var result = MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
-        // From one stored pixel to the next, and from one row to the next.
-        var (step, next) = orientation switch { 2 => (-1, width), 3 => (-1, -width), 4 => (1, -width), 5 => (width, 1), 6 => (width, -1), 7 => (-width, -1), 8 => (-width, 1), _ => (1, width) };
-        var first = (step < 0 ? (across - 1) * -step : 0) + (next < 0 ? (down - 1) * -next : 0);
-        const int Together = 16; // rows, so that every piece of memory written to is visited once and not for each pixel in it
-        var some = new byte[across * Together * 4];
-        var pixels = MemoryMarshal.Cast<byte, uint>(some.AsSpan());
-        for (var y = 0; y < down; y += Together)
+        var upright = new Turned(stored.Width, stored.Height, orientation);
+        for (var y = 0; y < stored.Height; y++)
         {
-            var rows = Math.Min(Together, down - y);
-            for (var i = 0; i < rows; i++) if (!stored.Next(file, some.AsSpan(i * across * 4, across * 4))) return null;
-            for (var x = 0; x < across; x++)
-                for (var i = 0; i < rows; i++) result[first + x * step + (y + i) * next] = pixels[i * across + x];
+            if (!stored.Next(file, upright.Row)) return null;
+            upright.Taken();
         }
-        return new(width, orientation >= 5 ? across : down, rgba);
+        return upright.Picture;
+    }
+}
+
+/// <summary>An upright photo that is filled with the rows of the stored one, from the top, so that the stored one is never there whole.</summary>
+internal sealed class Turned
+{
+    private const int Together = 16; // rows, so that every piece of memory written to is visited once and not for each pixel in it
+    private readonly int _across, _down, _step, _next, _first;
+    private readonly byte[] _some;
+    private int _y;
+
+    public Turned(int across, int down, int orientation)
+    {
+        (_across, _down) = (across, down);
+        var width = orientation >= 5 ? down : across;
+        Picture = new(width, orientation >= 5 ? across : down, GC.AllocateUninitializedArray<byte>(across * down * 4));
+        // From one stored pixel to the next, and from one row to the next.
+        (_step, _next) = orientation switch { 2 => (-1, width), 3 => (-1, -width), 4 => (1, -width), 5 => (width, 1), 6 => (width, -1), 7 => (-width, -1), 8 => (-width, 1), _ => (1, width) };
+        _first = (_step < 0 ? (across - 1) * -_step : 0) + (_next < 0 ? (down - 1) * -_next : 0);
+        _some = (_step, _next) == (1, width) ? [] : new byte[across * Together * 4];
+    }
+
+    public Pixels Picture { get; }
+
+    /// <summary>The place for the next stored row.</summary>
+    public Span<byte> Row => (_some.Length == 0 ? Picture.Rgba.AsSpan(_y * _across * 4) : _some.AsSpan(_y % Together * _across * 4))[..(_across * 4)];
+
+    /// <summary>That row is there.</summary>
+    [MethodImpl(Lanes.Hot)]
+    public void Taken()
+    {
+        _y++;
+        if (_some.Length == 0 || _y % Together > 0 && _y < _down) return;
+        var result = MemoryMarshal.Cast<byte, uint>(Picture.Rgba.AsSpan());
+        var pixels = MemoryMarshal.Cast<byte, uint>(_some.AsSpan());
+        var (from, across) = ((_y - 1) / Together * Together, _across);
+        var rows = _y - from;
+        for (var x = 0; x < across; x++)
+            for (var (i, to) = (0, _first + x * _step + from * _next); i < rows; i++, to += _next) result[to] = pixels[i * across + x];
     }
 }
