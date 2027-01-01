@@ -14,12 +14,12 @@ public static class Avif
     public static string Table(string[] kodak)
     {
         const double target = 0.95;
-        double[] qualities = [45, 62, 80];
+        double[] qualities = [30, 45, 62, 80, 92];
         NetVips.NetVips.Concurrency = 1;
         Cache.Max = 0;
         var kadr = new WithKadr();
         // Every third photo is enough here, one after another, because the time is measured as well.
-        var photos = kodak.Where((_, i) => i % 3 == 0).Select(File.ReadAllBytes).Select(f => (File: f, Pixels: Shown.Of(f))).ToArray();
+        var photos = kodak.Where((_, i) => i % 3 == 0).Select(Pictures.Plain).Select(f => (File: f, Pixels: Shown.Of(f))).ToArray();
         var exact = photos.Select(p => Judge.Exact(p.Pixels.Rgba)).ToArray();
         var encoders = new List<(string Name, Func<int, int, byte[]> Encode)> { ("Kadr", (photo, quality) => kadr.Make(photos[photo].File, 0, Format.Avif, quality)) };
         foreach (var effort in new[] { 4, 3, 2, 1, 0 })
@@ -56,8 +56,9 @@ public static class Avif
                     }
                     (sizes[q], ssim[q]) = (Math.Log(file.Length), Judge.Ssim(exact[photo], Shown.Of(file).Rgba, photos[photo].Pixels.Width, photos[photo].Pixels.Height));
                 }
-                size += Math.Exp(Quality.Between(ssim, sizes, target)) / 1024;
-                time += Quality.Between(ssim, times, target) / photos.Length;
+                if (Quality.Between(ssim, sizes, target) is not { } bytes || Quality.Between(ssim, times, target) is not { } spent) throw new InvalidDataException($"{name} does not come near {target} with these qualities.");
+                size += Math.Exp(bytes) / 1024;
+                time += spent / photos.Length;
             }
             Console.Error.WriteLine($"{name}: done");
             text.Append($"| {name} | {size:F0} | {time:F0} |\n");

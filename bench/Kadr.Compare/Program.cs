@@ -23,6 +23,7 @@ var chosen = commands.Where(args.Contains).ToArray() is { Length: > 0 } some ? s
 var output = Path.GetFullPath(Option("out", "artifacts/compare"));
 var names = Option("libraries", string.Join(',', makers.Select(m => m.Name))).Split(',').Select(n => makers.Single(m => m.Name.Equals(n, StringComparison.OrdinalIgnoreCase)).Name).ToArray();
 var (precise, only, input) = (args.Contains("--precise"), Option("work", ""), Path.Combine(output, "input"));
+if (!Work.All.Any(w => w.Name.Contains(only, StringComparison.OrdinalIgnoreCase))) { Console.Error.WriteLine($"No work has \"{only}\" in its name. There is: {string.Join("; ", Work.All.Select(w => w.Name))}."); Environment.ExitCode = 2; return; }
 Directory.CreateDirectory(input);
 
 // MagicScaler has no native code for macOS, and another library may not run on some old processor.
@@ -63,7 +64,7 @@ if (chosen.Contains("speed"))
         foreach (var mode in new[] { "one", "default" }.Where(m => Option("mode", m) == m))
             foreach (var name in names)
             {
-                var done = Start(["child", "speed", name, input, mode, precise ? "precise" : "short", only], 7200, onOneCore: mode == "one");
+                var done = Start(["child", "speed", name, input, mode, precise ? "precise" : "short", only, $"{round + 1}"], 7200, onOneCore: mode == "one");
                 if (done.Json is { } json) results.AddRange(json.Deserialize<Speed.Result[]>()!);
                 else Console.WriteLine($"{name}: {done.Error}");
                 File.WriteAllText(Path.Combine(output, "speed.json"), JsonSerializer.Serialize(results));
@@ -72,12 +73,19 @@ if (chosen.Contains("speed"))
         Write($"speed-{mode.Key}", string.Join('\n', new (string Title, Func<Speed.Result[], string> Value)[]
         {
             ("Processor time, ms, the least of all runs", r => $"{r.Min(x => x.Processor):F0}"),
-            ("Time on the clock, ms, the median", r => $"{r.Min(x => x.Median):F0}"),
+            ("Time on the clock, ms, the median", r => $"{Median([.. r.Select(x => x.Median)]):F0}"),
             ("Allocated by .NET for one result, MB", r => $"{r.Min(x => x.Allocated):F1}"),
         }.Select(t => $"| {t.Title} | {string.Join(" | ", names)} |\n|---|{string.Concat(names.Select(_ => "---|"))}\n" + string.Concat(mode.GroupBy(r => r.Work)
             .Select(w => $"| {w.Key} | {string.Join(" | ", names.Select(n => w.Where(r => r.Library == n).ToArray() is { Length: > 0 } r ? t.Value(r) : "–"))} |\n")))));
 }
 if (chosen.Contains("published")) Write("published", Published.Table(names, Option("rid", Published.Here), Path.Combine(output, "published"), Path.Combine(input, "small.jpg")));
+
+// Of the medians of all rounds.
+static double Median(double[] values)
+{
+    Array.Sort(values);
+    return (values[(values.Length - 1) / 2] + values[values.Length / 2]) / 2;
+}
 
 void Write(string name, string text)
 {
@@ -137,7 +145,7 @@ void Child(string kind, string name, string[] rest)
                 break;
             case "speed":
                 if (rest[1] == "one") library.OneThread();
-                result = Speed.Measure(name, library, rest[0], rest[1], rest[2] == "precise", rest.ElementAtOrDefault(3) ?? "").ToArray();
+                result = Speed.Measure(name, library, rest[0], rest[1], rest[2] == "precise", rest[3], rest[4]).ToArray();
                 break;
             case "avif":
                 result = Avif.Table(rest);

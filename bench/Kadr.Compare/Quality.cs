@@ -53,22 +53,34 @@ public static class Quality
     /// <summary>The encoders alone, on the Kodak photos in their own size: how large are the files that look the same.</summary>
     public static string OfEncoders(string[] names, Makers makers, string[] kodak, bool precise)
     {
-        int[] qualities = precise ? [20, 30, 40, 50, 60, 70, 75, 80, 85, 90, 94, 97] : [30, 50, 65, 80, 90, 96];
+        int[] qualities = precise ? [10, 20, 30, 40, 50, 60, 70, 75, 80, 85, 90, 94, 97, 100] : [10, 30, 50, 65, 80, 90, 96, 100];
         double[] targets = [0.95, 0.97, 0.98];
-        var photos = kodak.Select(File.ReadAllBytes).ToArray();
-        var exact = photos.Select(p => Shown.Of(p)).Select(p => (p.Width, p.Height, Values: Judge.Exact(p.Rgba))).ToArray();
+        var photos = kodak.Select(Pictures.Plain).ToArray();
+        var pixels = photos.Select(Shown.Of).ToArray();
+        var exact = pixels.Select(p => (p.Width, p.Height, Values: Judge.Exact(p.Rgba))).ToArray();
+        // An encoder can only be judged when its library has read the same pixels as the judge.
+        foreach (var name in names)
+        {
+            var library = makers.Single(m => m.Name == name).Create();
+            library.OneThread();
+            Parallel.For(0, photos.Length, p =>
+            {
+                if (!Shown.Of(library.Make(photos[p], 0, Format.Png, 80)).Rgba.AsSpan().SequenceEqual(pixels[p].Rgba)) throw new InvalidDataException($"{name} changes the pixels of {Path.GetFileName(kodak[p])} without being asked to.");
+            });
+        }
+        var all = Enumerable.Range(0, photos.Length).ToArray();
+        var at80 = Array.IndexOf(qualities, 80);
         var text = new StringBuilder();
         foreach (var format in new[] { Format.WebP, Format.Jpeg, Format.Avif })
         {
-            text.Append($"| {format}, 24 photos | KB at quality 80 | SSIM at quality 80 | {string.Join(" | ", targets.Select(t => $"KB at SSIM {t}"))} | Quality like Kadr at 80 |\n|{string.Concat(Enumerable.Repeat("---|", 4 + targets.Length))}\n");
-            double? likeKadr = null;
+            var measured = new Dictionary<string, (double Total, double[] Mean, double?[][] Sizes)>();
             foreach (var name in names)
             {
                 var library = makers.Single(m => m.Name == name).Create();
                 library.OneThread(); // the photos are already spread over the cores
                 var points = new (double Size, double Ssim)[photos.Length, qualities.Length];
                 try { library.Make(photos[0], 0, format, 80); }
-                catch (NotSupportedException) { text.Append($"| {name} | cannot write it |{string.Concat(Enumerable.Repeat(" |", 2 + targets.Length))}\n"); continue; }
+                catch (NotSupportedException) { continue; }
                 Parallel.For(0, photos.Length * qualities.Length, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, i =>
                 {
                     var (p, q) = (i / qualities.Length, i % qualities.Length);
@@ -76,14 +88,17 @@ public static class Quality
                     points[p, q] = (Math.Log(file.Length), Judge.Ssim(exact[p].Values, Shown.Of(file).Rgba, exact[p].Width, exact[p].Height));
                 });
                 Console.Error.WriteLine($"{format} by {name}: done");
-                var all = Enumerable.Range(0, photos.Length).ToArray();
-                var at80 = Array.IndexOf(qualities, 80);
-                var mean = qualities.Select((_, q) => all.Average(p => points[p, q].Ssim)).ToArray();
-                if (name == "Kadr") likeKadr = mean[at80];
-                text.Append($"| {name} | {all.Sum(p => Math.Exp(points[p, at80].Size)) / 1024:F0} | {mean[at80]:F4} |");
-                foreach (var target in targets)
-                    text.Append($" {all.Sum(p => Math.Exp(Between([.. qualities.Select((_, q) => points[p, q].Ssim)], [.. qualities.Select((_, q) => points[p, q].Size)], target))) / 1024:F0} |");
-                text.Append(likeKadr is { } like ? $" {Between(mean, [.. qualities.Select(q => (double)q)], like):F0} |\n" : " |\n");
+                measured[name] = (all.Sum(p => Math.Exp(points[p, at80].Size)) / 1024, [.. qualities.Select((_, q) => all.Average(p => points[p, q].Ssim))],
+                    [.. targets.Select(t => all.Select(p => Between([.. qualities.Select((_, q) => points[p, q].Ssim)], [.. qualities.Select((_, q) => points[p, q].Size)], t)).ToArray())]);
+            }
+            // A photo counts in a column only when every encoder gets that near to it, so that all sums are of the same photos.
+            var common = targets.Select((_, t) => all.Where(p => measured.Values.All(m => m.Sizes[t][p] is not null)).ToArray()).ToArray();
+            text.Append($"| {format}, {photos.Length} photos | KB at quality 80 | SSIM at quality 80 | {string.Join(" | ", targets.Select((t, i) => $"KB at SSIM {t}{(common[i].Length == photos.Length ? "" : $", {common[i].Length} photos")}"))} | Quality like Kadr at 80 |\n|{string.Concat(Enumerable.Repeat("---|", 4 + targets.Length))}\n");
+            foreach (var name in names)
+            {
+                if (!measured.TryGetValue(name, out var of)) { text.Append($"| {name} | cannot write it |{string.Concat(Enumerable.Repeat(" |", 2 + targets.Length))}\n"); continue; }
+                var like = measured.TryGetValue("Kadr", out var kadr) ? Between(of.Mean, [.. qualities.Select(q => (double)q)], kadr.Mean[at80]) : null;
+                text.Append($"| {name} | {of.Total:F0} | {of.Mean[at80]:F4} | {string.Join(" | ", targets.Select((_, t) => common[t].Length == 0 ? "–" : $"{common[t].Sum(p => Math.Exp(of.Sizes[t][p]!.Value)) / 1024:F0}"))} | {(like is { } q ? $"{q:F0}" : "–")} |\n");
             }
             text.Append('\n');
         }
@@ -102,10 +117,11 @@ public static class Quality
         return "?";
     }
 
-    // On the line through the two nearest points; beyond the ends, on the line through the last two.
-    public static double Between(double[] at, double[] value, double wanted)
+    /// <summary>The value on the line through the two points around the wanted one, which come in rising order. Null outside of what was measured: nothing is guessed.</summary>
+    public static double? Between(double[] at, double[] value, double wanted)
     {
-        var next = Math.Clamp(Array.FindIndex(at, a => a >= wanted) is >= 0 and var found ? found : at.Length - 1, 1, at.Length - 1);
-        return value[next - 1] + (wanted - at[next - 1]) / (at[next] - at[next - 1]) * (value[next] - value[next - 1]);
+        var next = Array.FindIndex(at, a => a >= wanted);
+        if (next < 0 || next == 0 && at[0] > wanted) return null;
+        return next == 0 ? value[0] : value[next - 1] + (wanted - at[next - 1]) / (at[next] - at[next - 1]) * (value[next] - value[next - 1]);
     }
 }

@@ -75,7 +75,7 @@ public class Speed
         return result;
     }
 
-    public static IEnumerable<Result> Measure(string name, ILibrary library, string folder, string mode, bool precise, string only)
+    public static IEnumerable<Result> Measure(string name, ILibrary library, string folder, string mode, bool precise, string only, string round)
     {
         (_name, _library, _folder, _warm) = (name, library, folder, precise ? 60 : 40);
         foreach (var work in Work.All.Where(w => w.Name.Contains(only, StringComparison.OrdinalIgnoreCase)))
@@ -85,7 +85,7 @@ public class Speed
         var job = Job.Default.WithStrategy(RunStrategy.Monitoring).WithWarmupCount(2).WithIterationCount(precise ? 20 : 12).WithToolchain(InProcessEmitToolchain.DontLogOutput);
         var config = ManualConfig.CreateEmpty().AddJob(job).AddDiagnoser(MemoryDiagnoser.Default).AddLogger(new TextLogger(Console.Error)).AddColumnProvider(BenchmarkDotNet.Columns.DefaultColumnProviders.Instance)
             .WithSummaryStyle(BenchmarkDotNet.Reports.SummaryStyle.Default.WithMaxParameterColumnWidth(60))
-            .WithArtifactsPath(Path.Combine(folder, "..", "benchmarkdotnet", $"{name}-{mode}")).AddExporter(BenchmarkDotNet.Exporters.Json.JsonExporter.Full);
+            .WithArtifactsPath(Path.Combine(folder, "..", "benchmarkdotnet", $"{name}-{mode}-{round}")).AddExporter(BenchmarkDotNet.Exporters.Json.JsonExporter.Full);
         foreach (var report in BenchmarkRunner.Run<Speed>(config).Reports)
         {
             var work = (Work)report.BenchmarkCase.Parameters["Work"];

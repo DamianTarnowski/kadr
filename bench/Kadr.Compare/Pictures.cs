@@ -49,6 +49,21 @@ public static class Pictures
         return files;
     }
 
+    /// <summary>
+    /// The photo without the chunk gAMA of its PNG. Beside it stands sRGB, which comes first by the specification of PNG, and five of the libraries do so. MagicScaler goes by gAMA, so it would start
+    /// from other colours than those its files are compared with. The pixels are not touched.
+    /// </summary>
+    public static byte[] Plain(string kodak)
+    {
+        var file = File.ReadAllBytes(kodak);
+        for (int at = 8, size; at + 12 <= file.Length; at += size + 12)
+        {
+            size = BinaryPrimitives.ReadInt32BigEndian(file.AsSpan(at));
+            if (file.AsSpan(at + 4, 4).SequenceEqual("gAMA"u8)) return [.. file.AsSpan(0, at), .. file.AsSpan(at + 12 + size)];
+        }
+        return file;
+    }
+
     /// <summary>The example of libheif. Nothing here can write such a file.</summary>
     public static Task<string> Heic(string folder) =>
         Download("https://raw.githubusercontent.com/strukturag/libheif/b97d0c2b2353c8c132f334729fc75e2d47d3763d/examples/example.heic", "7f8b363e4936c0666a25f64f3a92fda10bd8e5453be4592530b65a55dd98f3f2", folder);
