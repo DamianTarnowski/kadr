@@ -44,8 +44,10 @@ public sealed class AvifTests
         var picture = Decode(file);
         Assert.NotNull(picture);
         Assert.Equal((width, height), (picture.Width, picture.Height));
-        Assert.True(PhotoHeader.TryRead(file, out var header));
+        Assert.True(PhotoHeader.Stored(file, out var header));
         Assert.Equal(new(PhotoFormat.Avif, width, height), header);
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, new() { Output = PhotoOutput.Png }));
+        Assert.True(PhotoHeader.TryRead(file, out var seen) && seen == new PhotoHeader(PhotoFormat.Avif, done.Width, done.Height)); // some lie on their side
         Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(picture.Rgba))[..16]);
     }
 
