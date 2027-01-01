@@ -111,7 +111,7 @@ Tried and left out:
 
 ## AVIF files we write
 
-One AV1 picture in 8 bits and 4:2:0, and a second one for transparency, written from the specification in 2,950 lines and 63 KB of the library. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
+One AV1 picture in 8 bits and 4:2:0, and a second one for transparency, written from the specification in 3,000 lines. The version that brought it is 75 KB larger than the one before, with everything else that changed. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
 
 **Size at the same quality** against our lossy WebP, the average over the whole range of qualities (BD-rate). libaom is 3.12.1, in Pillow 12.1 with libavif 1.3.0, at speed 6. Smaller is better.
 
@@ -135,6 +135,19 @@ Single photos at 480 px gain between 12% and 28% by SSIMULACRA 2 and between 10%
 **Screenshots and drawings** differ a lot. A logo is 60% smaller, a cartoon 48%, a chart 37%, a table 21%, but a page of text only 7%, and at 480 px that page is 4% larger. There a lossless WebP is the better file anyway: as large as on the screen the text takes 46 KB lossless and 110 KB as AVIF at quality 80, the table 14 and 40, a page of code 34 and 80. The logo, the cartoon, the chart and a page of panels with shadows are 3 to 5 times smaller as AVIF than lossless. AV1 has tools for such pictures, palettes and copies of blocks, that our writer does not use. That is where libaom is ahead.
 
 **Time** on one thread of a laptop: 0.13 to 0.17 s for 480 px, 9 to 10 times that of WebP; 0.35 s for 768 px; 1.4 s for 1800×1012. Above 2 megapixels photos are worked out in a third of the time, which costs 4 to 6% in size: 0.9 s for 1800×1200, 4 to 6 s for 12 megapixels, 5 times that of WebP. Without that, and with blocks of 4 pixels everywhere, it was 16 to 24 s. A JPEG of 12 megapixels saved in its own size takes 240 MB as the highest of the whole process, against 88 MB as a WebP. Cancelling takes effect within some milliseconds, at 12 megapixels too. Tiles on several threads would be faster still, but a server has other requests for those.
+
+**The most time.** Above 2 megapixels the work for a pixel has a limit, so that nobody can keep a processor busy with a picture made for it. What is counted is work, not time, so the same picture makes the same file everywhere: guesses that are looked at, pixels that are transformed and numbers that are rounded. When that runs ahead of 2 to 3 times what a photo needs, the next blocks of 64 pixels get fewer tries, in four steps: first no blocks of 4 pixels, at last only squares of 16 and more with the simplest guesses. Transparency has a part of the same limit. Twelve megapixels at quality 80, seconds of processor time on one thread of a Xeon from 2013 that had other work too:
+
+| 4032×3024 | Without the limit | With it | File |
+|---|---|---|---|
+| Two sheets of photos | 17.2, 16.7 | 18.0, 16.7 | the same |
+| Two full pages of small text | 33.8, 30.1 | 33.4, 29.6 | the same |
+| Noise in colours | 26.8 | 26.7 | the same |
+| Noise in black and white | 60.3 | 36.1 | 1.2% smaller |
+| Squares of 2 pixels in random colours | 81.3 | 35.2 | 0.1% smaller |
+| The same with black and white noise as transparency | 136.8 | 38.8 | 9% larger |
+
+Noise and dense regular patterns pay for it. At 3 megapixels the black and white noise lost 1 dB (PSNR of the brightness); an invented page of letters in cells of 8×12 pixels grew by 6% and lost 1.8 dB, and a dithered slope grew by 5%. Six sheets and enlargements of photos and six pages of real text, of 2.5 to 4.4 megapixels, came out byte for byte as before.
 
 **Transparency** is a picture of its own without colours, at a fine step that does not depend on the quality. On soft and hard edges, shadows and noise no pixel was off by more than 3 of 255. A lossless WebP keeps it exactly. It may take more or less room than there: a circle with a soft edge 3.5 KB against 2.3, a shadow 4.9 against 14, and a fine pattern that repeats 119 against 0.5. Colours are not multiplied by it. Pixels that are not seen at all get the colour of those around them, as in WebP, so nothing of what they were is in the file. libavif (Pillow) and Edge show such files as they should be.
 

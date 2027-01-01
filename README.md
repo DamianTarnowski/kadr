@@ -67,18 +67,18 @@ Coming from ImageSharp, SkiaSharp or Magick.NET? [docs/moving.md](https://github
 
 ## Measured
 
-A photo of 12 megapixels becomes a small file. Milliseconds on one thread, lower is better, on an AMD EPYC 9V74 that GitHub lends to public projects, 31 December 2026, with every library used as its documentation advises:
+A photo of 12 megapixels becomes a small file. Milliseconds on one thread, lower is better, on an AMD EPYC 7763 that GitHub lends to public projects, 1 January 2027, with every library used as its documentation advises:
 
 | | Kadr | ImageSharp 3.1.12 | SkiaSharp | Magick.NET | NetVips | MagicScaler |
 |---|---|---|---|---|---|---|
-| To a WebP of 480 px | **43** | 103 | 55 | 103 | 78 | 56 |
-| To a WebP of 1920 px | 300 | 998 | 437 | 778 | 702 | **298** |
-| To a JPEG of 480 px | **30** | 51 | 39 | 89 | 59 | 41 |
-| To a JPEG of 1920 px | 111 | 139 | 202 | 563 | 428 | **70** |
-| To an AVIF of 480 px, equally good by SSIM | **141** | – | – | 460 | 795 | – |
+| To a WebP of 480 px | **53** | 132 | 65 | 125 | 95 | 68 |
+| To a WebP of 1920 px | **348** | 1209 | 527 | 998 | 887 | 355 |
+| To a JPEG of 480 px | **38** | 69 | 45 | 109 | 74 | 48 |
+| To a JPEG of 1920 px | 126 | 193 | 246 | 737 | 557 | **89** |
+| To an AVIF of 480 px, equally good by SSIM | **179** | – | – | 558 | 1163 | – |
 | MB added to a published program | **0.7** | 2.0 | 12.4 | 39.7 | 18.0 | 2.3 |
 
-Kadr and ImageSharp are C# alone, the others are native code or bring some. It is not first everywhere: MagicScaler makes a large JPEG in less time, Skia and MagicScaler need half of our memory for 1920 px, Skia reads JPEG faster on ARM, and libvips makes an AVIF about as fast as Kadr when it is asked for less effort. [docs/comparison.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/comparison.md) has all of it, also on ARM and a Mac, with what each library does to a bad file, and the program to repeat it. The single codecs are in [docs/speed.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/speed.md).
+Kadr and ImageSharp are C# alone, the others are native code or bring some. It is not first everywhere: MagicScaler makes a large JPEG in less time, Skia and MagicScaler need a little over half of our memory for a WebP of 1920 px, Skia reads JPEG faster on ARM, and libvips makes an AVIF about as fast as Kadr when it is asked for less effort. [docs/comparison.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/comparison.md) has all of it, also on ARM and a Mac, with what each library does to a bad file, and the program to repeat it. The single codecs are in [docs/speed.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/speed.md).
 
 The programs were warm. The first photos after a start take longer, while .NET compiles the code.
 
