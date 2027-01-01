@@ -77,7 +77,7 @@ var style = $"background: {photo.AverageColor}; aspect-ratio: {photo.Width} / {p
 var again = photo.Fingerprint?.DistanceTo(stored) <= 10;
 ```
 
-A fingerprint goes into a database as `(long)photo.Fingerprint.Value.Bits`, for which every one has a type, and comes back as `new PhotoFingerprint((ulong)number)`. In JSON use its `ToString()`, sixteen characters that `PhotoFingerprint.TryParse` reads: JavaScript would round the number.
+A fingerprint goes into a database as `unchecked((long?)photo.Fingerprint?.Bits)`, for which every one has a type, and comes back as `new PhotoFingerprint(unchecked((ulong)number))`. A picture of one colour has none. In JSON use its `ToString()`, sixteen characters that `PhotoFingerprint.TryParse` reads: JavaScript would round the number.
 
 ## When a photo is refused
 
@@ -87,6 +87,7 @@ var text = result switch
     PhotoResult.Done => "Saved.",
     PhotoResult.Rejected { Reason: PhotoRejection.NotSupported } => "Please send it as a JPEG.", // HEIC and others that are known but not read
     PhotoResult.Rejected { Reason: PhotoRejection.TooLarge or PhotoRejection.TooManyBytes } => "This photo is too large.",
+    PhotoResult.Rejected { Reason: PhotoRejection.OutputTooLarge or PhotoRejection.CropOutside } => "We asked for something that this photo cannot give.",
     _ => "This is not a photo we can read."
 };
 ```

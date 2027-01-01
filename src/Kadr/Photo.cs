@@ -16,7 +16,7 @@ public static class Photo
 
     /// <summary>
     /// Makes several results of one photo, for example a thumbnail, a card and a full view. They come in the order of the requests, each of them finished or
-    /// rejected on its own. The photo is read only once, which takes less time than one call for each; only for a <see cref="PhotoRequest.Document"/> it is read again when it is a JPEG or when another result is large. A small
+    /// rejected on its own. The photo is read only once, which takes less time than one call for each; only for a <see cref="PhotoRequest.Document"/> it is read again when it is a JPEG or when another result is large, and an animation that is kept is read for every result. A small
     /// result may differ from what it would be alone, though not visibly: then it is made from a photo that is already read smaller. The results wait in memory for each other,
     /// and each of them is work, so limit how many there are when that is decided outside of the application. All requests are checked before the first one is carried out.
     /// </summary>
@@ -214,7 +214,8 @@ public static class Photo
             return new(PhotoRejection.FormatNotAllowed, format == PhotoFormat.Tiff
                 ? $"TIFF files are not accepted here. {Readable} are the usual ones; an application that wants TIFF as well passes PhotoLimits.Default.Accepting(PhotoFormats.Tiff)."
                 : $"{format} files are not accepted here.");
-        if (!PhotoHeader.Stored(data, out header, ref pages))
+        // One damaged page does not stand in the way of the others.
+        if (!PhotoHeader.Stored(data, out header, ref pages) && !(page > 0 && pages is { Tables.Count: > 0 }))
         {
             var missing = pages?.Missing;
             if (format == PhotoFormat.Avif) Codecs.Avif.Size(data, out _, out missing);
@@ -253,7 +254,7 @@ public static class Photo
         if (PhotoHeader.Stored(start, out var header) && limits.Accepts(header.Format))
         {
             if (header.Width != header.Height && Exif.MayStillTurn(start, header.Format))
-                return CheckSize(header.Width, header.Height, limits) is { } no ? new(no.Reason, $"As it is stored, {no.Message}") : null;
+                return CheckSize(header.Width, header.Height, limits) is { } no ? new(no.Reason, $"As it is stored, {no.Message}") : Rare(start, header.Format);
             return CheckSize(start, header, 0, limits) ?? Rare(start, header.Format)?.From(header.Seen(start, 0));
         }
         Codecs.TiffPages? pages = null;

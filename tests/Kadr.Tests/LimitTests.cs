@@ -221,6 +221,29 @@ public sealed class LimitTests
     }
 
     [Fact]
+    public void What_follows_the_end_of_a_png_does_not_turn_it()
+    {
+        var turned = Samples.WithExif(PhotoFormat.Png, Samples.BigEndianExif(6), 80, 60);
+        var at = turned.AsSpan().IndexOf("eXIf"u8) - 4;
+        byte[] file = [.. Samples.File(PhotoFormat.Png, 80, 60), .. turned.AsSpan(at, 12 + turned[at + 3])];
+        Assert.True(PhotoHeader.TryRead(turned, out var header) && (header.Width, header.Height) == (60, 80));
+        Assert.True(PhotoHeader.TryRead(file, out header) && (header.Width, header.Height) == (80, 60));
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, new() { Crop = new(0, 0, 80, 60) }));
+        Assert.Equal((80, 60, false), (done.Width, done.Height, Photo.Inspect(file)!.IsTurned));
+    }
+
+    [Fact]
+    public void A_frame_header_without_its_parts_is_damaged()
+    {
+        foreach (var kind in new byte[] { 0xC0, 0xC3 })
+        {
+            byte[] file = [0xFF, 0xD8, 0xFF, kind, 0, 8, 8, 0, 1, 0, 1, 1, 0xFF, 0xD9];
+            Assert.False(PhotoHeader.TryRead(file, out _));
+            Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new())).Reason);
+        }
+    }
+
+    [Fact]
     public void A_page_that_is_not_there_has_no_size()
     {
         foreach (var format in new[] { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Tiff })

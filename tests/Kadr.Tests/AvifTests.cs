@@ -52,6 +52,25 @@ public sealed class AvifTests
     }
 
     [Fact]
+    public void Transparency_keeps_to_the_limits_in_every_part()
+    {
+        // A picture of 64×64, and as its transparency a grid of the same size, of which the only part is twice as wide.
+        byte[] Item(int id, string type) => Box("infe", [2, 0, 0, 0, .. Short(id), 0, 0, .. type.Select(c => (byte)c), 0]);
+        byte[] Size(int width) => Box("ispe", [0, 0, 0, 0, .. Long(width), .. Long(64)]);
+        byte[] meta = Box("meta", [0, 0, 0, 0, .. Box("pitm", [0, 0, 0, 0, 0, 1]), .. Box("iloc", [1, 0, 0, 0, 0x44, 0, .. Short(3), .. Place(1, 0, 24, 8), .. Place(2, 1, 0, 8), .. Place(3, 0, 24, 8)]),
+            .. Box("iinf", [0, 0, 0, 0, .. Short(3), .. Item(1, "av01"), .. Item(2, "grid"), .. Item(3, "av01")]),
+            .. Box("iref", [0, 0, 0, 0, .. Box("auxl", [.. Short(2), .. Short(1), .. Short(1)]), .. Box("dimg", [.. Short(2), .. Short(1), .. Short(3)])]),
+            .. Box("iprp", [.. Box("ipco", [.. Size(64), .. Size(128), .. Box("auxC", [0, 0, 0, 0, .. "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha\0"u8])]),
+                .. Box("ipma", [0, 0, 0, 0, .. Long(3), .. Short(1), 1, 1, .. Short(2), 2, 1, 3, .. Short(3), 1, 2])]),
+            .. Box("idat", [0, 0, 0, 0, .. Short(64), .. Short(64)])]);
+        byte[] file = [.. Box("ftyp", [.. "avif"u8, 0, 0, 0, 0, .. "avifmif1"u8]), .. meta];
+        Assert.Equal(new PhotoHeader(PhotoFormat.Avif, 64, 64), Photo.Inspect(file) is { MayBeTransparent: true } && PhotoHeader.TryRead(file, out var header) ? header : default);
+        var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new(), new() { MaxSide = 64 }, TestContext.Current.CancellationToken));
+        Assert.Equal(PhotoRejection.TooLarge, no.Reason);
+        Assert.Contains("128×64", no.Message);
+    }
+
+    [Fact]
     public void A_picture_that_holds_more_than_it_shows_is_refused_for_all_of_it()
     {
         var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(Sample("cropped"), new(), new() { MaxSide = 60 }, TestContext.Current.CancellationToken));
@@ -339,9 +358,10 @@ public sealed class AvifTests
             before = head.Length + meta.Length + 8;
         }
 
-        static byte[] Place(int id, int construction, int at, int length) => [.. Short(id), .. Short(construction), 0, 0, 0, 1, .. Long(at), .. Long(length)];
-        static byte[] Short(int value) => [(byte)(value >> 8), (byte)value];
-        static byte[] Long(int value) => [.. Short(value >> 16), .. Short(value)];
-        static byte[] Box(string type, byte[] inside) => [.. Long(inside.Length + 8), .. type.Select(c => (byte)c), .. inside];
     }
+
+    private static byte[] Place(int id, int construction, int at, int length) => [.. Short(id), .. Short(construction), 0, 0, 0, 1, .. Long(at), .. Long(length)];
+    private static byte[] Short(int value) => [(byte)(value >> 8), (byte)value];
+    private static byte[] Long(int value) => [.. Short(value >> 16), .. Short(value)];
+    private static byte[] Box(string type, byte[] inside) => [.. Long(inside.Length + 8), .. type.Select(c => (byte)c), .. inside];
 }

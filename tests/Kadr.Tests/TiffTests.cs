@@ -333,6 +333,20 @@ public sealed class TiffTests
     }
 
     [Fact]
+    public void A_damaged_first_page_leaves_the_others_alone()
+    {
+        var second = Sample("RGB, LZW, differences");
+        var file = TiffSample.Write(Sample("grey"), second);
+        var at = BinaryPrimitives.ReadInt32LittleEndian(file.AsSpan(4)) + 2; // the table of the first page, with twelve bytes for each of its tags
+        while (BinaryPrimitives.ReadUInt16LittleEndian(file.AsSpan(at)) != 256) at += 12;
+        file.AsSpan(at + 2, 10).Clear(); // its width
+        var results = Photo.ProcessMany(file, [Same, Same with { PageIndex = 1 }, Same with { PageIndex = 2 }], Limits, TestContext.Current.CancellationToken);
+        Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
+        Assert.Equal(second.Expected(), Png.Decode(Done(results[1]).Bytes)!.Rgba);
+        Assert.Equal(PhotoRejection.NoSuchPage, Assert.IsType<PhotoResult.Rejected>(results[2]).Reason);
+    }
+
+    [Fact]
     public void Every_page_can_be_taken()
     {
         TiffSample first = Sample("fax, 4"), second = Sample("RGB, LZW, differences") with { Orientation = 6 }, third = Sample("RGBA");

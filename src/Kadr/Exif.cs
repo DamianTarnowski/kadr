@@ -16,7 +16,7 @@ internal readonly ref struct Exif
     {
         var block = format switch
         {
-            PhotoFormat.Jpeg => InJpeg(file),
+            PhotoFormat.Jpeg => InJpeg(file, out _),
             PhotoFormat.Png => InPng(file, out _),
             PhotoFormat.WebP => Codecs.WebP.Find(file, "EXIF"u8),
             PhotoFormat.Avif => Codecs.Avif.Exif(file),
@@ -105,34 +105,41 @@ internal readonly ref struct Exif
 
     private int Short(ReadOnlySpan<byte> from) => _little ? BinaryPrimitives.ReadUInt16LittleEndian(from) : BinaryPrimitives.ReadUInt16BigEndian(from);
 
-    private static ReadOnlySpan<byte> InJpeg(ReadOnlySpan<byte> file)
+    private static ReadOnlySpan<byte> InJpeg(ReadOnlySpan<byte> file, out bool settled)
     {
-        for (var at = 2; at + 4 <= file.Length && file[at] == 0xFF;)
+        settled = false;
+        for (var at = 2; file.Length - at >= 4 && file[at] == 0xFF;)
         {
             var marker = file[at + 1];
             if (marker == 0xFF) { at++; continue; }
             if (marker is 0x01 or (>= 0xD0 and <= 0xD7)) { at += 2; continue; }
-            if (marker is 0xD8 or 0xD9 or 0xDA) break;
+            settled = marker is 0xD8 or 0xD9 or 0xDA;
+            if (settled) break;
             var length = BinaryPrimitives.ReadUInt16BigEndian(file[(at + 2)..]);
-            if (length < 2 || at + 2 + length > file.Length) break;
+            if (length < 2 || length > file.Length - at - 2) break;
             var body = file.Slice(at + 4, length - 2);
-            if (marker == 0xE1 && body.StartsWith("Exif\0\0"u8)) return body;
+            if (marker == 0xE1 && body.StartsWith("Exif\0\0"u8))
+            {
+                settled = true;
+                return body;
+            }
             at += 2 + length;
         }
         return default;
     }
 
     /// <summary>
-    /// Whether a file of which only the <paramref name="start"/> has come may still say that it lies on its side. A PNG has to say so before its pixels, and a WebP says at the
-    /// beginning that EXIF will follow at the end.
+    /// Whether a file of which only the <paramref name="start"/> has come may still say that it lies on its side. A JPEG and a PNG have to say so before their pixels, and a WebP
+    /// says at the beginning that EXIF will follow at the end.
     /// </summary>
     public static bool MayStillTurn(ReadOnlySpan<byte> start, PhotoFormat format)
     {
         if (format == PhotoFormat.WebP)
             return start.Length > 20 && start[12..16].SequenceEqual("VP8X"u8) && (start[20] & 8) != 0 && BinaryPrimitives.ReadUInt32LittleEndian(start[4..]) > start.Length - 8
                 && Codecs.WebP.Find(start, "EXIF"u8).IsEmpty;
-        if (format != PhotoFormat.Png) return false;
-        InPng(start, out var settled);
+        var settled = true;
+        if (format == PhotoFormat.Jpeg) InJpeg(start, out settled);
+        else if (format == PhotoFormat.Png) InPng(start, out settled);
         return !settled;
     }
 
@@ -144,7 +151,7 @@ internal readonly ref struct Exif
             var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
             var type = file.Slice(at + 4, 4);
             settled |= type.SequenceEqual("IDAT"u8);
-            if (length > file.Length - at - 12) break;
+            if (length > file.Length - at - 12 || type.SequenceEqual("IEND"u8)) break; // what follows the end is no part of the picture
             if (type.SequenceEqual("eXIf"u8))
             {
                 settled = true;

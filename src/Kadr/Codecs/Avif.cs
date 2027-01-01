@@ -73,8 +73,12 @@ internal static class Avif
         if (AvifFile.Read(file) is not { } avif) return null;
         var picture = Open(file, avif, avif.Main, long.MaxValue, check: false);
         missing = avif.Missing;
-        if (picture is not null) stored = Stored(picture);
-        return picture is not null && Seen(file, avif, picture) is { } seen ? (seen.Width, seen.Height) : null;
+        if (picture is null) return null;
+        stored = Stored(picture);
+        // Transparency is a picture of its own, and its parts may reach further beyond the edge.
+        if (avif.Alpha(file, avif.Main) is { } id && Open(file, avif, id, long.MaxValue, check: false) is { } alpha)
+            stored = (Math.Max(stored.Width, Stored(alpha).Width), Math.Max(stored.Height, Stored(alpha).Height));
+        return Seen(file, avif, picture) is { } seen ? (seen.Width, seen.Height) : null;
     }
 
     /// <summary>How the picture has to be turned and mirrored, in the numbers of EXIF. What EXIF itself says does not count in this format.</summary>

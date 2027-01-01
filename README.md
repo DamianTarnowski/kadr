@@ -102,7 +102,7 @@ All of it is in this repository, written from the specifications.
 
 **HDR** photos that phones save as JPEG are read as the ordinary picture they hold for other programs. A PNG or AVIF in HDR colours (PQ or HLG) is made darker where it is too bright for an ordinary screen, with the rest left as it is.
 
-It runs wherever .NET does, and works with trimming and NativeAOT: a whole native program that makes thumbnails takes 2.8 MB on Windows.
+It runs wherever .NET does on a little-endian processor, which is everywhere but on IBM mainframes, and works with trimming and NativeAOT: a whole native program that makes thumbnails takes 2.8 MB on Windows.
 
 ## Status
 

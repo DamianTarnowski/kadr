@@ -19,7 +19,7 @@ AVIF files, written by our own encoder.
 - A fax of group 3 with damaged rows is read: such a row is replaced by the one before it, up to one row in twenty and five together. It was refused as a whole.
 - A fax with 204 columns and 98 rows to the inch no longer comes out flat. Every row counts twice, in `Photo.Inspect`, crops and limits as well.
 - Saving a PNG takes 1 MB less memory, and a thumbnail of 128 px is written about an eighth faster. The files are the same to the byte.
-- `MaxOutputBytes` no longer refuses a WebP or JPEG that would fit at a quality just above `MinQuality`. Now and then such a file is a few bytes smaller than one at the lowest quality. It only mattered where the limit was that close, and only files of up to 8 kB are tried more often for it.
+- `MaxOutputBytes` refuses fewer small WebP and JPEG files. Now and then a file is a few bytes smaller at a quality just above `MinQuality` than at the lowest one, so when that is hardly too large, some others are tried as well. That is done for files of up to 8 kB.
 
 The public API was reviewed before 1.0, in which it will be kept.
 
@@ -28,6 +28,7 @@ The public API was reviewed before 1.0, in which it will be kept.
 - `PhotoHeader`, which is the `Source` of a result and what `PhotoHeader.TryRead` gives, has the size as people see the photo, like `Photo.Inspect`. It was the stored one, so for most upright photos from phones the two numbers change places. Where the start of a stream is enough to refuse a file but does not tell which way up it is, `Source` is null, and for a page that is not there as well.
 - A crop that begins left of the photo or above it is refused as `CropOutside`, as one that ends beyond it was. It threw an exception.
 - What was asked for and not the photo is too large: a side too long for the format of the result and a `Pad` over the limits are `OutputTooLarge`. They were `TooLarge`.
+- What follows the end of a PNG no longer turns it on its side, a damaged first page of a TIFF no longer stands in the way of the others, and the transparency of an AVIF keeps to `MaxSide` in every part that is read.
 - A JPEG with arithmetic coding, with 12 bits a colour or without losses is `NotSupported`. It was called damaged.
 - A `PhotoRequest` can be kept as JSON, all but its `Overlay`. It threw an exception.
 - `ProcessAsync` and `ProcessManyAsync` throw at once when the request makes no sense, and not when they are awaited, which matters to code that first collects the tasks. A call that is already cancelled does not touch the stream, and neither does one without requests.
