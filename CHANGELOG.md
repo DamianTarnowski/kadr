@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0 (not released yet)
+
+The library of 0.1.0-preview.7 with a promise: code that compiles and works with 1.0 does so with every 1.x. [docs/versions.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/versions.md) says what that covers and what may still change.
+
+- Install it without `--prerelease`.
+- Coming from a preview before 0.1.0-preview.7? What has to change in your code is marked below.
+
 ## 0.1.0-preview.7 (not released yet)
 
 AVIF files, written by our own encoder.
