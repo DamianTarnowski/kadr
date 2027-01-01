@@ -30,6 +30,7 @@ if (result is PhotoResult.Done photo) await output.WriteAsync(photo.Bytes);
 | `ExifProfile = null` and the like | always done |
 | `WebpEncoder`, `JpegEncoder`, `PngEncoder` | `PhotoRequest.Output` and `Quality` |
 | `WebpFileFormatType.Lossless` | `PhotoOutput.WebPLossless` |
+| `WebpEncoder` without `FileFormat`, for a PNG | `PhotoOutput.Auto`, see [below](#what-will-be-different) |
 | `Clone` for every size | `Photo.ProcessMany` |
 | `Image.LoadPixelData<Bgra32>` | `new PhotoPixels(bytes, width, height, PhotoPixelFormat.Bgra)` |
 | `UnknownImageFormatException`, `InvalidImageContentException` | `PhotoResult.Rejected` and its `Reason` |
@@ -100,6 +101,7 @@ var result = Photo.Process(bytes, new PhotoRequest { Width = 480, Height = 480, 
 - **Fewer files get in.** 30 MB, 64 million pixels and the formats in the table of the README. Set `PhotoLimits` when that is too little, or too much. `Rejected.Source` tells how large a photo that was refused is, if the file got as far as that.
 - **An animation becomes its first frame**, unless `KeepAnimation` is set for a GIF or WebP. ImageSharp keeps all frames by itself, SkiaSharp the first one.
 - **The files are not the same byte for byte.** Colours of a photo with a profile of its own (every iPhone writes Display P3) become right for every program, and may look different from before when the old code dropped the profile.
+- **Logos may lose their sharp edges.** ImageSharp 3.1.12 saves a PNG as lossless WebP when `WebpEncoder.FileFormat` is not set, whatever `Quality` says. `PhotoOutput.WebP` is always lossy. Ask for `PhotoOutput.Auto` when the file is a PNG: a logo or drawing stays lossless, and a photo becomes a much smaller file than before.
 - **A small photo is saved anew**, unless `KeepEncoded` is set. Use that where the code skipped photos that were small enough: the picture stays as it is and only the metadata goes, also the place where it was taken. That works for a photo that is in the format you ask for, upright and in sRGB, and not for AVIF.
 
 ## A safe order
