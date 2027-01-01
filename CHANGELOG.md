@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0-preview.7 (not released yet)
+## 0.1.0-preview.7 (2027-01-01)
 
 AVIF files, written by our own encoder.
 
