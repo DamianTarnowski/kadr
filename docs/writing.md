@@ -111,7 +111,7 @@ Tried and left out:
 
 ## AVIF files we write
 
-One AV1 picture in 8 bits and 4:2:0, and a second one for transparency, written from the specification in 3,000 lines, which make the library some 65 KB larger. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
+One AV1 picture in 8 bits and 4:2:0, and a second one for transparency, written from the specification in 3,000 lines. The version that brought it is 75 KB larger than the one before, with everything else that changed. It was to stay only if files were at least 15% smaller than our WebP at the same quality and a photo of 480 px took less than 0.3 s on one thread.
 
 **Size at the same quality** against our lossy WebP, the average over the whole range of qualities (BD-rate). libaom is 3.12.1, in Pillow 12.1 with libavif 1.3.0, at speed 6. Smaller is better.
 
