@@ -383,7 +383,7 @@ public sealed class AvifWriterTests
         // As transparency, where the steps are finest.
         var plane = new ushort[(Width + 63 & ~63) * (Height + 63 & ~63)];
         for (var i = 0; i < plane.Length; i++) plane[i] = (ushort)(noise == "black and white" ? random.Next(2) * 255 : random.Next(256));
-        Av1Writer.Encode([plane], Width, Height, 10, out writer, Ct);
+        Av1Writer.Encode([plane], Width, Height, 10, Av1Writer.ClearPerPixel, out writer, Ct);
         Assert.InRange(writer.Work, Width * Height, writer.MostWork);
     }
 
