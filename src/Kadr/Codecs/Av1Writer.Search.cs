@@ -110,13 +110,13 @@ internal sealed partial class Av1Writer
     private bool _drawn, _quick;
 
     /// <summary>How many ways are worked out in full, at most.</summary>
-    private int LightTries => _quick ? 1 : 3;
-    private int ColourTries => _quick ? 1 : 2;
-    private int Splits => _quick ? 0 : 2;
+    private int LightTries => _quick || _haste > 1 ? 1 : 3;
+    private int ColourTries => _quick || _haste > 1 ? 1 : 2;
+    private int Splits => _quick || _haste > 1 ? 0 : 2;
 
     /// <summary>How many bits a block without numbers, and one with them, may cost for every 4×4 pixels to be left whole.</summary>
-    private float EmptyBits => _quick ? 2 : 1;
-    private float WholeBits => _quick ? 12 : 6;
+    private float EmptyBits => _quick || _haste > 2 ? 2 : 1;
+    private float WholeBits => _quick || _haste > 2 ? 12 : 6;
 
     [MethodImpl(Lanes.Hot)]
     private void Judge(int row, int column)
@@ -131,7 +131,9 @@ internal sealed partial class Av1Writer
             for (var x = 1; x < line.Length; x++) if (line[x] == line[x - 1] || line[x] == over[x]) same++;
         }
         _drawn = same >= Same * (wide - 1) * (high - 1);
-        _quick = !_drawn && (long)_header.Width * _header.Height > Large;
+        var large = (long)_header.Width * _header.Height > Large;
+        _quick = !_drawn && large;
+        if (large) Hurry(row, column);
     }
 
     // ---- Division. Errors are counted here in what a bit is worth where they are, as the steps differ from block to block. ----
@@ -145,7 +147,7 @@ internal sealed partial class Av1Writer
         var (down, across) = (row + half < _rows, column + half < _columns);
         Span<float> prices = stackalloc float[4];
         WayPrices(row, column, log, down, across, prices);
-        if (log == 1 && !_drawn) prices[1..].Fill(float.PositiveInfinity);
+        if (log == 1 && (!_drawn || _haste > 0) || log == 2 && _haste > 2 && down && across) prices[1..].Fill(float.PositiveInfinity);
         node.Around.Keep(this, row, column, 2 * half, 2 * half);
         var (best, last, clean) = (limit, -1, true);
         node.Way = -1;
@@ -180,7 +182,7 @@ internal sealed partial class Av1Writer
         }
         for (var way = 1; way < 3; way++)
         {
-            if (!(prices[way] < best) || divided < whole * (1 - SplitGate) || _quick && divided < float.PositiveInfinity) continue;
+            if (!(prices[way] < best) || divided < whole * (1 - SplitGate) || (_quick || _haste > 0) && divided < float.PositiveInfinity) continue;
             Begin(way);
             var (size, first) = (T.Parts[way * 5 + log - 1], way * 2 - 1);
             _hints = looked ? node.Looks : null;
@@ -222,7 +224,7 @@ internal sealed partial class Av1Writer
         int bottom = Math.Min(row + size, _rows) >> 1, right = Math.Min(column + size, _columns) >> 1;
         for (var y = row >> 1; y < bottom; y++)
             for (var x = column >> 1; x < right; x++, count++) sum += _calm[y * wide + x];
-        return sum / count > (_quick ? 1.5f : 2) * MathF.Log2(T.Ac[_header.Quantizer] / 8f);
+        return sum / count > (_quick || _haste > 2 ? 1.5f : 2) * MathF.Log2(T.Ac[_header.Quantizer] / 8f);
     }
 
     private void WayPrices(int row, int column, int log, bool down, bool across, Span<float> to)
@@ -446,7 +448,7 @@ internal sealed partial class Av1Writer
         if (_looks is not null) for (var mode = 0; mode <= Paeth; mode++) _looks[mode] = found[mode].Cost;
         var lead = float.PositiveInfinity;
         foreach (var one in found[..count]) lead = Math.Min(lead, one.Cost);
-        if (mayTurn)
+        if (mayTurn && _haste < 4)
             for (var i = 0; i < 2; i++)
             {
                 var (best, at) = (float.PositiveInfinity, -1);
@@ -460,7 +462,7 @@ internal sealed partial class Av1Writer
                 Look(source, found, at, middle - 1, -1);
                 Look(source, found, at, middle + 1, -1);
             }
-        if (mayFilter && !_quick && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, found, 0, 0, filter);
+        if (mayFilter && !_quick && _haste < 4 && Math.Min(found[0].Cost, Math.Min(found[Smooth].Cost, found[Paeth].Cost)) <= lead * (1 + FilterGate)) for (var filter = 0; filter < 5; filter++) Look(source, found, 0, 0, filter);
 
         var result = limit;
         for (var i = 0; i < LightTries; i++)
@@ -476,7 +478,7 @@ internal sealed partial class Av1Writer
         if (result >= limit) return float.PositiveInfinity;
         {
             var price = _steps.Worth * ModePrice(block.Mode, block.Angle, block.Filter);
-            if (!_quick && Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5 && block.Ends[0] > 0)
+            if (!_quick && _haste < 4 && Math.Max(T.TxWide[tx], T.TxHigh[tx]) < 5 && block.Ends[0] > 0)
             {
                 var cost = TryLight(block.Mode, block.Angle, block.Filter, tx, price, result, AllKinds & ~(1 | 1 << T.ModeTx[block.Mode]));
                 if (cost < result) result = Take(block, cost);
@@ -506,6 +508,7 @@ internal sealed partial class Av1Writer
 
         void Look(ReadOnlySpan<ushort> source, Span<(float, int, int, int)> found, int mode, int angle, int filter)
         {
+            _work += LookWork;
             Predict(0, mode, angle, filter, wide, high, _guess, wide);
             found[count++] = (Av1Forward.Rough(source, stride, _guess, wide, high) + _steps.WorthRough * ModePrice(mode, angle, filter), mode, angle, filter);
         }
@@ -570,6 +573,7 @@ internal sealed partial class Av1Writer
                     if ((ready >> columns & 1) == 0) Av1Forward.Columns(differences, tx, columns, _halfway[columns], _turning);
                     ready |= 1 << columns;
                     Av1Forward.Rows(_halfway[columns], tx, Av1Forward.OfRows(one), _ofKinds[k], _turning);
+                    _work += differences.Length;
                     var rough = Estimate(_ofKinds[k].AsSpan(0, numbers), _steps.For(0, tx, one)) + worth * (set == 0 ? 0 : prices[set + k]);
                     if (rough < guess) (chosen, guess) = (k, rough);
                 }
@@ -671,6 +675,7 @@ internal sealed partial class Av1Writer
             {
                 var (mode, angle) = i < 13 ? (i, 0) : i == 13 ? (FromLight, 0) : (block.Mode, block.Angle);
                 if (i == 13 && !mayUseLight || i == 14 && (block.Angle == 0 || block.Mode is 0 or > Steep)) continue;
+                _work += LookWork;
                 Predict(plane, mode, angle, -1, wide, high, _guess, wide);
                 if (mode == FromLight)
                 {
@@ -708,6 +713,7 @@ internal sealed partial class Av1Writer
                 Av1Forward.Differences(plane == 1 ? sources.First : sources.Second, stride, _guess, wide, wide, high, differences);
                 Av1Forward.Columns(differences, tx, Av1Forward.OfColumns(kind), _halfway[0], _turning);
                 Av1Forward.Rows(_halfway[0], tx, Av1Forward.OfRows(kind), _ofKinds[0], _turning);
+                _work += area;
                 var above = _above.Levels[plane].AsSpan(column, wide >> 2);
                 var left = _left.Levels[plane].AsSpan(row & 15, high >> 2);
                 var noneContext = NoneContext(plane, tx, above, left);

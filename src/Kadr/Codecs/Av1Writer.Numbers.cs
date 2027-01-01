@@ -143,6 +143,7 @@ internal sealed partial class Av1Writer
 
         var order = p.Order;
         while (rounded[order[last]] == 0) last--;
+        _work += (last + 1) * NumberWork;
         var small = _small.AsSpan(0, p.Stride * ((1 << p.LogHigh) + 4));
         var least = _least.AsSpan(0, small.Length);
         small.Clear();
