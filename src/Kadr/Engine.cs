@@ -65,10 +65,15 @@ internal static class Engine
     /// One result for every request, all of them for the same page, which a TIFF has a <paramref name="table"/> for. The photo is read once, as large as the largest of them needs, unless its pixels are <paramref name="ready"/>.
     /// Those are written over.
     /// </summary>
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Leftover? left = null, Pixels? ready = null) =>
+        Process(data, header, table, requests, limits, ct, out _, left, ready);
+
+    /// <summary>Also tells whether the TIFF decoder ran, including a failed attempt.</summary>
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, out bool attemptedTiff, Leftover? left = null, Pixels? ready = null)
     {
+        attemptedTiff = false;
         if (Motion.Wanted(data, header, requests, out var reel)) return Motion.Process(data, header, reel, requests, limits, ct);
-        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, table, requests, limits, ct, ready);
+        if (Documents.Paper.Wanted(requests)) return Documents.Paper.Process(data, header, table, requests, limits, ct, out attemptedTiff, ready);
         var results = new PhotoResult[requests.Length];
         var orientation = new Exif(data, header.Format, table).Orientation;
         var orders = new List<Order>(requests.Length);
@@ -101,6 +106,7 @@ internal static class Engine
         }
         var jpeg = header.Format == PhotoFormat.Jpeg ? Jpeg.Open(data, scale, header.Pixels, ct, colour is { Ink: true }, all) : null;
         string? missing = null;
+        attemptedTiff = header.Format == PhotoFormat.Tiff && ready is null;
         var picture = header.Format == PhotoFormat.Jpeg ? null : ready ?? Decode(data, header, table, limits, ref colour, out missing, ct);
         if (jpeg is null && picture is null)
         {

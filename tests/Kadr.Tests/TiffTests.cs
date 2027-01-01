@@ -425,6 +425,48 @@ public sealed class TiffTests
         bool[] Read(long most) => [.. Photo.ProcessMany(file, requests, Limits with { MaxTotalPagePixels = most }, TestContext.Current.CancellationToken).Select(result => result is PhotoResult.Done)];
     }
 
+    [Theory, InlineData(false, false), InlineData(true, false), InlineData(false, true), InlineData(true, true)]
+    public async Task A_page_refused_before_decoding_does_not_spend_pixels(bool document, bool pad)
+    {
+        var page = Sample("RGB");
+        var file = TiffSample.Write(page, page);
+        var limits = Limits with { MaxTotalPagePixels = page.Width * page.Height, MaxPixels = 10_000 };
+        var first = Same with { Document = document ? new() : null };
+        var bad = pad ? first with { Fit = PhotoFit.Pad, Width = 150, Height = 150 }
+                      : first with { Crop = new(page.Width, 0, 1, 1) };
+        var second = Same with { PageIndex = 1 };
+        var ct = TestContext.Current.CancellationToken;
+        var expected = Done(Photo.Process(file, second, limits, ct));
+        using var stream = new MemoryStream(file);
+        Check(Photo.ProcessMany(file, [bad, bad, second], limits, ct));
+        Check(await Photo.ProcessManyAsync(stream, [bad, bad, second], limits, ct));
+
+        // One valid request on page zero must charge it, even when another fails.
+        var mixed = Photo.ProcessMany(file, [bad, first, second], limits, ct);
+        Done(mixed[1]);
+        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(mixed[2]).Reason);
+
+        void Check(IReadOnlyList<PhotoResult> results)
+        {
+            Assert.Equal(pad ? PhotoRejection.TooLarge : PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
+            Assert.Equal(expected.Bytes, Done(results[2]).Bytes);
+        }
+    }
+
+    [Theory, InlineData(false), InlineData(true)]
+    public void A_page_refused_after_decoding_still_spends_its_pixels(bool document)
+    {
+        var page = Sample("RGB");
+        var file = TiffSample.Write(page, page);
+        var limits = Limits with { MaxTotalPagePixels = page.Width * page.Height };
+        var first = Same with { MaxOutputBytes = 1, Document = document ? new() : null };
+        var outside = Same with { Crop = new(page.Width, 0, 1, 1) };
+        var results = Photo.ProcessMany(file, [outside, first, Same with { PageIndex = 1 }], limits, TestContext.Current.CancellationToken);
+        Assert.Equal(PhotoRejection.CropOutside, Assert.IsType<PhotoResult.Rejected>(results[0]).Reason);
+        Assert.Equal(PhotoRejection.OutputTooLarge, Assert.IsType<PhotoResult.Rejected>(results[1]).Reason);
+        Assert.Equal(PhotoRejection.TooLarge, Assert.IsType<PhotoResult.Rejected>(results[2]).Reason);
+    }
+
     /// <summary>The same sheet as a photo, on the second page.</summary>
     [Fact]
     public void A_sheet_of_paper_is_found_on_its_page()

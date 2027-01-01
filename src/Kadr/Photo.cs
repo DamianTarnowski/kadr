@@ -61,8 +61,7 @@ public static class Photo
         limits = Checked(limits);
         cancellationToken.ThrowIfCancellationRequested();
         Codecs.TiffPages? pages = null;
-        var read = 0L;
-        return Check(data, pageIndex, limits, ref pages, ref read, out var header, out var table) is null ? Documents.Paper.Find(data, header, table, limits, cancellationToken) : null;
+        return Check(data, pageIndex, limits, ref pages, 0, out var header, out var table) is null ? Documents.Paper.Find(data, header, table, limits, cancellationToken) : null;
     }
 
     /// <summary>
@@ -116,9 +115,12 @@ public static class Photo
 
     private static PhotoResult[] Page(ReadOnlySpan<byte> data, int page, PhotoRequest[] requests, PhotoLimits limits, ref Codecs.TiffPages? pages, ref long read, CancellationToken ct)
     {
-        var made = Check(data, page, limits, ref pages, ref read, out var header, out var table) is { } no ? All(no, requests) : Engine.Process(data, header, table, requests, limits, ct);
-        From(header, made);
-        return made;
+        if (Check(data, page, limits, ref pages, read, out var header, out var table) is { } no)
+            return From(header, All(no, requests));
+        var made = Engine.Process(data, header, table, requests, limits, ct, out var attemptedTiff);
+        // Keep the reservation only if a decoder actually started on the page.
+        if (attemptedTiff) read += header.Pixels;
+        return From(header, made);
     }
 
     private static PhotoResult[] Run(PhotoPixels pixels, PhotoRequest[] requests, PhotoLimits limits, CancellationToken ct)
@@ -182,7 +184,7 @@ public static class Photo
 
     /// <summary>Why the file is turned away, or null. For all pages of a TIFF it is called with the same <paramref name="pages"/>, which are looked for the first time, and with the
     /// pixels of those <paramref name="read"/> so far. The table is that of the page.</summary>
-    private static PhotoResult.Rejected? Check(ReadOnlySpan<byte> data, int page, PhotoLimits limits, ref Codecs.TiffPages? pages, ref long read, out PhotoHeader header, out int table)
+    private static PhotoResult.Rejected? Check(ReadOnlySpan<byte> data, int page, PhotoLimits limits, ref Codecs.TiffPages? pages, long read, out PhotoHeader header, out int table)
     {
         (header, table) = (default, 0);
         if (data.IsEmpty) return new(PhotoRejection.Empty, "The file is empty.");
@@ -209,7 +211,6 @@ public static class Photo
             if (CheckSize(width, height, limits) is { } large) return large;
             if (read + header.Pixels > limits.MaxTotalPagePixels)
                 return new(PhotoRejection.TooLarge, $"With the page with the index {page}, one call would read {read + header.Pixels} pixels, over the limit of {limits.MaxTotalPagePixels} for all pages together. Ask for it in another call.");
-            read += header.Pixels;
             return null;
         }
         if (CheckSize(header.Width, header.Height, limits) is { } no) return no;
@@ -226,8 +227,7 @@ public static class Photo
         if (PhotoHeader.DetectFormat(start) == PhotoFormat.Tiff && limits.Formats.Contains(PhotoFormat.Tiff)) return null;
         if (PhotoHeader.TryRead(start, out var header) && limits.Formats.Contains(header.Format)) return CheckSize(header.Width, header.Height, limits)?.From(header);
         Codecs.TiffPages? pages = null;
-        var read = 0L;
-        return Check(start, 0, limits, ref pages, ref read, out _, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
+        return Check(start, 0, limits, ref pages, 0, out _, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
     }
 
     /// <summary>For an AVIF or TIFF that holds what cannot be read here. That is not the fault of the file.</summary>

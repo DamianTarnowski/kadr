@@ -14,15 +14,16 @@ internal static class Paper
     }
 
     /// <summary>Requests without a document go back to the engine together, the others are made one after another, each as if it were the only one. The sheet is looked for once.</summary>
-    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, Pixels? ready = null)
+    public static PhotoResult[] Process(ReadOnlySpan<byte> data, PhotoHeader header, int table, ReadOnlySpan<PhotoRequest> requests, PhotoLimits limits, CancellationToken ct, out bool attemptedTiff, Pixels? ready = null)
     {
+        attemptedTiff = false;
         var results = new PhotoResult[requests.Length];
         var left = new Engine.Leftover { Tried = ready is not null, Picture = ready };
         List<PhotoRequest> plain = [];
         foreach (var request in requests) if (request.Document is null) plain.Add(request);
         if (plain.Count > 0)
         {
-            var made = Engine.Process(data, header, table, plain.ToArray(), limits, ct, left, ready);
+            var made = Engine.Process(data, header, table, plain.ToArray(), limits, ct, out attemptedTiff, left, ready);
             for (int i = 0, next = 0; i < results.Length; i++) if (requests[i].Document is null) results[i] = made[next++];
         }
         var source = new Source(data, header, table, limits, ct, left);
@@ -62,6 +63,7 @@ internal static class Paper
             }
             results[i] = Make(data, source, requests[i], i, crop, sheet, doubt, turned, limits, ct);
         }
+        attemptedTiff |= header.Format == PhotoFormat.Tiff && ready is null && left.Tried;
         return results;
 
         Spot Corner(PhotoPoint p) => new(p.X * source.Width, p.Y * source.Height);
