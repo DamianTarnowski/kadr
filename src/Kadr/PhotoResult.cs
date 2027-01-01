@@ -22,7 +22,8 @@ public enum PhotoRejection
     FormatNotAllowed = 4,
 
     /// <summary>
-    /// The photo has more pixels or a longer side than <see cref="PhotoLimits"/> let in or, when <see cref="PhotoRequest.KeepAnimation"/> is asked for, more frames.
+    /// The photo has more pixels or a longer side than <see cref="PhotoLimits"/> let in or, when <see cref="PhotoRequest.KeepAnimation"/> is asked for, more frames or more pixels in
+    /// all of them.
     /// </summary>
     TooLarge = 5,
 
@@ -33,8 +34,8 @@ public enum PhotoRejection
     CropOutside = 7,
 
     /// <summary>
-    /// The photo is fine, but what was asked for is too large: more bytes than <see cref="PhotoRequest.MaxOutputBytes"/>, a side that is too long for the format of the result, or
-    /// a <see cref="PhotoFit.Pad"/> larger than <see cref="PhotoLimits"/> let a photo be.
+    /// The photo is fine, but what was asked for is too large: more bytes than <see cref="PhotoRequest.MaxOutputBytes"/>, more than the format of the result can hold,
+    /// as 16,384 pixels to a side are for a lossy WebP, or a <see cref="PhotoFit.Pad"/> larger than <see cref="PhotoLimits"/> let a photo be.
     /// </summary>
     OutputTooLarge = 8,
 
@@ -133,7 +134,8 @@ public abstract class PhotoResult
         /// <summary>Why, for the log.</summary>
         public string Message { get; }
 
-        /// <summary>What came in, for example to tell people how large their photo is, with the size as they see it; null when the file was turned away before that was known.</summary>
+        /// <summary>What came in, for example to tell people how large their photo is, with the size as they see it; null when the file was turned away before that was known. Of a stream that is turned away by its first bytes, a PNG or WebP
+        /// may say only later that it lies on its side.</summary>
         public PhotoHeader? Source { get; private init; }
 
         internal Rejected From(PhotoHeader source) => Source is null && source.Width > 0 ? new(Reason, Message) { Source = source } : this;

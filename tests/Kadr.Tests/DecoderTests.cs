@@ -394,7 +394,7 @@ public sealed class DecoderTests
         // All frames up to the first damaged one.
         static Pixels? Moving(ReadOnlySpan<byte> file)
         {
-            if (!PhotoHeader.TryRead(file, out var header) || header.Pixels > 100_000 || Reel.Of(file, header) is not { Frames: > 0 and var frames } || frames != Photo.Inspect(file)!.Frames) return null;
+            if (!PhotoHeader.Stored(file, out var header) || header.Pixels > 100_000 || Reel.Of(file, header) is not { Frames: > 0 and var frames } || frames != Photo.Inspect(file)!.Frames) return null;
             var animation = new Animation(header);
             for (var i = 0; i < Math.Min(frames, 8); i++) if (!animation.Next(file, default)) return null;
             return animation.Canvas;

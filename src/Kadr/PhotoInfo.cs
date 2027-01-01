@@ -55,7 +55,7 @@ public sealed record PhotoInfo
     internal static PhotoInfo? Of(ReadOnlySpan<byte> file)
     {
         TiffPages? pages = null;
-        if (!PhotoHeader.TryRead(file, out var header, ref pages)) return null;
+        if (!PhotoHeader.Stored(file, out var header, ref pages)) return null;
         var table = pages?.First ?? 0;
         var exif = new Exif(file, header.Format, table);
         var turned = exif.Orientation >= 5;

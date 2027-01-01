@@ -151,12 +151,16 @@ public sealed class LimitTests
     }
 
     [Theory, InlineData(0xC3, 8), InlineData(0xC5, 8), InlineData(0xC7, 8), InlineData(0xC9, 8), InlineData(0xCA, 8), InlineData(0xCB, 8), InlineData(0xCD, 8), InlineData(0xCF, 8), InlineData(0xC1, 12)]
-    public void A_rare_kind_of_jpeg_is_not_called_damaged(byte marker, byte bits)
+    public async Task A_rare_kind_of_jpeg_is_not_called_damaged(byte marker, byte bits)
     {
         var file = Samples.File(PhotoFormat.Jpeg);
         var frame = file.AsSpan().IndexOf((ReadOnlySpan<byte>)[0xFF, 0xC0]);
         (file[frame + 1], file[frame + 4]) = (marker, bits);
         Assert.Equal(PhotoRejection.NotSupported, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small)).Reason);
+        Assert.Equal(PhotoRejection.NotSupported, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new() { PageIndex = 1 })).Reason);
+        using var slow = new Trickle([.. file, .. new byte[1_000_000]]);
+        Assert.Equal(PhotoRejection.NotSupported, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(slow, Small, cancellationToken: TestContext.Current.CancellationToken)).Reason);
+        Assert.InRange(slow.Given, 1, 100_000); // the rest is not read
         file[frame + 1] = 0xC0;
         file[frame + 4] = 7; // there is no such kind
         Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small)).Reason);
@@ -171,10 +175,15 @@ public sealed class LimitTests
         var info = Photo.Inspect(file)!;
         var seen = new PhotoHeader(PhotoFormat.Jpeg, info.Width, info.Height);
         Assert.Equal(orientation >= 5, info.Width < info.Height);
+        Assert.True(PhotoHeader.TryRead(file, out var read) && read == seen);
         PhotoRequest[] requests = [Small, new() { Document = new() }, new() { Crop = new(0, 0, info.Width, info.Height), KeepEncoded = true, Output = PhotoOutput.Jpeg }, new() { Crop = new(0, 0, info.Width + 1, 1) }];
         foreach (var result in Photo.ProcessMany(file, requests, cancellationToken: ct)) Assert.Equal(seen, result is PhotoResult.Done done ? done.Source : ((PhotoResult.Rejected)result).Source);
         foreach (var refused in new[] { Photo.Process(file, Small, new() { MaxSide = 20 }, ct), await Photo.ProcessAsync(new MemoryStream(file), Small, new() { MaxSide = 20 }, ct) })
-            Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(refused).Source);
+        {
+            var no = Assert.IsType<PhotoResult.Rejected>(refused);
+            Assert.Equal(seen, no.Source);
+            Assert.Contains($"{seen.Width}×{seen.Height}", no.Message);
+        }
     }
 
     [Fact]
