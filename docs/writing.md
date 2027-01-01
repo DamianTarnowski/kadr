@@ -62,14 +62,14 @@ How it became faster: a look at some of the rows tells whether prediction is wor
 
 Pages with photos in them. Letters and drawn areas repeat, and prediction spoils that; a photo needs prediction. One way for the whole picture is therefore wrong for a part of it. Now each block of 16×16 pixels goes its own way: where its pixels are cheaper as they are, it is "predicted" to be black, which leaves them unchanged, and they can be copied from other such blocks. In a page of 1600×900 with one small photo, the photo alone took 52 KB and the page without it 23, but both together 105 when nothing was predicted and 108 when all was. Now they take 78.
 
-Eleven drawn pages of 1 to 2 megapixels with one to six Kodak photos each: an article, cards with soft shadows, tables, a chat, a photo viewer, and a page with transparency. The rules were chosen on eleven other pages with other photos. Total KB / processor time on the old Xeon, all in one run on one core, every library warmed up with 60 files or more first, every file of ours checked to be exact:
+Eleven drawn pages of 1 to 2 megapixels with one to six Kodak photos each: an article, cards with soft shadows, tables, a chat, a photo viewer, and a page with transparency. The rules were chosen on eleven other pages with other photos. Total KB / processor time on the old Xeon, which was busy with other work, all in one run on one core, every library warmed up with 60 files or more first, every file of ours checked to be exact:
 
 | | Eleven pages | Screenshot of 1920×1080 with a photo |
 |---|---|---|
-| Kadr | 4,243 / 1,761 ms | 206 / 284 ms |
-| Kadr, 0.1.0-preview.6 | 4,512 / 2,897 ms | 278 / 647 ms |
-| ImageSharp | 4,277 / 15,869 ms | 256 / 2,007 ms |
-| Skia, effort 100 | 5,069 / 1,498 ms | 331 / 174 ms |
+| Kadr | 4,245 / 2,943 ms | 206 / 482 ms |
+| Kadr, 0.1.0-preview.6 | 4,512 / 4,531 ms | 278 / 1,030 ms |
+| ImageSharp | 4,277 / 20,678 ms | 256 / 2,574 ms |
+| Skia, effort 100 | 5,069 / 2,094 ms | 331 / 232 ms |
 | libwebp, method 4, quality 75 | 4,276 | 256 |
 
 A look at some of the rows tells whether the parts of a picture differ enough for this. Where that is not certain, and in small pictures, the two ways for the whole picture are tried too, and the smallest file is taken. Pictures of up to 256 colours are written as before, and so are nearly all photos alone and screens alone: of 689 test pictures, hardly any with a photo on a page, two changed, and both became smaller.
