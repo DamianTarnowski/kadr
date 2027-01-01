@@ -29,6 +29,6 @@ body:
     id: version
     attributes:
       label: Versions
-      placeholder: Kadr 0.1.0-preview.7, .NET 10, Linux ARM64
+      placeholder: Kadr 1.0.0, .NET 10, Linux ARM64
     validations:
       required: true

@@ -4,7 +4,7 @@ The goal: the best way in .NET to take a photo from a stranger and make a small,
 
 ## Now
 
-`0.1.0` without "preview" comes when Kadr works in several applications and nothing in the API had to change for them.
+1.0 is out, and [versions.md](versions.md) says what it promises. Next:
 
 1. Speed where native libraries are ahead: reading JPEG and lossy WebP on ARM, and the first photos after a start.
 2. Photos of documents on which the sheet is still not found: white paper on a white table, a sheet on a pile of others, bent receipts.

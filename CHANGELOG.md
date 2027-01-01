@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.0 (2027-01-01)
+
+The first version with a promise: code that compiles and works with 1.0 does so with every 1.x. [docs/versions.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/versions.md) says what that covers and what may still change.
+
+What Kadr does, in C# only, without dependencies and without `unsafe`, on .NET 10 and 11 and in NativeAOT:
+
+- It takes a photo from a stranger, checks its format, size and number of pixels before a decoder runs, turns it upright, crops and shrinks it, leaves the metadata out and saves it as WebP, AVIF, JPEG or PNG. A bad file is a result with a reason, not an exception.
+- It reads JPEG, PNG, WebP, AVIF, GIF and BMP, and TIFF when asked to.
+- It keeps animations as WebP, keeps a file under the size that you name, and makes several sizes from one read.
+- It finds a sheet of paper in a photo, lays it flat and evens out the light.
+
+The library is that of 0.1.0-preview.7, and no longer needs `--prerelease`. Coming from an older preview? What has to change in your code is marked in [the changelog](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md).
+
 ## 0.1.0-preview.7 (2027-01-01)
 
 AVIF files, written by our own encoder.

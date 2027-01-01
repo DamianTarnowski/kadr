@@ -14,7 +14,7 @@ dotnet run --project samples/PhotoUpload
 dotnet run samples/shrink-folder.cs -- photos small 1200
 ```
 
-**[Browser](Browser)**: a page that runs the library inside the browser, as WebAssembly. Nothing is uploaded. It shows what the file said about you, such as the place where the photo was taken, and what is left of it. It needs one more part of the SDK, and compiling everything ahead of time takes some minutes.
+**[Browser](Browser)**: a page that runs the library inside the browser, as WebAssembly. Nothing is uploaded. [It is online](https://damiantarnowski.github.io/kadr/) for everyone to try. It shows what the file said about you, such as the place where the photo was taken, and what is left of it. It needs one more part of the SDK, and compiling everything ahead of time takes some minutes.
 
 ```
 dotnet workload install wasm-tools

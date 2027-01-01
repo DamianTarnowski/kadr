@@ -11,6 +11,6 @@ These count:
 
 The report stays between us until a version with the fix is on nuget.org. Then an advisory is published here, with your name if you want it there, so that `dotnet list package --vulnerable` and Dependabot warn those who use an older version. If nobody answers within 14 days, open an issue that says only that you sent a report.
 
-Fixes go into the newest version only.
+Fixes go into the newest version only. Within 1.x an update does not break your code, as [docs/versions.md](docs/versions.md) says.
 
 How the library defends itself, and how that is tested, is in [docs/hostile-files.md](docs/hostile-files.md).
