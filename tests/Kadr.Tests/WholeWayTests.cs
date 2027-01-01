@@ -229,6 +229,31 @@ public sealed class WholeWayTests
         }
     }
 
+    /// <summary>A photo that has to be turned goes to its new place row by row. It is never there both ways, which would take 7 MB more here.</summary>
+    [Fact]
+    public void Several_results_of_a_turned_jpeg_take_no_more_memory_than_of_an_upright_one()
+    {
+        const int Width = 2400, Height = 1728;
+        var file = JpegWriter.Encode(new(Width, Height, [.. Enumerable.Range(0, Width * Height).SelectMany(i => (byte[])[(byte)(i % Width / 16), (byte)(i / Width / 12), (byte)(i % 91), 255])]), 80)!;
+        var upright = Taken(1, new() { Width = 1600 }, new() { Width = 700, Output = PhotoOutput.Jpeg }, new() { Width = 96 });
+        foreach (ushort orientation in new[] { 2, 3, 4, 5, 6, 7, 8 })
+        {
+            var taken = Taken(orientation, new() { Height = orientation >= 5 ? 1600 : 1152 }, new() { Height = orientation >= 5 ? 700 : 504, Output = PhotoOutput.Jpeg }, new() { Height = orientation >= 5 ? 96 : 69 });
+            Assert.True(taken < upright + 2, $"{taken:0.0} MB turned by {orientation}, {upright:0.0} upright");
+        }
+
+        double Taken(ushort orientation, params PhotoRequest[] requests)
+        {
+            var photo = Samples.WithExif(file, orientation);
+            Photo.ProcessMany(photo, requests, cancellationToken: TestContext.Current.CancellationToken);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var results = Photo.ProcessMany(photo, requests, cancellationToken: TestContext.Current.CancellationToken);
+            var taken = (GC.GetAllocatedBytesForCurrentThread() - before) / 1e6;
+            Assert.All(results, result => Done(result));
+            return taken;
+        }
+    }
+
     private static byte[] Rough(int width, int height, SKJpegEncoderDownsample sampling)
     {
         using var bitmap = Samples.Rough(width, height);
