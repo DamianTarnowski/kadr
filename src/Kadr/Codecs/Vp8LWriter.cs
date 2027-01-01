@@ -70,11 +70,21 @@ internal static class Vp8LWriter
         var palette = Colours256.Of(pixels, ct);
         var (plain, predicted, each) = Worth(pixels, width, colour, palette?.InOrder.Length ?? int.MaxValue);
         var costs = each > 0 ? Unpredicted(pixels, width, height, each, ct) : null;
-        var kept = plain && predicted ? pixels.AsSpan().ToArray() : pixels;
-        var best = !plain ? Predicted(pixels, width, height, colour, ct, costs) : palette is null ? Plain(pixels, width, colour, ct) : Numbered(pixels, width, height, palette, ct);
-        if (plain && predicted && Predicted(kept, width, height, colour, ct) is var other && Size(other) < Size(best)) best = other;
-        Picture(best.File, best.Plan, ct);
-        return best.File.ToArray(room);
+        (Bits File, Plan Plan)? best = null;
+        if (plain) Take(palette is null ? Plain(Own(predicted || costs is not null), width, colour, ct) : Numbered(pixels, width, height, palette, ct), 1);
+        if (predicted || !plain && costs is null) Take(Predicted(Own(costs is not null), width, height, colour, ct), 1);
+        if (costs is not null) Take(Predicted(pixels, width, height, colour, ct, costs), 0.99); // the sizes are still a guess, and for this way a less certain one
+        var (file, plan) = best!.Value;
+        Picture(file, plan, ct);
+        return file.ToArray(room);
+
+        // Every way works on the pixels in place, so all but the last need a copy.
+        uint[] Own(bool more) => more ? pixels.AsSpan().ToArray() : pixels;
+
+        void Take((Bits File, Plan Plan) made, double least)
+        {
+            if (best is not { } other || Size(made) < Size(other) * least) best = made;
+        }
 
         static double Size((Bits File, Plan Plan) made) => made.File.Length * 8 + made.Plan.Size;
     }
@@ -128,7 +138,7 @@ internal static class Vp8LWriter
     /// <summary>
     /// Which ways are worth trying: the pixels as they are, or what is left of them after prediction. One look at a part of the rows tells it: only pixels
     /// unlike the one to the left and the one above count, as the others cost next to nothing either way. Where the parts of a picture differ so much that each
-    /// had better go its own way, the third number tells what a new pixel costs as it is, in bits. Otherwise it is zero.
+    /// had better go its own way, that is worth trying too, and the third number tells what a new pixel costs as it is, in bits. Otherwise it is zero.
     /// </summary>
     [MethodImpl(Lanes.Hot)]
     private static (bool Plain, bool Predicted, float Each) Worth(ReadOnlySpan<uint> pixels, int width, bool colour, int colours)
@@ -222,12 +232,18 @@ internal static class Vp8LWriter
             var (asIs, left) = (part.News * each + part.Kept, part.Foretold * Bias);
             (kept, foretold, mixed) = (kept + asIs, foretold + left, mixed + (asIs <= left + Always ? asIs : left));
         }
-        // Up to 256 colours are better numbered. And repeats escape a look at a few rows, so letters may seem to be better predicted, but then there is much
-        // between them that is like its neighbours.
-        if (colours > 256 && mixed < kept * 0.88f && (mixed < foretold * 0.98f || !small && fresh * 2L < looked)) return (false, false, each);
+        // Up to 256 colours are better numbered.
+        var apiece = colours > 256 && mixed < kept * 0.88f;
+        var surely = apiece && mixed < foretold * 0.98f;
+        // The gain is plain in a large picture. In a small one the guess may be wrong, and trying the other ways as well takes little time.
+        if (surely && pixels.Length > 2 * Small) return (false, false, each);
         // Where most pixels are like their neighbours, what the others take tells less. Where nearly all are, it tells little, but then trying both ways is quick.
-        if (fresh * 4L > looked) return (predicted > plain * (small ? 0.8 : 0.97), small || predicted < plain * 1.3, 0);
-        return (small || predicted > plain * (fresh * 20L > looked ? 0.8 : 0.4), small || predicted < plain, 0);
+        (bool Plain, bool Predicted) both = fresh * 4L > looked
+            ? (predicted > plain * (small ? 0.8 : 0.97), small || predicted < plain * 1.3)
+            : (small || predicted > plain * (fresh * 20L > looked ? 0.8 : 0.4), small || predicted < plain);
+        // Repeats escape a look at a few rows, so letters next to a photo may seem to be as good either way.
+        var maybe = apiece && mixed < foretold * 0.995f && both is (true, true);
+        return (both.Plain, both.Predicted, surely || maybe ? each : 0);
 
         static uint NoGreen(uint pixel) => Subtract(pixel, (pixel >> 8 & 0xFF) * 0x10001);
 
