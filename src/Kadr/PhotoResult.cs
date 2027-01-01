@@ -134,8 +134,10 @@ public abstract class PhotoResult
         /// <summary>Why, for the log.</summary>
         public string Message { get; }
 
-        /// <summary>What came in, for example to tell people how large their photo is, with the size as they see it; null when the file was turned away before that was known. Of a stream that is turned away by its first bytes, a PNG or WebP
-        /// may say only later that it lies on its side.</summary>
+        /// <summary>
+        /// What came in, for example to tell people how large their photo is, with the size as they see it. Null when the file was turned away before that was known, as by the first
+        /// bytes of a stream that do not tell yet which way up it is, and for a page that is not there.
+        /// </summary>
         public PhotoHeader? Source { get; private init; }
 
         internal Rejected From(PhotoHeader source) => Source is null && source.Width > 0 ? new(Reason, Message) { Source = source } : this;

@@ -13,4 +13,4 @@ self.onmessage = ({ data: { id, file, request } }) => {
     self.postMessage({ id, error: String(error) });
   }
 };
-self.postMessage({ ready: true });
+self.postMessage({ ready: true, maxBytes: Program.MaxBytes() });

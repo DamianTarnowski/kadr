@@ -235,10 +235,14 @@ public static class Photo
             return null;
         }
         if ((CheckSize(data, header, 0, limits) ?? Rare(data, format)) is { } no) return no;
-        if (page > 0) return NoPage(page, 1);
+        if (page > 0)
+        {
+            header = default; // that is the only page there is
+            return NoPage(page, 1);
+        }
         if (format != PhotoFormat.Avif) return null;
         Codecs.Avif.Size(data, out var stored, out _);
-        return CheckSize(stored.Width, stored.Height, limits);
+        return CheckSize(stored.Width, stored.Height, limits) is { } inside ? new(inside.Reason, $"It holds more than it shows. {inside.Message}") : null;
     }
 
     /// <summary>Turns a hopeless file away after its first bytes, so the rest is never read. A header that is not complete yet passes.</summary>
@@ -246,9 +250,14 @@ public static class Photo
     {
         // Where a TIFF describes its pages, and which of them is wanted, does not follow from its start.
         if (PhotoHeader.DetectFormat(start) == PhotoFormat.Tiff && limits.Accepts(PhotoFormat.Tiff)) return null;
-        if (PhotoHeader.Stored(start, out var header) && limits.Accepts(header.Format)) return CheckSize(start, header, 0, limits) ?? Rare(start, header.Format)?.From(header.Seen(start, 0));
+        if (PhotoHeader.Stored(start, out var header) && limits.Accepts(header.Format))
+        {
+            if (header.Width != header.Height && Exif.MayStillTurn(start, header.Format))
+                return CheckSize(header.Width, header.Height, limits) is { } no ? new(no.Reason, $"As it is stored, {no.Message}") : null;
+            return CheckSize(start, header, 0, limits) ?? Rare(start, header.Format)?.From(header.Seen(start, 0));
+        }
         Codecs.TiffPages? pages = null;
-        return Check(start, 0, limits, ref pages, 0, out _, out _) is { Reason: not PhotoRejection.Damaged } no ? no : null;
+        return Check(start, 0, limits, ref pages, 0, out _, out _) is { Reason: not PhotoRejection.Damaged } other ? other : null;
     }
 
     /// <summary>Whether a JPEG is of a kind that nobody takes photos in.</summary>

@@ -23,14 +23,14 @@ AVIF files, written by our own encoder.
 
 The public API was reviewed before 1.0, in which it will be kept.
 
-- **To change in your code:** `PhotoLimits.Formats` and `Accepting` take the new `PhotoFormats`, of which several are joined: `Formats = PhotoFormats.Jpeg | PhotoFormats.Png`, `PhotoLimits.Default.Accepting(PhotoFormats.Tiff)`. Limits are now equal when they say the same, cannot be changed through a set that was passed in, and can be narrowed in a file with settings: `"Formats": "Jpeg, Png"`. A list there was added to the formats that are let in by default, and nothing said so.
+- **To change in your code:** `PhotoLimits.Formats` and `Accepting` take the new `PhotoFormats`, of which several are joined: `Formats = PhotoFormats.Jpeg | PhotoFormats.Png`, `PhotoLimits.Default.Accepting(PhotoFormats.Tiff)`. Limits are now equal when they say the same, cannot be changed through a set that was passed in, and can be narrowed in a file with settings: `"Formats": "Jpeg, Png"`. A list there was added to the formats that are let in by default, and nothing said so. Limits that you keep as JSON have to be written again: a number in place of the list, or names with `JsonStringEnumConverter`.
 - **To change in your code:** `PhotoResult.Done.Turned` is `DocumentTurn`. It tells about `PhotoDocument.Upright` only, and not about EXIF orientation.
-- `PhotoHeader`, which is the `Source` of a result and what `PhotoHeader.TryRead` gives, has the size as people see the photo, like `Photo.Inspect`. It was the stored one, so for most upright photos from phones the two numbers change places.
+- `PhotoHeader`, which is the `Source` of a result and what `PhotoHeader.TryRead` gives, has the size as people see the photo, like `Photo.Inspect`. It was the stored one, so for most upright photos from phones the two numbers change places. Where the start of a stream is enough to refuse a file but does not tell which way up it is, `Source` is null, and for a page that is not there as well.
 - A crop that begins left of the photo or above it is refused as `CropOutside`, as one that ends beyond it was. It threw an exception.
 - What was asked for and not the photo is too large: a side too long for the format of the result and a `Pad` over the limits are `OutputTooLarge`. They were `TooLarge`.
 - A JPEG with arithmetic coding, with 12 bits a colour or without losses is `NotSupported`. It was called damaged.
 - A `PhotoRequest` can be kept as JSON, all but its `Overlay`. It threw an exception.
-- `ProcessAsync` and `ProcessManyAsync` throw at once when the request makes no sense, and not when they are awaited. A call that is already cancelled does not touch the stream, and neither does one without requests.
+- `ProcessAsync` and `ProcessManyAsync` throw at once when the request makes no sense, and not when they are awaited, which matters to code that first collects the tasks. A call that is already cancelled does not touch the stream, and neither does one without requests.
 - `PhotoInfo.ToString()` leaves out when and where the photo was taken, so that it does not end up in a log.
 - `Document`: a transparent BMP gets white paper as other formats do, and a sheet laid flat never has a few pixels more than `MaxPixels`.
 - An AVIF is written with at most 32,768 pixels a side, because many programs open no longer ones.

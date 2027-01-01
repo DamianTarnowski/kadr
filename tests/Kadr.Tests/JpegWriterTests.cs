@@ -6,6 +6,24 @@ namespace Kadr.Tests;
 
 public sealed class JpegWriterTests
 {
+    [Theory, InlineData(false, 1), InlineData(true, 1), InlineData(false, 100_000), InlineData(true, 100_000)]
+    public void Rows_after_the_first_code_table_do_not_keep_allocating_symbol_pages(bool fullChroma, int limit)
+    {
+        const int W = 1024, H = 768;
+        var rgba = new byte[W * H * 4];
+        new Random(11051).NextBytes(rgba);
+        for (var i = 3; i < rgba.Length; i += 4) rgba[i] = 255;
+        byte[] Encode() => JpegWriter.Encode(new(W, H, rgba), 100, fullChroma,
+            ct: TestContext.Current.CancellationToken, mostWaiting: limit)!;
+        var expected = Encode();
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var actual = Encode();
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(expected, actual);
+        Assert.InRange(allocated, 0, fullChroma ? 9_000_000L : 5_500_000L);
+        Assert.Equal(CorpusTests.BySkia(actual).Rgba, Jpeg.Decode(actual)!.Rgba);
+    }
+
     [Theory, InlineData(false), InlineData(true)]
     public void Every_size_and_quality_reads_back_in_both_decoders(bool fullChroma)
     {

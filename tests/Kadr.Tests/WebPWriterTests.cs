@@ -177,6 +177,17 @@ public sealed class WebPWriterTests
                 }
             Compare($"{across}×{down} the same {photoWidth}×{photoHeight}", width, height, page);
         }
+        // Long and narrow, where a part that lies beyond the edge would count as empty paper: some rows of a photo, then marks on a ground that changes.
+        foreach (var (width, height) in new[] { (32, 4097), (64, 2049), (96, 1367) })
+        {
+            var photo = Photo(width, height, new Random(width));
+            Compare($"narrow {width}×{height}", width, height, [.. Enumerable.Range(0, width * height).Select(i =>
+            {
+                var (x, y) = (i % width, i / width);
+                var mark = (x % 13 < 3 || x % 17 == 0) && y % 18 is > 4 and < 15 ? 0x141414 : 0xF9F9F9;
+                return y % 64 < 7 ? photo[i] : 0xFF000000 | (uint)(mark ^ x / 11 * 223343 + y / 14 * 33) & 0xFFFFFF;
+            })]);
+        }
         Assert.True(larger.Count == 0, string.Join("; ", larger));
 
         static uint Ink(double rest, double light) => (uint)Math.Round(255 * Math.Pow(Math.Max(rest, 0), 0.8) * light);

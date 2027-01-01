@@ -163,13 +163,15 @@ internal static class Vp8LWriter
         var copies = new int[CopyBits]; // how many copies hold so many of these pixels, the last one stands for more as well
         var (back, held, far) = (0, 0, 0); // of the copy at hand, and how much long ones hold
         // Of every part, 32 pixels of eight rows: its new pixels, what the others cost as they are, and what is left of all after prediction.
-        var parts = new (int News, float Kept, float Foretold)[((width >> PartBits) + 1) * (pixels.Length / width / apart + 1)];
+        var across = ((width - 1) >> PartBits) + 1;
+        var down = (pixels.Length / width - 1) / apart + 1;
+        var parts = new (int News, float Kept, float Foretold)[across * down];
         for (var row = width; row < pixels.Length; row += row / width % apart == Rows - 1 ? width * (apart - Rows + 1) : width)
         {
             var line = pixels.Slice(row, width);
             var over = pixels.Slice(row - width, width);
             looked += width;
-            var here = parts.AsSpan(row / width / apart * ((width >> PartBits) + 1), (width >> PartBits) + 1);
+            var here = parts.AsSpan(row / width / apart * across, across);
             var run = 3; // a row goes on like the one before
             for (var x = 1; x < line.Length; x++)
             {

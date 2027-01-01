@@ -17,7 +17,7 @@ internal readonly ref struct Exif
         var block = format switch
         {
             PhotoFormat.Jpeg => InJpeg(file),
-            PhotoFormat.Png => InPng(file),
+            PhotoFormat.Png => InPng(file, out _),
             PhotoFormat.WebP => Codecs.WebP.Find(file, "EXIF"u8),
             PhotoFormat.Avif => Codecs.Avif.Exif(file),
             PhotoFormat.Tiff => file,
@@ -122,13 +122,34 @@ internal readonly ref struct Exif
         return default;
     }
 
-    private static ReadOnlySpan<byte> InPng(ReadOnlySpan<byte> file)
+    /// <summary>
+    /// Whether a file of which only the <paramref name="start"/> has come may still say that it lies on its side. A PNG has to say so before its pixels, and a WebP says at the
+    /// beginning that EXIF will follow at the end.
+    /// </summary>
+    public static bool MayStillTurn(ReadOnlySpan<byte> start, PhotoFormat format)
     {
+        if (format == PhotoFormat.WebP)
+            return start.Length > 20 && start[12..16].SequenceEqual("VP8X"u8) && (start[20] & 8) != 0 && BinaryPrimitives.ReadUInt32LittleEndian(start[4..]) > start.Length - 8
+                && Codecs.WebP.Find(start, "EXIF"u8).IsEmpty;
+        if (format != PhotoFormat.Png) return false;
+        InPng(start, out var settled);
+        return !settled;
+    }
+
+    private static ReadOnlySpan<byte> InPng(ReadOnlySpan<byte> file, out bool settled)
+    {
+        settled = false;
         for (var at = 8; file.Length - at >= 12;)
         {
             var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
+            var type = file.Slice(at + 4, 4);
+            settled |= type.SequenceEqual("IDAT"u8);
             if (length > file.Length - at - 12) break;
-            if (file.Slice(at + 4, 4).SequenceEqual("eXIf"u8)) return file.Slice(at + 8, (int)length);
+            if (type.SequenceEqual("eXIf"u8))
+            {
+                settled = true;
+                return file.Slice(at + 8, (int)length);
+            }
             at += 12 + (int)length;
         }
         return default;

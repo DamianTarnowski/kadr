@@ -51,6 +51,14 @@ public sealed class AvifTests
         Assert.Equal(expected, Convert.ToHexString(SHA256.HashData(picture.Rgba))[..16]);
     }
 
+    [Fact]
+    public void A_picture_that_holds_more_than_it_shows_is_refused_for_all_of_it()
+    {
+        var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(Sample("cropped"), new(), new() { MaxSide = 60 }, TestContext.Current.CancellationToken));
+        Assert.Equal((PhotoRejection.TooLarge, new PhotoHeader(PhotoFormat.Avif, 41, 51)), (no.Reason, no.Source!.Value));
+        Assert.StartsWith("It holds more than it shows. 97×75 is over", no.Message);
+    }
+
     /// <summary>So that these two go on testing what they are for: an encoder makes copies only when it is given time.</summary>
     [Theory]
     [InlineData("copies", 640, 192)]
