@@ -11,7 +11,7 @@ namespace Kadr.Compare;
 /// </summary>
 public static class Avif
 {
-    public static string Table(string[] kodak)
+    public static string Table(string[] kodak, string[] libraries)
     {
         const double target = 0.95;
         double[] qualities = [30, 45, 62, 80, 92];
@@ -35,7 +35,9 @@ public static class Avif
                 image.Settings.SetDefines(new HeicWriteDefines { Speed = speed });
                 return image.ToByteArray(MagickFormat.Avif);
             }));
-        var text = new StringBuilder($"| AVIF, {photos.Length} photos | KB at SSIM {target} | Processor time for one photo of 0.4 Mpx, ms |\n|---|---|---|\n");
+        encoders.RemoveAll(row => !libraries.Contains(row.Name.Split(',')[0]));
+        if (encoders.Count == 0) throw new InvalidOperationException("No selected library supports the AVIF effort table.");
+        var text = new StringBuilder($"| AVIF, {photos.Length} photos | Estimated KiB at SSIM {target} | Estimated CPU time for one photo of 0.4 Mpx, ms |\n|---|---|---|\n");
         foreach (var (name, encode) in encoders)
         {
             // As in Speed: only Kadr is compiled while it runs.

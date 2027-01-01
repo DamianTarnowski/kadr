@@ -74,7 +74,8 @@ internal static class JpegWriter
             if (!fullChroma) for (var c = 0; c < 2; c++) Halve(samples[c + 1], stride, halves[c]);
             Blocks(components, samples[0], halves, wide, times, stride, symbols);
             if (BitOperations.IsPow2(row + 1)) symbols.Learn(); // always after the same rows, whenever the codes are fixed
-            if (row < high - 1 && symbols.Length < mostWaiting) continue;
+            // Only the first set of symbols has to wait for the Huffman codes.
+            if (words is null && row < high - 1 && symbols.Length < mostWaiting) continue;
             if (words is null)
             {
                 var counts = row < high - 1 ? symbols.ExpectAll() : symbols.Counts;
@@ -82,7 +83,7 @@ internal static class JpegWriter
                 for (var i = 0; i < 4; i++) WriteCode(counts.AsSpan(i * 256, 256), words.AsSpan(i * 256, 256), file, (i & 1) << 4 | i >> 1);
                 file.Bytes([0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]);
             }
-            symbols.Write(words, file);
+            symbols.Write(words, file, ct);
         }
         file.Finish();
         file.Bytes([0xFF, 0xD9]);
@@ -325,7 +326,10 @@ internal static class JpegWriter
     {
         private const int ValueBits = 11, SizeBits = 4, Page = 1 << 14;
         public const int Below = ValueBits + SizeBits; // bits below the symbol
-        private readonly List<ReadOnlyMemory<uint>> _full = []; // pages, because one list that grows would be copied and take twice the memory
+        private readonly List<(uint[] Buffer, int Used)> _full = [];
+        private readonly Stack<uint[]> _spare = [];
+        // A block can leave at most 64 slots unused. Keep at most one row's worth of full pages.
+        private readonly int _keep = first / (Page - 64);
         private uint[] _page = new uint[Math.Min(first, Page)];
         private int _used, _before; // on this page, and on those before
 
@@ -384,8 +388,8 @@ internal static class JpegWriter
 
         private void Turn()
         {
-            _full.Add(_page.AsMemory(0, _used));
-            (_before, _page, _used) = (_before + _used, new uint[Page], 0);
+            _full.Add((_page, _used));
+            (_before, _page, _used) = (_before + _used, _spare.TryPop(out var next) ? next : new uint[Page], 0);
         }
 
         public void Took(int count) => _used += count;
@@ -402,9 +406,15 @@ internal static class JpegWriter
         }
 
         /// <summary>Writes all that wait.</summary>
-        public void Write(ReadOnlySpan<int> words, Output file)
+        public void Write(ReadOnlySpan<int> words, Output file, CancellationToken ct)
         {
-            foreach (var page in _full) Write(page.Span, words, file);
+            foreach (var (buffer, used) in _full)
+            {
+                ct.ThrowIfCancellationRequested();
+                Write(buffer.AsSpan(0, used), words, file);
+                if (buffer.Length == Page && _spare.Count < _keep) _spare.Push(buffer);
+            }
+            ct.ThrowIfCancellationRequested();
             Write(_page.AsSpan(0, _used), words, file);
             _full.Clear();
             (_before, _used) = (0, 0);

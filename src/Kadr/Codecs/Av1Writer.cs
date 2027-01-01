@@ -97,11 +97,12 @@ internal sealed partial class Av1Writer
 
     /// <summary>
     /// The sequence header and the frame, without colours when there is only one plane. The planes have the rows of <see cref="Av1Frame"/>: whole blocks of 64 pixels, filled up beyond the edges of the picture.
+    /// How much <paramref name="work"/> a pixel may be counts for large pictures only.
     /// </summary>
-    public static byte[] Encode(ushort[][] source, int width, int height, int quantizer, out Av1Writer writer, CancellationToken ct)
+    public static byte[] Encode(ushort[][] source, int width, int height, int quantizer, int work, out Av1Writer writer, CancellationToken ct)
     {
         var header = Header(width, height, quantizer, source.Length == 1);
-        writer = new Av1Writer(header, source);
+        writer = new Av1Writer(header, source) { _workPerPixel = work };
         for (var row = 0; row < header.TileRows.Length - 1; row++)
             for (var column = 0; column < header.TileColumns.Length - 1; column++) writer.Tile(row, column, ct);
         writer.SmoothEdges(ct);

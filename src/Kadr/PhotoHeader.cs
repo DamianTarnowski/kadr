@@ -184,7 +184,7 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
     {
         missing = null;
         // Every turn moves forward by at least one byte, so a crafted file cannot keep the loop alive.
-        for (var at = 2; at + 4 <= data.Length;)
+        for (var at = 2; data.Length - at >= 4;)
         {
             if (data[at] != 0xFF) return null;
             var marker = data[at + 1];
@@ -195,7 +195,7 @@ public readonly record struct PhotoHeader(PhotoFormat Format, int Width, int Hei
             if (length < 2 || length > data.Length - at - 2) return null;
             if (marker is >= 0xC0 and <= 0xCF and not (0xC4 or 0xC8 or 0xCC))
             {
-                if (length < 8) return null;
+                if (length < 8 || data[at + 9] is var parts && (parts == 0 || length < 8 + 3 * parts)) return null;
                 missing = marker switch
                 {
                     0xC3 => "lossless compression",

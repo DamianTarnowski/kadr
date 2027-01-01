@@ -186,6 +186,73 @@ public sealed class LimitTests
         }
     }
 
+    [Theory, InlineData(PhotoFormat.Png), InlineData(PhotoFormat.WebP)]
+    public async Task An_early_refusal_does_not_guess_the_orientation(PhotoFormat format)
+    {
+        var file = Samples.WithExif(format, Samples.BigEndianExif(6), 125, 47);
+        var ct = TestContext.Current.CancellationToken;
+        var limits = new PhotoLimits { MaxPixels = 5_000 };
+        var seen = new PhotoHeader(format, 47, 125);
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, Small, limits, ct)).Source);
+        using var all = new MemoryStream(file);
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(all, Small, limits, ct)).Source);
+        using var whole = new Trickle(file) { Most = int.MaxValue };
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(whole, Small, limits, ct)).Source);
+        using var plain = new Trickle(Samples.File(format, 125, 47)) { Most = int.MaxValue };
+        Assert.Equal(new PhotoHeader(format, 125, 47), Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(plain, Small, limits, ct)).Source);
+        using var part = new Trickle(file) { Most = 64 };
+        var rejected = Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(part, Small, limits, ct));
+        Assert.Equal(PhotoRejection.TooLarge, rejected.Reason);
+        Assert.Null(rejected.Source);
+        Assert.Equal(64L, part.Given);
+        if (format != PhotoFormat.Png) return; // it has to say it before its pixels
+        using var early = new Trickle(file) { Most = file.Length - 12 };
+        Assert.Equal(seen, Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(early, Small, limits, ct)).Source);
+        Assert.Equal(file.Length - 12L, early.Given);
+    }
+
+    [Fact]
+    public async Task A_large_png_is_described_as_soon_as_its_pixels_begin()
+    {
+        var file = Samples.File(PhotoFormat.Png, 125, 47);
+        using var part = new Trickle(file) { Most = 64 };
+        var no = Assert.IsType<PhotoResult.Rejected>(await Photo.ProcessAsync(part, Small, new() { MaxPixels = 5_000 }, TestContext.Current.CancellationToken));
+        Assert.Equal((new PhotoHeader(PhotoFormat.Png, 125, 47), 64L), (no.Source!.Value, part.Given));
+    }
+
+    [Fact]
+    public void What_follows_the_end_of_a_png_does_not_turn_it()
+    {
+        var turned = Samples.WithExif(PhotoFormat.Png, Samples.BigEndianExif(6), 80, 60);
+        var at = turned.AsSpan().IndexOf("eXIf"u8) - 4;
+        byte[] file = [.. Samples.File(PhotoFormat.Png, 80, 60), .. turned.AsSpan(at, 12 + turned[at + 3])];
+        Assert.True(PhotoHeader.TryRead(turned, out var header) && (header.Width, header.Height) == (60, 80));
+        Assert.True(PhotoHeader.TryRead(file, out header) && (header.Width, header.Height) == (80, 60));
+        var done = Assert.IsType<PhotoResult.Done>(Photo.Process(file, new() { Crop = new(0, 0, 80, 60) }));
+        Assert.Equal((80, 60, false), (done.Width, done.Height, Photo.Inspect(file)!.IsTurned));
+    }
+
+    [Fact]
+    public void A_frame_header_without_its_parts_is_damaged()
+    {
+        foreach (var kind in new byte[] { 0xC0, 0xC3 })
+        {
+            byte[] file = [0xFF, 0xD8, 0xFF, kind, 0, 8, 8, 0, 1, 0, 1, 1, 0xFF, 0xD9];
+            Assert.False(PhotoHeader.TryRead(file, out _));
+            Assert.Equal(PhotoRejection.Damaged, Assert.IsType<PhotoResult.Rejected>(Photo.Process(file, new())).Reason);
+        }
+    }
+
+    [Fact]
+    public void A_page_that_is_not_there_has_no_size()
+    {
+        foreach (var format in new[] { PhotoFormat.Jpeg, PhotoFormat.Png, PhotoFormat.WebP, PhotoFormat.Gif, PhotoFormat.Tiff })
+        {
+            var no = Assert.IsType<PhotoResult.Rejected>(Photo.Process(Samples.File(format, 20, 10), new() { PageIndex = 1 }, PhotoLimits.Default.Accepting(PhotoFormats.Tiff)));
+            Assert.Equal((PhotoRejection.NoSuchPage, null), (no.Reason, no.Source));
+        }
+    }
+
     [Fact]
     public async Task A_cancelled_call_reads_nothing()
     {

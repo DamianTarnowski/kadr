@@ -74,7 +74,7 @@ public sealed record PhotoInfo
         return new()
         {
             Format = header.Format, Width = turned ? header.Height : header.Width, Height = turned ? header.Width : header.Height, Pages = pages?.Tables.Count ?? 1, IsTurned = exif.Orientation != 1,
-            IsAnimated = frames != 1, Frames = frames, Duration = frames > 1 ? TimeSpan.FromMilliseconds(time) : null, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
+            IsAnimated = frames != 1, Frames = frames, Duration = frames > 1 && time <= TimeSpan.MaxValue.Ticks / TimeSpan.TicksPerMillisecond ? TimeSpan.FromMilliseconds(time) : null, MayBeTransparent = clear, Taken = exif.Taken, TakenOffset = exif.TakenOffset, Location = exif.Location,
         };
     }
 
@@ -84,8 +84,8 @@ public sealed record PhotoInfo
         for (var at = 8; file.Length - at >= 12;)
         {
             var length = BinaryPrimitives.ReadUInt32BigEndian(file[at..]);
-            if (length > file.Length - at - 12) break;
             var type = file.Slice(at + 4, 4);
+            if (length > file.Length - at - 12 || type.SequenceEqual("IEND"u8)) break;
             var body = file.Slice(at + 8, (int)length);
             begun |= type.SequenceEqual("IDAT"u8);
             if (begun && frames == 1) break;

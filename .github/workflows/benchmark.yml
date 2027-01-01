@@ -80,6 +80,7 @@ jobs:
           venv/bin/python eng/make_corpus.py corpus/kodak corpus
       - run: dotnet build bench/Kadr.Bench -c Release
       - name: Tables
+        shell: bash
         run: |
           (grep -m1 "model name" /proc/cpuinfo || sysctl -n machdep.cpu.brand_string || uname -m) 2>/dev/null
           for part in "" --lossless --lossy --quality; do dotnet run --project bench/Kadr.Bench -c Release --no-build -- corpus $part; done | tee tables.txt

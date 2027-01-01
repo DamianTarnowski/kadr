@@ -144,6 +144,63 @@ public sealed class WebPWriterTests
     }
 
     [Fact]
+    public void Nothing_is_larger_because_blocks_go_their_own_way()
+    {
+        // Both look a little like a page with photos: a chart of inks in even fields, and a photo after strong compression, parts of which are even.
+        const int Side = 7 * 7 * 8;
+        var larger = new List<string>();
+        Compare("chart", Side, Side, [.. Enumerable.Range(0, Side * Side).Select(i =>
+        {
+            var (x, y) = (i % Side / 8, i / Side / 8);
+            var (cyan, magenta, yellow, light) = (x % 7 / 6.0, x / 7 / 6.0, y % 7 / 6.0, 1 - y / 7 / 6.0);
+            return 0xFF000000 | Ink(1 - cyan * 0.95, light) << 16 | Ink(1 - magenta * 0.9 - cyan * 0.05, light) << 8 | Ink(1 - yellow * 0.85 - magenta * 0.1, light);
+        })]);
+        for (var seed = 0; seed < 6; seed++)
+            foreach (var quality in new[] { 5, 30, 60 })
+            {
+                var (width, height) = (420 + 30 * seed, 400);
+                var photo = Photo(width, height, new Random(seed));
+                var soft = WebP.Decode(WebP.EncodeLossy(new(width, height, Fill(width, height, i => photo[i])), quality)!)!.Rgba;
+                Compare($"photo {seed}, quality {quality}", width, height, [.. Enumerable.Range(0, width * height).Select(i => 0xFF000000 | (uint)soft[i * 4] << 16 | (uint)soft[i * 4 + 1] << 8 | soft[i * 4 + 2])]);
+            }
+        // The same photo again is a copy of the first, which has to stay as it is for that: a sheet of them, two with letters below, and a small one on every line.
+        foreach (var (photoWidth, photoHeight, across, down, gap) in new[] { (300, 200, 2, 1, 40), (150, 190, 3, 2, 13), (250, 250, 2, 1, 0), (40, 40, 1, 9, 21), (400, 150, 1, 2, 9) })
+        {
+            var photo = Photo(photoWidth, photoHeight, new Random(photoWidth));
+            var (width, height) = (Math.Max(across * (photoWidth + gap) + gap, 420), down * (photoHeight + gap) + gap + 60);
+            var page = Page(width, height, 0xFFFFFFFF, new Random(photoHeight));
+            for (var y = 0; y < height - 60; y++)
+                for (var x = 0; x < across * (photoWidth + gap) + gap; x++)
+                {
+                    var (left, top) = (x % (photoWidth + gap) - gap, y % (photoHeight + gap) - gap);
+                    page[y * width + x] = left >= 0 && top >= 0 ? photo[top * photoWidth + left] : 0xFFFFFFFF;
+                }
+            Compare($"{across}×{down} the same {photoWidth}×{photoHeight}", width, height, page);
+        }
+        // Long and narrow, where a part that lies beyond the edge would count as empty paper: some rows of a photo, then marks on a ground that changes.
+        foreach (var (width, height) in new[] { (32, 4097), (64, 2049), (96, 1367) })
+        {
+            var photo = Photo(width, height, new Random(width));
+            Compare($"narrow {width}×{height}", width, height, [.. Enumerable.Range(0, width * height).Select(i =>
+            {
+                var (x, y) = (i % width, i / width);
+                var mark = (x % 13 < 3 || x % 17 == 0) && y % 18 is > 4 and < 15 ? 0x141414 : 0xF9F9F9;
+                return y % 64 < 7 ? photo[i] : 0xFF000000 | (uint)(mark ^ x / 11 * 223343 + y / 14 * 33) & 0xFFFFFF;
+            })]);
+        }
+        Assert.True(larger.Count == 0, string.Join("; ", larger));
+
+        static uint Ink(double rest, double light) => (uint)Math.Round(255 * Math.Pow(Math.Max(rest, 0), 0.8) * light);
+
+        void Compare(string what, int width, int height, uint[] pixels)
+        {
+            var whole = Vp8LWriter.Encode([.. pixels], width, height, colour: true, default, byBlocks: false).Length;
+            var ours = Vp8LWriter.Encode(pixels, width, height, colour: true, default).Length;
+            if (ours > whole * 1.005) larger.Add($"{what}: {ours} bytes instead of {whole}");
+        }
+    }
+
+    [Fact]
     public void Lossless_files_hold_photos_and_letters_side_by_side_in_every_size()
     {
         var random = new Random(37);

@@ -11,6 +11,9 @@ internal static partial class Program
 {
     private static byte[] _file = [], _result = [];
 
+    [JSExport]
+    internal static int MaxBytes() => PhotoLimits.Default.MaxBytes;
+
     private static void Main() { }
 
     /// <summary>Takes the photo over and tells what is known about it without decoding it.</summary>

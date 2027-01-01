@@ -169,14 +169,14 @@ internal abstract class Colour
         inks = false;
         SortedDictionary<int, byte[]>? parts = null; // most photos have none
         var (total, count) = (0, 0);
-        for (var at = 2; at + 4 <= file.Length && file[at] == 0xFF;)
+        for (var at = 2; file.Length - at >= 4 && file[at] == 0xFF;)
         {
             var marker = file[at + 1];
             if (marker == 0xFF) { at++; continue; }
             if (marker is 0x01 or (>= 0xD0 and <= 0xD7)) { at += 2; continue; }
             if (marker is 0xD8 or 0xD9 or 0xDA) break;
             var length = BinaryPrimitives.ReadUInt16BigEndian(file[(at + 2)..]);
-            if (length < 2 || at + 2 + length > file.Length) break;
+            if (length < 2 || length > file.Length - at - 2) break;
             var body = file.Slice(at + 4, length - 2);
             if (marker is 0xC0 or 0xC1 or 0xC2 && body.Length > 5) inks = body[5] == 4;
             if (marker == 0xE2 && body.Length > 14 && body.StartsWith("ICC_PROFILE\0"u8))

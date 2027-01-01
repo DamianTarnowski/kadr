@@ -45,7 +45,16 @@ if (chosen.Any(c => c != "published"))
         Write("results", Quality.OfResults(names, makers, sheet.GetPixelSpan().ToArray(), sheet.Width, sheet.Height, input));
         Write("encoders", Quality.OfEncoders(names, makers, kodak, precise));
     }
-    if (chosen.Contains("avif")) Write("avif", Start(["child", "avif", "nothing", .. kodak], 7200, onOneCore: true) .Json?.GetString() ?? "It did not work.");
+    if (chosen.Contains("avif"))
+    {
+        var result = Start(["child", "avif", "nothing", string.Join(',', names), .. kodak], 7200, onOneCore: true);
+        if (result.Json?.GetString() is { } table) Write("avif", table);
+        else
+        {
+            Console.Error.WriteLine(result.Error ?? "AVIF benchmark produced no result.");
+            Environment.ExitCode = 1;
+        }
+    }
 }
 if (chosen.Contains("behaviour")) Write("behaviour", Behaviour.Table(names, input, await Pictures.Heic(input), (name, file, careful) => Start(["child", "behaviour", name, file, careful ? "careful" : "shortest"], 180)));
 if (chosen.Contains("memory"))
@@ -66,7 +75,7 @@ if (chosen.Contains("speed"))
             {
                 var done = Start(["child", "speed", name, input, mode, precise ? "precise" : "short", only, $"{round + 1}"], 7200, onOneCore: mode == "one");
                 if (done.Json is { } json) results.AddRange(json.Deserialize<Speed.Result[]>()!);
-                else Console.WriteLine($"{name}: {done.Error}");
+                else { Console.Error.WriteLine($"{name}: {done.Error}"); Environment.ExitCode = 1; }
                 File.WriteAllText(Path.Combine(output, "speed.json"), JsonSerializer.Serialize(results));
             }
     foreach (var mode in results.GroupBy(r => r.Mode))
@@ -148,7 +157,7 @@ void Child(string kind, string name, string[] rest)
                 result = Speed.Measure(name, library, rest[0], rest[1], rest[2] == "precise", rest[3], rest[4]).ToArray();
                 break;
             case "avif":
-                result = Avif.Table(rest);
+                result = Avif.Table(rest[1..], rest[0].Split(','));
                 break;
             case "memory":
                 var work = Work.All.Single(w => w.Name == rest[1]);

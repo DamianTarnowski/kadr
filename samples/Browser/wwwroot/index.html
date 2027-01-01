@@ -79,12 +79,12 @@
   const at = id => document.getElementById(id);
   const worker = new Worker('worker.js', { type: 'module' });
   const waiting = new Map();
-  let count = 0, turn = 0, open = false, ready, failure;
+  let count = 0, turn = 0, open = false, ready, failure, maxBytes;
   const started = new Promise(done => ready = done);
 
   worker.onmessage = ({ data }) => {
     if (failure) return;
-    if (data.ready) { if (turn === 0) at('said').textContent = 'Ready.'; return ready(); }
+    if (data.ready) { maxBytes = data.maxBytes; if (turn === 0) at('said').textContent = 'Ready.'; return ready(); }
     const pending = waiting.get(data.id);
     if (!pending) return;
     const [done, failed] = pending;
@@ -124,6 +124,10 @@
     say('Reading…');
     const file = typeof source === 'function' ? await source() : source;
     if (mine !== turn) return;
+    await started;
+    if (mine !== turn) return;
+    if (failure) throw failure;
+    if (file.size > maxBytes) return say('The file is larger than ' + size(maxBytes) + '.', true);
     const bytes = await file.arrayBuffer();
     // Open changes the worker's current file. Ignoring just the reply is too late.
     if (mine !== turn) return;
