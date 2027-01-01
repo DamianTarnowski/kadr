@@ -5,7 +5,7 @@
 AVIF files, written by our own encoder.
 
 - `PhotoOutput.Avif` is new: 8 bits, lossy, with transparency. At the same quality a photo is about a fifth smaller than as a lossy WebP, a large one a quarter. The same `Quality` looks about the same in both formats, and `MaxOutputBytes` works as for WebP.
-- It is slow: a photo of 480 px takes 0.13 to 0.17 s on one thread, about ten times as long as a WebP, and a photo of 12 megapixels 4 to 6 s. It is for pictures that are written once and read often. Above 2 megapixels the work has a limit, whatever is in the picture: 12 megapixels of the worst noise we found take 39 s in place of 137 on a Xeon from 2013, where photos take 17 to 18. The limit is counted and not timed, so the same picture always gives the same file.
+- It is slow: writing a picture of 480 px takes 0.13 to 0.17 s on one thread of a laptop, about ten times as long as a WebP, and one of 12 megapixels 4 to 6 s. With reading and shrinking a photo of 12 megapixels, 480 px took 0.16 to 0.23 s on three machines of GitHub, three to five times as long as a WebP. It is for pictures that are written once and read often. Above 2 megapixels the work has a limit, whatever is in the picture: 12 megapixels of the worst noise we found take 39 s in place of 137 on a Xeon from 2013, where photos take 17 to 18. The limit is counted and not timed, so the same picture always gives the same file.
 - For a screenshot full of text `WebPLossless` or `Auto` is still the choice: it is smaller and exact.
 - `KeepAnimation` does not go with it, and `KeepEncoded` has no effect on AVIF.
 - The library grows by 75 KB.
