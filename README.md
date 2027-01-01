@@ -23,6 +23,8 @@ else if (result is PhotoResult.Rejected no) Console.WriteLine($"{no.Reason}: {no
 - **One call.** Applies EXIF orientation, converts colours to sRGB, crops, resizes, removes metadata and saves as WebP (lossy or lossless), AVIF, JPEG or PNG.
 - **A bad file is a result, not an exception.**
 
+**[Try it in your browser](https://damiantarnowski.github.io/kadr/)**: the whole library runs inside the page, as WebAssembly, and your photo stays on your device.
+
 ## An upload in ASP.NET Core
 
 ```csharp

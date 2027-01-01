@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.0 (not released yet)
+## 1.0.0 (2027-01-01)
 
 The first version with a promise: code that compiles and works with 1.0 does so with every 1.x. [docs/versions.md](https://github.com/DamianTarnowski/kadr/blob/main/docs/versions.md) says what that covers and what may still change.
 
@@ -11,7 +11,7 @@ What Kadr does, in C# only, without dependencies and without `unsafe`, on .NET 1
 - It keeps animations as WebP, keeps a file under the size that you name, and makes several sizes from one read.
 - It finds a sheet of paper in a photo, lays it flat and evens out the light.
 
-The library is that of 0.1.0-preview.7, and no longer needs `--prerelease`. Coming from an older preview? What has to change in your code is marked below.
+The library is that of 0.1.0-preview.7, and no longer needs `--prerelease`. Coming from an older preview? What has to change in your code is marked in [the changelog](https://github.com/DamianTarnowski/kadr/blob/main/CHANGELOG.md).
 
 ## 0.1.0-preview.7 (2027-01-01)
 
