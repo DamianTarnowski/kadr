@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2027-01-02)
+
+- The library is that of 1.0.1, built again. The entry of 1.0.1 under Releases on GitHub was deleted by mistake, and GitHub does not let one be opened twice for the same tag. The package of 1.0.1 on nuget.org, its tag and its attestation are as they were.
+
 ## 1.0.1 (2027-01-01)
 
 - ImageSharp 3.1 can read all WebP files that Kadr writes. It refused about half of those with transparency or with several frames: when a lossy picture in them has an odd length, it does not step over the byte that follows. Files of libwebp never have one, and now ours do not either. They are as long as before, and the picture is the same. Browsers, libwebp and Skia could read the older files too.
