@@ -95,6 +95,12 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
           name="Kadr.${GITHUB_REF_NAME#v}"
           (cd package && sha256sum "$name.nupkg" "$name.snupkg" | cmp - SHA256SUMS)
+          # A release cannot be opened twice for one tag, not even after it was deleted. On a retry the one that is there has to hold the same files.
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS --dir opened
+            cmp opened/SHA256SUMS package/SHA256SUMS
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" "package/$name.nupkg" "package/$name.snupkg" package/SHA256SUMS \
             --verify-tag --title "Kadr ${GITHUB_REF_NAME#v}" --notes-file notes/notes.md "${flags[@]}"
         env:
